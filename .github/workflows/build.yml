@@ -15,7 +15,7 @@ jobs:
       - run: python3 Remote_Script/tests/test_remote_script.py
 
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: |
