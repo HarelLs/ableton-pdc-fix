@@ -1,0 +1,15 @@
+# Build outputs
+build/
+build-mac/
+build-win/
+VST3_Plugin/build/
+VST3_Plugin/build-mac/
+VST3_Plugin/build-win/
+*.vst3/
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.user
