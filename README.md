@@ -33,7 +33,11 @@ Default M4L destination: `<Documents>\Ableton\User Library\Presets\Audio Effects
 > **VST3-only build**: Run `./VST3_Plugin/scripts/build_mac.sh` (macOS) or `.\VST3_Plugin\scripts\build_win.ps1` (Windows).  
 > **UI Font**: `JetBrainsMono-Medium.ttf` (SIL OFL 1.1) is installed automatically into your user Fonts folder by the build scripts and `pdc_runner.js` on first load.
 
-## Unit Tests
+## Unit & Null Audio Tests
 ```bash
+# Core DSP / Hub unit tests
 g++ -std=c++17 -O2 -Wall -Wextra -IVST3_Plugin/src VST3_Plugin/src/pdc_hub.cpp VST3_Plugin/tests/test_pdc_fixer.cpp -o test_pdc_fixer && ./test_pdc_fixer
+
+# Full VST3 processor bit-exact null audio & 0.0 rad phase-shift tests
+cmake --build VST3_Plugin/build-mac --target pdc_null_test && ./VST3_Plugin/build-mac/pdc_null_test
 ```

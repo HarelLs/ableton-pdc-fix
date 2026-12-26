@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.1.11 (2026-12-27)
+- **Null Audio & Phase-Shift Test Suite (`pdc_null_test`)**: Added `VST3_Plugin/tests/test_null_audio.cpp` (wired in `VST3_Plugin/CMakeLists.txt`) verifying bit-exact `0.0f` null passthrough (`out == in`) and `0.0 rad` phase shift across 20 Hz–19 kHz in `Role::End` Mode 0 (`LOCK TO PLAYHEAD`), `Role::Start`, `Role::Master` (Bypass + transitions), and host-PDC-compensated `Role::End` Mode 1 (`SNAP TO BAR`). Updated `README.md`.
+
 ## v0.1.10 (2026-12-27)
 - **Spectrum Diff Analyzer (`SHOW DIFF >`)**: Replaced the slow 250 ms time-domain `scope~` overlay with a 60 fps (`interval: 16`) log-frequency `spectroscope~` overlay (`obj-spec-diff` in Signal Orange over `obj-spec-fixed` in Bone White) computing `(FIXED - delay~(FIXED, scanMaxLat)) * 0.5` to highlight the spectral/transient difference between Ableton's uncompensated timing and `PDCFixer` (dropping to zero when `BYPASS` is ON). Renamed toggle to `SHOW DIFF >` / `< HIDE DIFF`.
 

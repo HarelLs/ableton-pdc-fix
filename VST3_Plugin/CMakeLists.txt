@@ -60,3 +60,22 @@ elseif(WIN32)
     target_sources(PDCFixer PRIVATE src/pdc_view_win.cpp)
     target_compile_definitions(PDCFixer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
+
+option(PDCFIXER_BUILD_TESTS "Build PDCFixer null audio tests" ON)
+if(PDCFIXER_BUILD_TESTS)
+    add_executable(pdc_null_test
+        tests/test_null_audio.cpp
+        src/pdc_processor.cpp
+        src/pdc_hub.cpp
+    )
+    target_include_directories(pdc_null_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${vst3sdk_SOURCE_DIR}
+    )
+    target_link_libraries(pdc_null_test PRIVATE sdk)
+    if(APPLE)
+        target_link_libraries(pdc_null_test PRIVATE "-framework CoreFoundation")
+    elseif(WIN32)
+        target_compile_definitions(pdc_null_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+endif()
