@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.9 (2026-12-27)
+- **Bugfix (`AUTO ADD LISTENERS`)**: Fixed `finishScan()` in `pdc_hybrid_master.js` calling nonexistent `findPdcDevicesOnTrack()`, which threw inside `try/catch` and kept `AUTO ADD LISTENERS` permanently disabled (`active 0`). Replaced with `countPdcOnTrack(tIds[0]) > 0` and enabled the button whenever Track 1 or any scanned track has a listener.
+- **Sharp Boxed Buttons**: Converted all 5 momentary `live.text` buttons (`AUTO ADD LISTENERS`, `PING ALL LISTENERS`, `SCAN`, `REMOVE ALL LISTENERS`, `STOP`) from `mode: 0` (which hardcodes pill corners in `live.guilib`) to `mode: 1` with `rounded: 0.0`, `outputmode: 0`, `parameter_invisible: 2`, and `sel 1 -> delay 90 -> set 0` flash reset so every button renders as a sharp 90° bordered box.
+- **Cross-Platform Install Scripts**: Added `scripts/install_mac.sh` and `scripts/install_win.ps1` to build `PDCFixer.vst3`, repackage `PDC_Master_Companion.amxd`, delete stale `.amxd` copies in Ableton's User Library, and deploy the fresh `MaxForLive_Master/` bundle; hardened `VST3_Plugin/scripts/build_win.ps1` with `$LASTEXITCODE` checks and bundle lookup fallback.
+- **Docs**: Updated `README.md` and added `AGENT.md` repository rules.
+
 ## v0.1.8 (2026-12-27)
 - **Wave View Fix**: Reordered `obj-scope-fixed` (transparent overlay) in front of `obj-scope-orig` (opaque dark obsidian) so the white `FIXED` waveform is no longer occluded, switched both `scope~` objects from independent `trigger 1` to synced `trigger 0` (`calccount 64`, `bufsize 188`), added a boxed `panel` border (`obj-wave-box`), split `obj-bg` / `obj-bg-wave` for complete 4-sided borders at both `528 px` and `736 px`, and synced `live.thisdevice` width on load via `outputvalue`.
 - **Uniform Boxed Buttons & Hover Fix**: Applied consistent card fills (`#1A1C20`) and midnight navy borders (`#2A579D`) across `ADD PRE-FX LISTENERS`, `REMOVE ALL LISTENERS`, `STOP`, `SHOW WAVE >`, and `BYPASS`, matched `obj-msg-red-off` / `obj-msg-stop-off` reset colors, and fixed `[hover @mode 1]` exit routing (outlet `2` instead of dumpout outlet `1`) so red hover highlights clear on mouse leave.

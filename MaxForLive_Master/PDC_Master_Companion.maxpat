@@ -654,7 +654,7 @@
           "fontname": "JetBrains Mono Medium",
           "fontsize": 7.0,
           "fontface": 0,
-          "mode": 0,
+          "mode": 1,
           "text": "SCAN",
           "parameter_enable": 1,
           "annotation_name": "Scan Project",
@@ -663,9 +663,16 @@
             "valueof": {
               "parameter_longname": "Scan",
               "parameter_shortname": "Scan",
-              "parameter_type": 2
+              "parameter_type": 2,
+              "parameter_invisible": 2,
+              "parameter_initial_enable": 1,
+              "parameter_initial": [
+                0
+              ]
             }
-          }
+          },
+          "outputmode": 0,
+          "texton": "SCAN"
         }
       },
       {
@@ -755,7 +762,7 @@
           "fontname": "JetBrains Mono Medium",
           "fontsize": 7.0,
           "fontface": 0,
-          "mode": 0,
+          "mode": 1,
           "text": "STOP",
           "parameter_enable": 1,
           "varname": "btn_stop",
@@ -765,9 +772,16 @@
             "valueof": {
               "parameter_longname": "Stop Scan",
               "parameter_shortname": "Stop",
-              "parameter_type": 2
+              "parameter_type": 2,
+              "parameter_invisible": 2,
+              "parameter_initial_enable": 1,
+              "parameter_initial": [
+                0
+              ]
             }
-          }
+          },
+          "outputmode": 0,
+          "texton": "STOP"
         }
       },
       {
@@ -819,9 +833,9 @@
             1.0
           ],
           "activebgcolor": [
-            0.106,
-            0.231,
-            0.435,
+            0.102,
+            0.11,
+            0.125,
             1.0
           ],
           "bgoncolor": [
@@ -875,7 +889,7 @@
           "fontname": "JetBrains Mono Medium",
           "fontsize": 7.0,
           "fontface": 0,
-          "mode": 0,
+          "mode": 1,
           "active": 0,
           "text": "AUTO ADD LISTENERS",
           "parameter_enable": 1,
@@ -885,9 +899,22 @@
             "valueof": {
               "parameter_longname": "Auto Add Listeners",
               "parameter_shortname": "Add",
-              "parameter_type": 2
+              "parameter_type": 2,
+              "parameter_invisible": 2,
+              "parameter_initial_enable": 1,
+              "parameter_initial": [
+                0
+              ]
             }
-          }
+          },
+          "textoffcolor": [
+            0.306,
+            0.325,
+            0.361,
+            1.0
+          ],
+          "outputmode": 0,
+          "texton": "AUTO ADD LISTENERS"
         }
       },
       {
@@ -957,9 +984,9 @@
             1.0
           ],
           "textcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.925,
+            0.937,
+            0.957,
             1.0
           ],
           "activetextcolor": [
@@ -995,7 +1022,7 @@
           "fontname": "JetBrains Mono Medium",
           "fontsize": 7.0,
           "fontface": 0,
-          "mode": 0,
+          "mode": 1,
           "text": "PING ALL LISTENERS",
           "parameter_enable": 1,
           "annotation_name": "Ping All",
@@ -1004,9 +1031,16 @@
             "valueof": {
               "parameter_longname": "Ping All",
               "parameter_shortname": "Ping",
-              "parameter_type": 2
+              "parameter_type": 2,
+              "parameter_invisible": 2,
+              "parameter_initial_enable": 1,
+              "parameter_initial": [
+                0
+              ]
             }
-          }
+          },
+          "outputmode": 0,
+          "texton": "PING ALL LISTENERS"
         }
       },
       {
@@ -1234,7 +1268,7 @@
           "fontname": "JetBrains Mono Medium",
           "fontsize": 7.0,
           "fontface": 0,
-          "mode": 0,
+          "mode": 1,
           "text": "REMOVE ALL LISTENERS",
           "parameter_enable": 1,
           "varname": "btn_remove_all",
@@ -1244,9 +1278,16 @@
             "valueof": {
               "parameter_longname": "Remove All Listeners",
               "parameter_shortname": "Remove",
-              "parameter_type": 2
+              "parameter_type": 2,
+              "parameter_invisible": 2,
+              "parameter_initial_enable": 1,
+              "parameter_initial": [
+                0
+              ]
             }
-          }
+          },
+          "outputmode": 0,
+          "texton": "REMOVE ALL LISTENERS"
         }
       },
       {
@@ -2123,6 +2164,299 @@
       },
       {
         "box": {
+          "id": "obj-msg-scan",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            120,
+            114,
+            42,
+            22
+          ],
+          "text": "bang",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-sel-auto",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 2,
+          "patching_rect": [
+            120,
+            288,
+            36,
+            22
+          ],
+          "text": "sel 1",
+          "outlettype": [
+            "bang",
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-del-auto",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            162,
+            288,
+            56,
+            22
+          ],
+          "text": "delay 90",
+          "outlettype": [
+            "bang"
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-rst-auto",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            224,
+            288,
+            40,
+            22
+          ],
+          "text": "set 0",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-sel-ping",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 2,
+          "patching_rect": [
+            174,
+            174,
+            36,
+            22
+          ],
+          "text": "sel 1",
+          "outlettype": [
+            "bang",
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-del-ping",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            216,
+            174,
+            56,
+            22
+          ],
+          "text": "delay 90",
+          "outlettype": [
+            "bang"
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-rst-ping",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            278,
+            174,
+            40,
+            22
+          ],
+          "text": "set 0",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-sel-scan",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 2,
+          "patching_rect": [
+            120,
+            142,
+            36,
+            22
+          ],
+          "text": "sel 1",
+          "outlettype": [
+            "bang",
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-del-scan",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            162,
+            142,
+            56,
+            22
+          ],
+          "text": "delay 90",
+          "outlettype": [
+            "bang"
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-rst-scan",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            224,
+            142,
+            40,
+            22
+          ],
+          "text": "set 0",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-sel-rem",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 2,
+          "patching_rect": [
+            298,
+            282,
+            36,
+            22
+          ],
+          "text": "sel 1",
+          "outlettype": [
+            "bang",
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-del-rem",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            340,
+            282,
+            56,
+            22
+          ],
+          "text": "delay 90",
+          "outlettype": [
+            "bang"
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-rst-rem",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            402,
+            282,
+            40,
+            22
+          ],
+          "text": "set 0",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-sel-stop",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 2,
+          "patching_rect": [
+            208,
+            282,
+            36,
+            22
+          ],
+          "text": "sel 1",
+          "outlettype": [
+            "bang",
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-del-stop",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            250,
+            282,
+            56,
+            22
+          ],
+          "text": "delay 90",
+          "outlettype": [
+            "bang"
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-rst-stop",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            312,
+            282,
+            40,
+            22
+          ],
+          "text": "set 0",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
           "id": "obj-bg",
           "maxclass": "panel",
           "numinlets": 1,
@@ -2298,11 +2632,11 @@
       {
         "patchline": {
           "source": [
-            "obj-btn-scan",
+            "obj-sel-scan",
             0
           ],
           "destination": [
-            "obj-js",
+            "obj-msg-scan",
             0
           ]
         }
@@ -2310,7 +2644,7 @@
       {
         "patchline": {
           "source": [
-            "obj-btn-ping",
+            "obj-sel-ping",
             0
           ],
           "destination": [
@@ -2658,7 +2992,7 @@
       {
         "patchline": {
           "source": [
-            "obj-btn-auto",
+            "obj-sel-auto",
             0
           ],
           "destination": [
@@ -2682,7 +3016,7 @@
       {
         "patchline": {
           "source": [
-            "obj-btn-stop",
+            "obj-sel-stop",
             0
           ],
           "destination": [
@@ -2706,7 +3040,7 @@
       {
         "patchline": {
           "source": [
-            "obj-btn-rem",
+            "obj-sel-rem",
             0
           ],
           "destination": [
@@ -2891,6 +3225,258 @@
           ],
           "destination": [
             "obj-tog-wave",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-msg-scan",
+            0
+          ],
+          "destination": [
+            "obj-js",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-btn-auto",
+            0
+          ],
+          "destination": [
+            "obj-sel-auto",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-sel-auto",
+            0
+          ],
+          "destination": [
+            "obj-del-auto",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-del-auto",
+            0
+          ],
+          "destination": [
+            "obj-rst-auto",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-rst-auto",
+            0
+          ],
+          "destination": [
+            "obj-btn-auto",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-btn-ping",
+            0
+          ],
+          "destination": [
+            "obj-sel-ping",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-sel-ping",
+            0
+          ],
+          "destination": [
+            "obj-del-ping",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-del-ping",
+            0
+          ],
+          "destination": [
+            "obj-rst-ping",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-rst-ping",
+            0
+          ],
+          "destination": [
+            "obj-btn-ping",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-btn-scan",
+            0
+          ],
+          "destination": [
+            "obj-sel-scan",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-sel-scan",
+            0
+          ],
+          "destination": [
+            "obj-del-scan",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-del-scan",
+            0
+          ],
+          "destination": [
+            "obj-rst-scan",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-rst-scan",
+            0
+          ],
+          "destination": [
+            "obj-btn-scan",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-btn-rem",
+            0
+          ],
+          "destination": [
+            "obj-sel-rem",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-sel-rem",
+            0
+          ],
+          "destination": [
+            "obj-del-rem",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-del-rem",
+            0
+          ],
+          "destination": [
+            "obj-rst-rem",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-rst-rem",
+            0
+          ],
+          "destination": [
+            "obj-btn-rem",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-btn-stop",
+            0
+          ],
+          "destination": [
+            "obj-sel-stop",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-sel-stop",
+            0
+          ],
+          "destination": [
+            "obj-del-stop",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-del-stop",
+            0
+          ],
+          "destination": [
+            "obj-rst-stop",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-rst-stop",
+            0
+          ],
+          "destination": [
+            "obj-btn-stop",
             0
           ]
         }

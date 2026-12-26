@@ -4,9 +4,18 @@ $RootDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $BuildDir = Join-Path $RootDir "build-win"
 
 cmake -S $RootDir -B $BuildDir -A x64
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cmake --build $BuildDir --config Release --target PDCFixer
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $Vst3Bundle = Join-Path $BuildDir "VST3\Release\PDCFixer.vst3"
+if (-not (Test-Path -LiteralPath $Vst3Bundle)) {
+    $Found = Get-ChildItem -Path (Join-Path $BuildDir "VST3") -Filter "PDCFixer.vst3" -Directory -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($Found) { $Vst3Bundle = $Found.FullName }
+}
+if (-not (Test-Path -LiteralPath $Vst3Bundle)) {
+    throw "PDCFixer.vst3 bundle not found under $BuildDir\VST3"
+}
 $UserVst3Dir = Join-Path $env:LOCALAPPDATA "Programs\Common\VST3"
 New-Item -ItemType Directory -Force -Path $UserVst3Dir | Out-Null
 

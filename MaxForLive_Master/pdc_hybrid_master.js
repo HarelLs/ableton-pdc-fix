@@ -781,18 +781,18 @@ function finishScan() {
     for (var a = 0; a < scanRows.length; a++) if (scanRows[a].status !== "MISSING") ordered.push(scanRows[a]);
     for (var b = 0; b < scanRows.length; b++) if (scanRows[b].status === "MISSING") ordered.push(scanRows[b]);
 
-    // Enable ADD LISTENERS only when Track 1 has at least 1 PDCFixer instance
+    // Enable AUTO ADD LISTENERS when Track 1 (or any scanned track) has at least 1 PDCFixer instance
     var track1HasPdc = 0;
     try {
         var ls = new LiveAPI("live_set");
         var tIds = getIdList(ls, "tracks");
-        if (tIds.length > 0) {
-            var t1Devs = findPdcDevicesOnTrack(tIds[0]);
-            if (t1Devs.endId > 0 || t1Devs.startId > 0) track1HasPdc = 1;
+        if (tIds.length > 0 && countPdcOnTrack(tIds[0]) > 0) {
+            track1HasPdc = 1;
         }
     } catch (e) {}
-    outlet(4, "active", track1HasPdc);
-    if (!track1HasPdc && scanCountOn === 0) {
+    var canAutoInsert = (track1HasPdc || scanCountOn > 0) ? 1 : 0;
+    outlet(4, "active", canAutoInsert);
+    if (!canAutoInsert) {
         setStatus("To start PDCFIX, place a listener on the first channel.");
     }
 
