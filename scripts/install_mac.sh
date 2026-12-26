@@ -35,6 +35,7 @@ mkdir -p "$DEST_BUNDLE"
 cp -f "$M4L_SRC_DIR/PDC_Master_Companion.amxd" "$DEST_BUNDLE/"
 cp -f "$M4L_SRC_DIR/pdc_hybrid_master.js" "$DEST_BUNDLE/"
 cp -f "$M4L_SRC_DIR/pdc_runner.js" "$DEST_BUNDLE/"
+cp -f "$M4L_SRC_DIR/pdc_diff_ui.js" "$DEST_BUNDLE/"
 if [ -d "$M4L_SRC_DIR/fonts" ]; then
     cp -R "$M4L_SRC_DIR/fonts" "$DEST_BUNDLE/fonts"
 fi

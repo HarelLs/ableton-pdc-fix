@@ -4,7 +4,7 @@ Rules and platform constraints for any coding agent working in `abelton-pdc-fix`
 
 ## 1. Repository Layout
 - `VST3_Plugin/` — MIT C++17 zero-JUCE VST3 (`PDCFixer.vst3`) with lock-free 128-channel `PdcHub` and lazy power-of-2 `StereoDelayLine`.
-- `MaxForLive_Master/` — Max for Live companion (`PDC_Master_Companion.maxpat`, binary `PDC_Master_Companion.amxd`, `pdc_hybrid_master.js`, `pdc_runner.js`, `fonts/`).
+- `MaxForLive_Master/` — Max for Live companion (`PDC_Master_Companion.maxpat`, binary `PDC_Master_Companion.amxd`, `pdc_hybrid_master.js`, `pdc_runner.js`, `pdc_diff_ui.js`, `fonts/`).
 - `scripts/` — One-step build, clean, and deploy scripts for macOS (`install_mac.sh`) and Windows (`install_win.ps1`).
 
 ## 2. Max for Live UI & `.amxd` Rules
@@ -14,8 +14,8 @@ Rules and platform constraints for any coding agent working in `abelton-pdc-fix`
   - `"sel 1" -> "delay 90" -> "set 0"` back to the button for momentary flash-and-reset
   - A `"bang"` message bridge if the target `js` handler expects `bang` (e.g. `obj-btn-scan` -> `obj-msg-scan` -> `obj-js`).
 - **Z-order in `.maxpat` JSON**: Lower indices in `patcher.boxes[]` render **in front**; `"background": 1` panels must be placed at the end of `boxes[]`.
-  - Keep transparent overlays (`obj-spec-diff`) **before** opaque backgrounds (`obj-spec-fixed`), and place `panel` borders (`obj-wave-box`, `obj-status-bg`) **after** the objects they frame.
-- **Diff View `spectroscope~` setup**: Use dual stacked `spectroscope~` objects (`interval: 16`, `logfreq: 1`, `logamp: 1`, `sono: 0`) with `obj-spec-diff` (`bgcolor` alpha `0.0`) on top of `obj-spec-fixed` (opaque dark obsidian) inside the `obj-wave-box` `panel` border (`spectroscope~` ignores `bordercolor`).
+  - Place `panel` borders (`obj-status-bg`) **after** the objects they frame (`obj-status`, `obj-stats`).
+- **Diff View `jsui` (`pdc_diff_ui.js`) setup**: Keep `pdc_diff_ui.js` strictly ES5 (Max 8 + Max 9), use triple-dash `---diffbuf` for `buffer~`/`poke~`/`jsarguments`, keep `qmetro 33` gated by `obj-tog-wave` so collapsed view uses 0% CPU, and deploy `pdc_diff_ui.js` in both install scripts.
 - **`hover` outlets**: `hover` has 4 outlets (`0`: entered, `1`: dumpout `none`, `2`: left, `3`: left `none`). Wire outlet `2` (never `1`) for hover-exit.
 - **Always rebuild `.amxd` after editing `.maxpat`**:
   - `.amxd` consists of the 32-byte header `ampf\x04\x00\x00\x00aaaameta\x04\x00\x00\x00\x00\x00\x00\x00ptch` + 4-byte little-endian JSON byte length + exact UTF-8 JSON (no BOM) of `PDC_Master_Companion.maxpat`.

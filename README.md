@@ -1,8 +1,8 @@
-# PDCFIX (`v0.1.10`)
+# PDCFIX (`v0.1.12`)
 
 Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live** — combining an open-source (MIT, zero-JUCE) C++17 **VST3 listener** (`PDCFixer.vst3`) with a **Max for Live Master Companion** (`PDC_Master_Companion.amxd`).
 
-## Controls (`v0.1.10`)
+## Controls (`v0.1.12`)
 - **Delay Modes** (centered header, sharp boxed radio pair with uniform `6 px` spacing):
   - `LOCK TO PLAYHEAD` — 0 extra delay, reports missing/unreported latency so audio hits dead on the playhead instantly.
   - `SNAP TO BAR` — wraps track latency to the closest whole bar for tempo-synced LFOs/sidechains.
@@ -10,8 +10,8 @@ Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live** — combini
   - Row 1: `AUTO ADD LISTENERS` (enabled once Track 1 or any scanned track has ≥1 listener) | `ADD PRE-FX LISTENERS`
   - Row 2: `PING ALL LISTENERS` | `SCAN`
   - Row 3: `REMOVE ALL LISTENERS` (crimson hover glow) | `STOP` (crimson hover glow)
-- **Table & Utilities**:
-  - `SHOW DIFF >` / `< HIDE DIFF` — expands the device sideways (`528 px` ↔ `736 px`) to display a live 60 fps `spectroscope~` analyzer comparing `FIXED` (Bone White) against the `DIFF` (`FIXED - ORIG` Ableton timing difference, Signal Orange).
+- **Table & Spectrum Diff Analyzer**:
+  - `SHOW DIFF >` / `< HIDE DIFF` — expands the device sideways (`528 px` ↔ `736 px`) to display a Pro-Q-style 4096-pt variable-resolution log-frequency analyzer (`0Hz`–`20k`, `0` to `-80 dBFS` scale, `+4.5 dB/oct` tilt) with 3 toggleable checkmark traces: `✓ ORIG` (White), `✓ FIXED` (Blue), and `✓ DIFF` (Orange).
   - `BYPASS` — true 0-PDC A/B bypass (lights up Signal Orange when active).
   - `Track | Type | Latency` table — full labels (`PING`, `LOM`, `NONE`); click `Latency` to toggle `smp` ↔ `ms`, or click `Track`/`Type` to jump straight to that channel.
 

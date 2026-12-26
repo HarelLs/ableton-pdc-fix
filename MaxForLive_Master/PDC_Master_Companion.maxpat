@@ -119,42 +119,6 @@
       },
       {
         "box": {
-          "id": "obj-diff-sub",
-          "maxclass": "newobj",
-          "numinlets": 2,
-          "numoutlets": 1,
-          "patching_rect": [
-            125,
-            160,
-            32,
-            22
-          ],
-          "text": "-~",
-          "outlettype": [
-            "signal"
-          ]
-        }
-      },
-      {
-        "box": {
-          "id": "obj-diff-half",
-          "maxclass": "newobj",
-          "numinlets": 2,
-          "numoutlets": 1,
-          "patching_rect": [
-            125,
-            190,
-            46,
-            22
-          ],
-          "text": "*~ 0.5",
-          "outlettype": [
-            "signal"
-          ]
-        }
-      },
-      {
-        "box": {
           "id": "obj-hover",
           "maxclass": "newobj",
           "numinlets": 1,
@@ -1822,18 +1786,18 @@
           "numoutlets": 0,
           "patching_rect": [
             536,
-            6,
+            4,
             192,
-            15
+            13
           ],
-          "text": "SPECTRUM  [LIVE vs DIFF]",
+          "text": "SPECTRUM  [ORIG / FIXED / DIFF]",
           "outlettype": [],
           "presentation": 1,
           "presentation_rect": [
             536,
-            7,
+            4,
             192,
-            15
+            13
           ],
           "fontname": "JetBrains Mono Medium",
           "fontface": 0,
@@ -1842,215 +1806,6 @@
             0.541,
             0.565,
             0.608,
-            1.0
-          ]
-        }
-      },
-      {
-        "box": {
-          "id": "obj-spec-diff",
-          "maxclass": "spectroscope~",
-          "numinlets": 2,
-          "numoutlets": 1,
-          "patching_rect": [
-            537,
-            28,
-            188,
-            120
-          ],
-          "outlettype": [
-            ""
-          ],
-          "presentation": 1,
-          "presentation_rect": [
-            537,
-            28,
-            188,
-            120
-          ],
-          "bgcolor": [
-            0.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "fgcolor": [
-            0.92,
-            0.48,
-            0.14,
-            0.92
-          ],
-          "markercolor": [
-            0.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "domain": [
-            20.0,
-            20000.0
-          ],
-          "range": [
-            0.0,
-            1.0
-          ],
-          "interval": 16,
-          "logfreq": 1,
-          "logamp": 1,
-          "sono": 0
-        }
-      },
-      {
-        "box": {
-          "id": "obj-spec-fixed",
-          "maxclass": "spectroscope~",
-          "numinlets": 2,
-          "numoutlets": 1,
-          "patching_rect": [
-            537,
-            28,
-            188,
-            120
-          ],
-          "outlettype": [
-            ""
-          ],
-          "presentation": 1,
-          "presentation_rect": [
-            537,
-            28,
-            188,
-            120
-          ],
-          "bgcolor": [
-            0.047,
-            0.051,
-            0.059,
-            1.0
-          ],
-          "fgcolor": [
-            0.85,
-            0.88,
-            0.93,
-            0.78
-          ],
-          "markercolor": [
-            0.16,
-            0.18,
-            0.22,
-            1.0
-          ],
-          "domain": [
-            20.0,
-            20000.0
-          ],
-          "range": [
-            0.0,
-            1.0
-          ],
-          "interval": 16,
-          "logfreq": 1,
-          "logamp": 1,
-          "sono": 0
-        }
-      },
-      {
-        "box": {
-          "id": "obj-wave-box",
-          "maxclass": "panel",
-          "numinlets": 1,
-          "numoutlets": 0,
-          "patching_rect": [
-            536,
-            27,
-            190,
-            122
-          ],
-          "outlettype": [],
-          "presentation": 1,
-          "presentation_rect": [
-            536,
-            27,
-            190,
-            122
-          ],
-          "bgcolor": [
-            0.047,
-            0.051,
-            0.059,
-            1.0
-          ],
-          "border": 1,
-          "bordercolor": [
-            0.165,
-            0.341,
-            0.616,
-            1.0
-          ],
-          "rounded": 0,
-          "ignoreclick": 1
-        }
-      },
-      {
-        "box": {
-          "id": "obj-wave-leg-orig",
-          "maxclass": "comment",
-          "numinlets": 1,
-          "numoutlets": 0,
-          "patching_rect": [
-            536,
-            152,
-            92,
-            13
-          ],
-          "text": "■ FIXED (WHITE)",
-          "outlettype": [],
-          "presentation": 1,
-          "presentation_rect": [
-            536,
-            151,
-            92,
-            13
-          ],
-          "fontname": "JetBrains Mono Medium",
-          "fontface": 0,
-          "fontsize": 7.0,
-          "textcolor": [
-            0.85,
-            0.88,
-            0.93,
-            1.0
-          ]
-        }
-      },
-      {
-        "box": {
-          "id": "obj-wave-leg-fix",
-          "maxclass": "comment",
-          "numinlets": 1,
-          "numoutlets": 0,
-          "patching_rect": [
-            632,
-            152,
-            96,
-            13
-          ],
-          "text": "■ DIFF (ORANGE)",
-          "outlettype": [],
-          "presentation": 1,
-          "presentation_rect": [
-            632,
-            151,
-            96,
-            13
-          ],
-          "fontname": "JetBrains Mono Medium",
-          "fontface": 0,
-          "fontsize": 7.0,
-          "textcolor": [
-            0.92,
-            0.48,
-            0.14,
             1.0
           ]
         }
@@ -2502,6 +2257,560 @@
           "text": "set 0",
           "outlettype": [
             ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-diff-ui",
+          "maxclass": "jsui",
+          "filename": "pdc_diff_ui.js",
+          "jsarguments": [
+            "---diffbuf"
+          ],
+          "border": 0,
+          "ignoreclick": 1,
+          "parameter_enable": 0,
+          "numinlets": 1,
+          "numoutlets": 1,
+          "outlettype": [
+            ""
+          ],
+          "patching_rect": [
+            536,
+            20,
+            190,
+            126
+          ],
+          "presentation": 1,
+          "presentation_rect": [
+            536,
+            20,
+            190,
+            126
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-chk-orig",
+          "maxclass": "live.text",
+          "numinlets": 1,
+          "numoutlets": 2,
+          "patching_rect": [
+            536,
+            175,
+            61,
+            15
+          ],
+          "outlettype": [
+            "",
+            ""
+          ],
+          "presentation": 1,
+          "presentation_rect": [
+            536,
+            149,
+            61,
+            15
+          ],
+          "mode": 1,
+          "outputmode": 0,
+          "rounded": 0.0,
+          "bgcolor": [
+            0.102,
+            0.11,
+            0.125,
+            1.0
+          ],
+          "activebgcolor": [
+            0.102,
+            0.11,
+            0.125,
+            1.0
+          ],
+          "bgoncolor": [
+            0.16,
+            0.17,
+            0.21,
+            1.0
+          ],
+          "activebgoncolor": [
+            0.16,
+            0.17,
+            0.21,
+            1.0
+          ],
+          "textcolor": [
+            0.541,
+            0.565,
+            0.608,
+            1.0
+          ],
+          "activetextcolor": [
+            0.541,
+            0.565,
+            0.608,
+            1.0
+          ],
+          "textoncolor": [
+            0.925,
+            0.937,
+            0.957,
+            1.0
+          ],
+          "activetextoncolor": [
+            0.925,
+            0.937,
+            0.957,
+            1.0
+          ],
+          "bordercolor": [
+            0.925,
+            0.937,
+            0.957,
+            1.0
+          ],
+          "focusbordercolor": [
+            0.925,
+            0.937,
+            0.957,
+            1.0
+          ],
+          "fontname": "JetBrains Mono Medium",
+          "fontsize": 6.8,
+          "fontface": 0,
+          "text": "[ ] ORIG",
+          "texton": "✓ ORIG",
+          "parameter_enable": 1,
+          "annotation_name": "Show Orig Spectrum",
+          "annotation": "Toggle the Original (uncompensated Ableton timing) spectrum trace.",
+          "saved_attribute_attributes": {
+            "valueof": {
+              "parameter_longname": "Show Orig Spectrum",
+              "parameter_shortname": "Orig",
+              "parameter_type": 2,
+              "parameter_invisible": 2,
+              "parameter_initial_enable": 1,
+              "parameter_initial": [
+                1
+              ]
+            }
+          }
+        }
+      },
+      {
+        "box": {
+          "id": "obj-chk-fixed",
+          "maxclass": "live.text",
+          "numinlets": 1,
+          "numoutlets": 2,
+          "patching_rect": [
+            600,
+            175,
+            61,
+            15
+          ],
+          "outlettype": [
+            "",
+            ""
+          ],
+          "presentation": 1,
+          "presentation_rect": [
+            600,
+            149,
+            61,
+            15
+          ],
+          "mode": 1,
+          "outputmode": 0,
+          "rounded": 0.0,
+          "bgcolor": [
+            0.102,
+            0.11,
+            0.125,
+            1.0
+          ],
+          "activebgcolor": [
+            0.102,
+            0.11,
+            0.125,
+            1.0
+          ],
+          "bgoncolor": [
+            0.075,
+            0.165,
+            0.325,
+            1.0
+          ],
+          "activebgoncolor": [
+            0.075,
+            0.165,
+            0.325,
+            1.0
+          ],
+          "textcolor": [
+            0.541,
+            0.565,
+            0.608,
+            1.0
+          ],
+          "activetextcolor": [
+            0.541,
+            0.565,
+            0.608,
+            1.0
+          ],
+          "textoncolor": [
+            0.231,
+            0.51,
+            0.965,
+            1.0
+          ],
+          "activetextoncolor": [
+            0.231,
+            0.51,
+            0.965,
+            1.0
+          ],
+          "bordercolor": [
+            0.231,
+            0.51,
+            0.965,
+            1.0
+          ],
+          "focusbordercolor": [
+            0.231,
+            0.51,
+            0.965,
+            1.0
+          ],
+          "fontname": "JetBrains Mono Medium",
+          "fontsize": 6.8,
+          "fontface": 0,
+          "text": "[ ] FIXED",
+          "texton": "✓ FIXED",
+          "parameter_enable": 1,
+          "annotation_name": "Show Fixed Spectrum",
+          "annotation": "Toggle the Fixed (live PDCFixer Master) spectrum trace.",
+          "saved_attribute_attributes": {
+            "valueof": {
+              "parameter_longname": "Show Fixed Spectrum",
+              "parameter_shortname": "Fixed",
+              "parameter_type": 2,
+              "parameter_invisible": 2,
+              "parameter_initial_enable": 1,
+              "parameter_initial": [
+                1
+              ]
+            }
+          }
+        }
+      },
+      {
+        "box": {
+          "id": "obj-chk-diff",
+          "maxclass": "live.text",
+          "numinlets": 1,
+          "numoutlets": 2,
+          "patching_rect": [
+            664,
+            175,
+            62,
+            15
+          ],
+          "outlettype": [
+            "",
+            ""
+          ],
+          "presentation": 1,
+          "presentation_rect": [
+            664,
+            149,
+            62,
+            15
+          ],
+          "mode": 1,
+          "outputmode": 0,
+          "rounded": 0.0,
+          "bgcolor": [
+            0.102,
+            0.11,
+            0.125,
+            1.0
+          ],
+          "activebgcolor": [
+            0.102,
+            0.11,
+            0.125,
+            1.0
+          ],
+          "bgoncolor": [
+            0.24,
+            0.12,
+            0.04,
+            1.0
+          ],
+          "activebgoncolor": [
+            0.24,
+            0.12,
+            0.04,
+            1.0
+          ],
+          "textcolor": [
+            0.541,
+            0.565,
+            0.608,
+            1.0
+          ],
+          "activetextcolor": [
+            0.541,
+            0.565,
+            0.608,
+            1.0
+          ],
+          "textoncolor": [
+            0.922,
+            0.478,
+            0.141,
+            1.0
+          ],
+          "activetextoncolor": [
+            0.922,
+            0.478,
+            0.141,
+            1.0
+          ],
+          "bordercolor": [
+            0.922,
+            0.478,
+            0.141,
+            1.0
+          ],
+          "focusbordercolor": [
+            0.922,
+            0.478,
+            0.141,
+            1.0
+          ],
+          "fontname": "JetBrains Mono Medium",
+          "fontsize": 6.8,
+          "fontface": 0,
+          "text": "[ ] DIFF",
+          "texton": "✓ DIFF",
+          "parameter_enable": 1,
+          "annotation_name": "Show Diff Spectrum",
+          "annotation": "Toggle the Diff spectrum trace highlighting the difference between Orig and Fixed.",
+          "saved_attribute_attributes": {
+            "valueof": {
+              "parameter_longname": "Show Diff Spectrum",
+              "parameter_shortname": "DiffTrace",
+              "parameter_type": 2,
+              "parameter_invisible": 2,
+              "parameter_initial_enable": 1,
+              "parameter_initial": [
+                1
+              ]
+            }
+          }
+        }
+      },
+      {
+        "box": {
+          "id": "obj-msg-chk-orig",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            536,
+            198,
+            78,
+            22
+          ],
+          "text": "show_orig $1",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-msg-chk-fixed",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            618,
+            198,
+            82,
+            22
+          ],
+          "text": "show_fixed $1",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-msg-chk-diff",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            704,
+            198,
+            78,
+            22
+          ],
+          "text": "show_diff $1",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-diff-buf",
+          "maxclass": "newobj",
+          "numinlets": 1,
+          "numoutlets": 2,
+          "patching_rect": [
+            125,
+            160,
+            120,
+            22
+          ],
+          "text": "buffer~ ---diffbuf 200 2",
+          "outlettype": [
+            "float",
+            "bang"
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-msg-bufsize",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            125,
+            130,
+            118,
+            22
+          ],
+          "text": "sizeinsamps 4096 2",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-msg-bufinit",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            504,
+            64,
+            54,
+            22
+          ],
+          "text": "init_buf",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-diff-cnt",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            125,
+            190,
+            108,
+            22
+          ],
+          "text": "count~ 0 4096 1 1",
+          "outlettype": [
+            "signal"
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-poke-orig",
+          "maxclass": "newobj",
+          "numinlets": 3,
+          "numoutlets": 1,
+          "patching_rect": [
+            20,
+            220,
+            108,
+            22
+          ],
+          "text": "poke~ ---diffbuf 1",
+          "outlettype": [
+            "signal"
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-poke-fixed",
+          "maxclass": "newobj",
+          "numinlets": 3,
+          "numoutlets": 1,
+          "patching_rect": [
+            134,
+            220,
+            108,
+            22
+          ],
+          "text": "poke~ ---diffbuf 2",
+          "outlettype": [
+            "signal"
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-qmetro",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            392,
+            220,
+            62,
+            22
+          ],
+          "text": "qmetro 33",
+          "outlettype": [
+            "bang"
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-snap",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            392,
+            250,
+            68,
+            22
+          ],
+          "text": "snapshot~",
+          "outlettype": [
+            "float"
           ]
         }
       },
@@ -3510,11 +3819,11 @@
       {
         "patchline": {
           "source": [
-            "obj-mono-half",
+            "obj-delay",
             0
           ],
           "destination": [
-            "obj-spec-fixed",
+            "obj-msg-bufsize",
             0
           ]
         }
@@ -3522,11 +3831,47 @@
       {
         "patchline": {
           "source": [
-            "obj-mono-half",
+            "obj-msg-bufsize",
             0
           ],
           "destination": [
-            "obj-diff-sub",
+            "obj-diff-buf",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-delay",
+            0
+          ],
+          "destination": [
+            "obj-msg-bufinit",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-msg-bufinit",
+            0
+          ],
+          "destination": [
+            "obj-diff-ui",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-msg-sr",
+            0
+          ],
+          "destination": [
+            "obj-diff-ui",
             0
           ]
         }
@@ -3538,7 +3883,19 @@
             0
           ],
           "destination": [
-            "obj-diff-sub",
+            "obj-poke-orig",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-diff-cnt",
+            0
+          ],
+          "destination": [
+            "obj-poke-orig",
             1
           ]
         }
@@ -3546,11 +3903,11 @@
       {
         "patchline": {
           "source": [
-            "obj-diff-sub",
+            "obj-mono-half",
             0
           ],
           "destination": [
-            "obj-diff-half",
+            "obj-poke-fixed",
             0
           ]
         }
@@ -3558,11 +3915,131 @@
       {
         "patchline": {
           "source": [
-            "obj-diff-half",
+            "obj-diff-cnt",
             0
           ],
           "destination": [
-            "obj-spec-diff",
+            "obj-poke-fixed",
+            1
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-tog-wave",
+            0
+          ],
+          "destination": [
+            "obj-qmetro",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-qmetro",
+            0
+          ],
+          "destination": [
+            "obj-snap",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-diff-cnt",
+            0
+          ],
+          "destination": [
+            "obj-snap",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-snap",
+            0
+          ],
+          "destination": [
+            "obj-diff-ui",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-chk-orig",
+            0
+          ],
+          "destination": [
+            "obj-msg-chk-orig",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-msg-chk-orig",
+            0
+          ],
+          "destination": [
+            "obj-diff-ui",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-chk-fixed",
+            0
+          ],
+          "destination": [
+            "obj-msg-chk-fixed",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-msg-chk-fixed",
+            0
+          ],
+          "destination": [
+            "obj-diff-ui",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-chk-diff",
+            0
+          ],
+          "destination": [
+            "obj-msg-chk-diff",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-msg-chk-diff",
+            0
+          ],
+          "destination": [
+            "obj-diff-ui",
             0
           ]
         }
@@ -3577,6 +4054,12 @@
       },
       {
         "name": "pdc_runner.js",
+        "bootpath": ".",
+        "type": "TEXT",
+        "implicit": 1
+      },
+      {
+        "name": "pdc_diff_ui.js",
         "bootpath": ".",
         "type": "TEXT",
         "implicit": 1

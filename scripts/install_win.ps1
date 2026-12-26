@@ -58,6 +58,7 @@ New-Item -ItemType Directory -Force -Path $DestBundle | Out-Null
 Copy-Item -LiteralPath (Join-Path $M4lSrcDir "PDC_Master_Companion.amxd") -Destination $DestBundle -Force
 Copy-Item -LiteralPath (Join-Path $M4lSrcDir "pdc_hybrid_master.js") -Destination $DestBundle -Force
 Copy-Item -LiteralPath (Join-Path $M4lSrcDir "pdc_runner.js") -Destination $DestBundle -Force
+Copy-Item -LiteralPath (Join-Path $M4lSrcDir "pdc_diff_ui.js") -Destination $DestBundle -Force
 $FontsSrc = Join-Path $M4lSrcDir "fonts"
 if (Test-Path -LiteralPath $FontsSrc) {
     Copy-Item -LiteralPath $FontsSrc -Destination (Join-Path $DestBundle "fonts") -Recurse -Force
