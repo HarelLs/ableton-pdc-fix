@@ -1,8 +1,8 @@
-# PDCFIX (`v0.1.9`)
+# PDCFIX (`v0.1.10`)
 
 Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live** — combining an open-source (MIT, zero-JUCE) C++17 **VST3 listener** (`PDCFixer.vst3`) with a **Max for Live Master Companion** (`PDC_Master_Companion.amxd`).
 
-## Controls (`v0.1.9`)
+## Controls (`v0.1.10`)
 - **Delay Modes** (centered header, sharp boxed radio pair with uniform `6 px` spacing):
   - `LOCK TO PLAYHEAD` — 0 extra delay, reports missing/unreported latency so audio hits dead on the playhead instantly.
   - `SNAP TO BAR` — wraps track latency to the closest whole bar for tempo-synced LFOs/sidechains.
@@ -11,7 +11,7 @@ Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live** — combini
   - Row 2: `PING ALL LISTENERS` | `SCAN`
   - Row 3: `REMOVE ALL LISTENERS` (crimson hover glow) | `STOP` (crimson hover glow)
 - **Table & Utilities**:
-  - `SHOW WAVE >` / `< HIDE WAVE` — expands the device sideways (`528 px` ↔ `736 px`) to display a synced, boxed `ORIG` (Navy) vs. `FIXED` (White) waveform overlay.
+  - `SHOW DIFF >` / `< HIDE DIFF` — expands the device sideways (`528 px` ↔ `736 px`) to display a live 60 fps `spectroscope~` analyzer comparing `FIXED` (Bone White) against the `DIFF` (`FIXED - ORIG` Ableton timing difference, Signal Orange).
   - `BYPASS` — true 0-PDC A/B bypass (lights up Signal Orange when active).
   - `Track | Type | Latency` table — full labels (`PING`, `LOM`, `NONE`); click `Latency` to toggle `smp` ↔ `ms`, or click `Track`/`Type` to jump straight to that channel.
 

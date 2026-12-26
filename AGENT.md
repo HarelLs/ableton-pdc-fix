@@ -14,8 +14,8 @@ Rules and platform constraints for any coding agent working in `abelton-pdc-fix`
   - `"sel 1" -> "delay 90" -> "set 0"` back to the button for momentary flash-and-reset
   - A `"bang"` message bridge if the target `js` handler expects `bang` (e.g. `obj-btn-scan` -> `obj-msg-scan` -> `obj-js`).
 - **Z-order in `.maxpat` JSON**: Lower indices in `patcher.boxes[]` render **in front**; `"background": 1` panels must be placed at the end of `boxes[]`.
-  - Keep transparent overlays (`obj-scope-fixed`) **before** opaque backgrounds (`obj-scope-orig`), and place `panel` borders (`obj-wave-box`, `obj-status-bg`) **after** the objects they frame.
-- **Wave View `scope~` setup**: Use `trigger: 0` (synced MSP clock) rather than independent `trigger: 1` on overlaid `ORIG` and `FIXED` scopes, and wrap with a `panel` border (`scope~` ignores `bordercolor`).
+  - Keep transparent overlays (`obj-spec-diff`) **before** opaque backgrounds (`obj-spec-fixed`), and place `panel` borders (`obj-wave-box`, `obj-status-bg`) **after** the objects they frame.
+- **Diff View `spectroscope~` setup**: Use dual stacked `spectroscope~` objects (`interval: 16`, `logfreq: 1`, `logamp: 1`, `sono: 0`) with `obj-spec-diff` (`bgcolor` alpha `0.0`) on top of `obj-spec-fixed` (opaque dark obsidian) inside the `obj-wave-box` `panel` border (`spectroscope~` ignores `bordercolor`).
 - **`hover` outlets**: `hover` has 4 outlets (`0`: entered, `1`: dumpout `none`, `2`: left, `3`: left `none`). Wire outlet `2` (never `1`) for hover-exit.
 - **Always rebuild `.amxd` after editing `.maxpat`**:
   - `.amxd` consists of the 32-byte header `ampf\x04\x00\x00\x00aaaameta\x04\x00\x00\x00\x00\x00\x00\x00ptch` + 4-byte little-endian JSON byte length + exact UTF-8 JSON (no BOM) of `PDC_Master_Companion.maxpat`.

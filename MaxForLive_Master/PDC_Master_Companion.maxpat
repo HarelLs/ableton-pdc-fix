@@ -119,6 +119,42 @@
       },
       {
         "box": {
+          "id": "obj-diff-sub",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            125,
+            160,
+            32,
+            22
+          ],
+          "text": "-~",
+          "outlettype": [
+            "signal"
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-diff-half",
+          "maxclass": "newobj",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            125,
+            190,
+            46,
+            22
+          ],
+          "text": "*~ 0.5",
+          "outlettype": [
+            "signal"
+          ]
+        }
+      },
+      {
+        "box": {
           "id": "obj-hover",
           "maxclass": "newobj",
           "numinlets": 1,
@@ -1497,15 +1533,15 @@
           "fontsize": 7.0,
           "fontface": 0,
           "mode": 1,
-          "text": "SHOW WAVE >",
-          "texton": "< HIDE WAVE",
+          "text": "SHOW DIFF >",
+          "texton": "< HIDE DIFF",
           "parameter_enable": 1,
-          "annotation_name": "Live Waveform Window",
-          "annotation": "Expands the side panel to compare the live Original vs. Fixed waveform.",
+          "annotation_name": "Spectrum Diff View",
+          "annotation": "Expands the side panel to show the live spectrum and highlight the Ableton vs. PDCFIX diff.",
           "saved_attribute_attributes": {
             "valueof": {
-              "parameter_longname": "Wave View",
-              "parameter_shortname": "Wave",
+              "parameter_longname": "Diff View",
+              "parameter_shortname": "Diff",
               "parameter_type": 2,
               "parameter_initial_enable": 1,
               "parameter_initial": [
@@ -1790,7 +1826,7 @@
             192,
             15
           ],
-          "text": "LIVE SIGNAL  [ORIG vs FIXED]",
+          "text": "SPECTRUM  [LIVE vs DIFF]",
           "outlettype": [],
           "presentation": 1,
           "presentation_rect": [
@@ -1812,17 +1848,19 @@
       },
       {
         "box": {
-          "id": "obj-scope-fixed",
-          "maxclass": "scope~",
+          "id": "obj-spec-diff",
+          "maxclass": "spectroscope~",
           "numinlets": 2,
-          "numoutlets": 0,
+          "numoutlets": 1,
           "patching_rect": [
             537,
             28,
             188,
             120
           ],
-          "outlettype": [],
+          "outlettype": [
+            ""
+          ],
           "presentation": 1,
           "presentation_rect": [
             537,
@@ -1837,39 +1875,46 @@
             0.0
           ],
           "fgcolor": [
-            0.925,
-            0.937,
-            0.957,
-            1.0
+            0.92,
+            0.48,
+            0.14,
+            0.92
           ],
-          "gridcolor": [
+          "markercolor": [
             0.0,
             0.0,
             0.0,
             0.0
           ],
-          "calccount": 64,
-          "bufsize": 188,
-          "trigger": 0,
+          "domain": [
+            20.0,
+            20000.0
+          ],
           "range": [
-            -1.0,
+            0.0,
             1.0
-          ]
+          ],
+          "interval": 16,
+          "logfreq": 1,
+          "logamp": 1,
+          "sono": 0
         }
       },
       {
         "box": {
-          "id": "obj-scope-orig",
-          "maxclass": "scope~",
+          "id": "obj-spec-fixed",
+          "maxclass": "spectroscope~",
           "numinlets": 2,
-          "numoutlets": 0,
+          "numoutlets": 1,
           "patching_rect": [
             537,
             28,
             188,
             120
           ],
-          "outlettype": [],
+          "outlettype": [
+            ""
+          ],
           "presentation": 1,
           "presentation_rect": [
             537,
@@ -1884,24 +1929,29 @@
             1.0
           ],
           "fgcolor": [
-            0.165,
-            0.341,
-            0.616,
-            1.0
+            0.85,
+            0.88,
+            0.93,
+            0.78
           ],
-          "gridcolor": [
-            0.13,
-            0.14,
+          "markercolor": [
             0.16,
+            0.18,
+            0.22,
             1.0
           ],
-          "calccount": 64,
-          "bufsize": 188,
-          "trigger": 0,
+          "domain": [
+            20.0,
+            20000.0
+          ],
           "range": [
-            -1.0,
+            0.0,
             1.0
-          ]
+          ],
+          "interval": 16,
+          "logfreq": 1,
+          "logamp": 1,
+          "sono": 0
         }
       },
       {
@@ -1953,7 +2003,7 @@
             92,
             13
           ],
-          "text": "■ ORIG (NAVY)",
+          "text": "■ FIXED (WHITE)",
           "outlettype": [],
           "presentation": 1,
           "presentation_rect": [
@@ -1966,9 +2016,9 @@
           "fontface": 0,
           "fontsize": 7.0,
           "textcolor": [
-            0.165,
-            0.341,
-            0.616,
+            0.85,
+            0.88,
+            0.93,
             1.0
           ]
         }
@@ -1985,7 +2035,7 @@
             96,
             13
           ],
-          "text": "■ FIXED (WHITE)",
+          "text": "■ DIFF (ORANGE)",
           "outlettype": [],
           "presentation": 1,
           "presentation_rect": [
@@ -1998,9 +2048,9 @@
           "fontface": 0,
           "fontsize": 7.0,
           "textcolor": [
-            0.925,
-            0.937,
-            0.957,
+            0.92,
+            0.48,
+            0.14,
             1.0
           ]
         }
@@ -2768,31 +2818,7 @@
             0
           ],
           "destination": [
-            "obj-scope-fixed",
-            0
-          ]
-        }
-      },
-      {
-        "patchline": {
-          "source": [
-            "obj-mono-half",
-            0
-          ],
-          "destination": [
             "obj-scope-delay",
-            0
-          ]
-        }
-      },
-      {
-        "patchline": {
-          "source": [
-            "obj-scope-delay",
-            0
-          ],
-          "destination": [
-            "obj-scope-orig",
             0
           ]
         }
@@ -3477,6 +3503,66 @@
           ],
           "destination": [
             "obj-btn-stop",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-mono-half",
+            0
+          ],
+          "destination": [
+            "obj-spec-fixed",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-mono-half",
+            0
+          ],
+          "destination": [
+            "obj-diff-sub",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-scope-delay",
+            0
+          ],
+          "destination": [
+            "obj-diff-sub",
+            1
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-diff-sub",
+            0
+          ],
+          "destination": [
+            "obj-diff-half",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-diff-half",
+            0
+          ],
+          "destination": [
+            "obj-spec-diff",
             0
           ]
         }

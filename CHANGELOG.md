@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.1.10 (2026-12-27)
+- **Spectrum Diff Analyzer (`SHOW DIFF >`)**: Replaced the slow 250 ms time-domain `scope~` overlay with a 60 fps (`interval: 16`) log-frequency `spectroscope~` overlay (`obj-spec-diff` in Signal Orange over `obj-spec-fixed` in Bone White) computing `(FIXED - delay~(FIXED, scanMaxLat)) * 0.5` to highlight the spectral/transient difference between Ableton's uncompensated timing and `PDCFixer` (dropping to zero when `BYPASS` is ON). Renamed toggle to `SHOW DIFF >` / `< HIDE DIFF`.
+
 ## v0.1.9 (2026-12-27)
 - **Bugfix (`AUTO ADD LISTENERS`)**: Fixed `finishScan()` in `pdc_hybrid_master.js` calling nonexistent `findPdcDevicesOnTrack()`, which threw inside `try/catch` and kept `AUTO ADD LISTENERS` permanently disabled (`active 0`). Replaced with `countPdcOnTrack(tIds[0]) > 0` and enabled the button whenever Track 1 or any scanned track has a listener.
 - **Sharp Boxed Buttons**: Converted all 5 momentary `live.text` buttons (`AUTO ADD LISTENERS`, `PING ALL LISTENERS`, `SCAN`, `REMOVE ALL LISTENERS`, `STOP`) from `mode: 0` (which hardcodes pill corners in `live.guilib`) to `mode: 1` with `rounded: 0.0`, `outputmode: 0`, `parameter_invisible: 2`, and `sel 1 -> delay 90 -> set 0` flash reset so every button renders as a sharp 90° bordered box.
