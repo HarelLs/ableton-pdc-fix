@@ -1,13 +1,14 @@
 #pragma once
 
+#include "pdc_master_ui.h"
 #include "pluginterfaces/gui/iplugview.h"
-#include <atomic>
+
 #include <memory>
 
 namespace PdcFixer {
 
-// Creates a compact, read-only native badge UI ("Start of the chain" / "End of the chain")
-// so users never have to touch per-track VST3 controls (everything is controlled from Master).
-Steinberg::IPlugView* createBadgeView(std::shared_ptr<std::atomic<int>> roleState);
+// Creates the native, zero-JUCE C++ VST3 editor view for PDCFixer Master
+// (CoreGraphics/Cocoa on macOS, double-buffered GDI+ + IPlugViewContentScaleSupport on Windows).
+Steinberg::IPlugView* createMasterView(std::shared_ptr<MasterUiController> uiController);
 
 } // namespace PdcFixer

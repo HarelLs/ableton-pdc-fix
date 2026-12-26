@@ -60,8 +60,9 @@ var activeStep = null;
 var awaitingKeyId = -1;
 var liveTimer = null;
 var watchdogTimer = null;
-var statusText = "Ready. Drop PDCFixer VST3 on 1 track, then Auto-Insert.";
+var statusText = "Ready. Enable PDCFixer Remote Script or drop on Track 1, then Auto Add.";
 var runnerReady = 0;
+var remoteBridgeReady = 0;
 var lastRunnerTrace = "no reply from node.script";
 
 // Transport hold ("do not play until synced")
@@ -790,10 +791,10 @@ function finishScan() {
             track1HasPdc = 1;
         }
     } catch (e) {}
-    var canAutoInsert = (track1HasPdc || scanCountOn > 0) ? 1 : 0;
+    var canAutoInsert = (remoteBridgeReady || track1HasPdc || scanCountOn > 0) ? 1 : 0;
     outlet(4, "active", canAutoInsert);
     if (!canAutoInsert) {
-        setStatus("To start PDCFIX, place a listener on the first channel.");
+        setStatus("To start PDCFIX, place a listener on Track 1 or enable Remote Script.");
     }
 
     // Update live waveform scope reference delay (visual only, never affects audio output)
@@ -934,91 +935,6 @@ function remove_all() {
     startScan();
 }
 
-// -----------------------------------------------------------------------------
-// HANDSHAKE-DRIVEN ZERO-RELOAD AUTO-INSERT
-// -----------------------------------------------------------------------------
-function auto_insert() {
-    if (isAutoInserting) {
-        stop_all();
-        return;
-    }
-    if (scanTask) { scanTask.cancel(); scanTask = null; isScanning = 0; }
-
-    var trackEntries = getTargetTrackList();
-
-    var template = null;
-    var needEnd = [];
-    var needStart = [];
-    var needStartOnly = [];
-
-    for (var i = 0; i < trackEntries.length; i++) {
-        var entry = trackEntries[i];
-        var tid = entry.id;
-        try {
-            var tApi = new LiveAPI("id " + tid);
-            // Skip pure MIDI-out tracks without audio output (Return tracks always output audio)
-            if (!entry.isReturn && !entry.isMaster && parseInt(tApi.get("has_audio_output"), 10) === 0) continue;
-
-            var devIds = getIdList(tApi, "devices");
-            // Skip MIDI tracks that have no Instrument yet (Live cannot put audio FX on them)
-            if (!entry.isMaster && isMidiTrackWithoutInstrument(tApi, devIds, entry.isReturn)) continue;
-            var pdcIds = [];
-            for (var d = 0; d < devIds.length; d++) {
-                var dev = new LiveAPI("id " + devIds[d]);
-                if (isPdcFixerDevice(dev)) {
-                    pdcIds.push(devIds[d]);
-                    if (!template) template = { trackId: tid, devId: devIds[d] };
-                }
-            }
-
-            if (pdcIds.length === 0) {
-                needEnd.push(tid);
-                if (includeStartFlag) needStart.push(tid);
-            } else if (includeStartFlag && pdcIds.length === 1) {
-                // Channel already has 1 listener (e.g. Track 1 End listener); add the missing Pre-FX Start listener
-                needStartOnly.push(tid);
-                needStart.push(tid);
-            }
-        } catch (e) {}
-    }
-
-    if (!template) {
-        setStatus("To start PDCFIX, place a listener on the first channel.");
-        return;
-    }
-
-    // Single pass: add missing Pre-FX Start listener to 1-listener channels (including Track 1),
-    // and paste End (+ Pre-FX Start if enabled) onto completely missing channels.
-    liveSteps = [];
-    if (needEnd.length > 0 || needStartOnly.length > 0) {
-        liveSteps.push({ type: "copy", trackId: template.trackId, devId: template.devId });
-        for (var s = 0; s < needStartOnly.length; s++) {
-            liveSteps.push({ type: "paste_start", trackId: needStartOnly[s] });
-        }
-        for (var a = 0; a < needEnd.length; a++) {
-            liveSteps.push({ type: "paste_end", trackId: needEnd[a] });
-            if (includeStartFlag) {
-                liveSteps.push({ type: "paste_start", trackId: needEnd[a] });
-            }
-        }
-    }
-
-    if (liveSteps.length === 0) {
-        setStatus("All audio tracks already have PDCFixer VST3!");
-        startScan();
-        return;
-    }
-
-    liveSteps.push({ type: "done", endCount: needEnd.length, startCount: needStart.length });
-
-    isAutoInserting = 1;
-    holdPlaybackForSync();
-    setStatus("Inserting " + (needEnd.length + needStart.length) + " VST3s (click Master track to cancel)...");
-    startNextLiveStep();
-}
-
-var verifiedFirstPaste = 0;
-
 function countPdcOnTrack(trackId) {
     var cnt = 0;
     try {
@@ -1031,146 +947,19 @@ function countPdcOnTrack(trackId) {
     return cnt;
 }
 
-function startNextLiveStep() {
-    if (!isAutoInserting) return;
-    if (liveSteps.length === 0) {
-        finishAutoInsert(0, 0);
+// -----------------------------------------------------------------------------
+// PORTLESS REMOTE SCRIPT AUTO-INSERT (no Accessibility / Cmd+C / Cmd+V)
+// -----------------------------------------------------------------------------
+function auto_insert() {
+    if (isAutoInserting) {
+        stop_all();
         return;
     }
+    if (scanTask) { scanTask.cancel(); scanTask = null; isScanning = 0; }
 
-    activeStep = liveSteps.shift();
-    if (activeStep.type === "done") {
-        finishAutoInsert(activeStep.endCount, activeStep.startCount);
-        return;
-    }
-    if (activeStep.type === "copy") {
-        verifiedFirstPaste = 0;
-    } else {
-        activeStep.beforeCount = countPdcOnTrack(activeStep.trackId);
-    }
-
-    setStats("Auto-Insert remaining: " + liveSteps.length + " step(s)...");
-
-    // Phase A: select target track FIRST and let Live switch tracks
-    try {
-        var songView = new LiveAPI("live_set view");
-        songView.set("selected_track", "id", activeStep.trackId);
-    } catch (e) {
-        liveTimer = new Task(startNextLiveStep, this);
-        liveTimer.schedule(50);
-        return;
-    }
-
-    liveTimer = new Task(focusDeviceChainStep, this);
-    liveTimer.schedule(110);
-}
-
-// Phase B: open & focus Detail/DeviceChain, then select the exact device
-function userCanceledBySelectingMaster() {
-    try {
-        var songView = new LiveAPI("live_set view");
-        var masterTrack = new LiveAPI("live_set master_track");
-        var selRaw = songView.get("selected_track");
-        var selId = (selRaw && selRaw.length >= 2) ? parseInt(selRaw[1], 10) : -1;
-        var masterId = parseInt(masterTrack.id, 10);
-        if (selId === masterId && activeStep && activeStep.trackId !== masterId) {
-            stop_all();
-            setStatus("Auto-Insert canceled (Master track selected).");
-            return true;
-        }
-    } catch (e) {}
-    return false;
-}
-
-function focusDeviceChainStep() {
-    if (!isAutoInserting || !activeStep) return;
-    if (userCanceledBySelectingMaster()) return;
-    try {
-        var songView = new LiveAPI("live_set view");
-        var appView = new LiveAPI("live_app view");
-        // Bounce focus out of Max for Live button so Live's Edit menu targets DeviceChain
-        appView.call("focus_view", "Session");
-        appView.call("show_view", "Detail/DeviceChain");
-        appView.call("focus_view", "Detail/DeviceChain");
-
-        if (activeStep.type === "copy") {
-            songView.call("select_device", "id", activeStep.devId);
-        } else {
-            var tApi = new LiveAPI("id " + activeStep.trackId);
-            var devs = getIdList(tApi, "devices");
-            if (devs.length > 0) {
-                if (activeStep.type === "paste_end") {
-                    // Paste inserts BEFORE selected device; repositionPdcOnTrack() then moves End to devs.length (true end)
-                    songView.call("select_device", "id", devs[devs.length - 1]);
-                } else {
-                    // Paste inserts BEFORE selected device:
-                    // - On MIDI instrument tracks (instIdx >= 0): select devs[instIdx + 1] (first audio device AFTER instrument)
-                    //   so Paste lands at instIdx + 1 — IMMEDIATELY AFTER the Instrument (never before it!).
-                    // - On Audio tracks (instIdx < 0): select devs[0] so Paste lands at index 0.
-                    var instIdx = findInstrumentIndex(devs);
-                    if (instIdx >= 0) {
-                        var afterInstIdx = Math.min(instIdx + 1, devs.length - 1);
-                        songView.call("select_device", "id", devs[afterInstIdx]);
-                    } else {
-                        songView.call("select_device", "id", devs[0]);
-                    }
-                }
-            }
-        }
-        appView.call("focus_view", "Detail/DeviceChain");
-    } catch (e) {}
-
-    liveTimer = new Task(fireStepKey, this);
-    liveTimer.schedule(130);
-}
-
-// Phase C: invoke Edit -> Copy / Edit -> Paste via OS helper
-function fireStepKey() {
-    if (!isAutoInserting || !activeStep) return;
-    if (userCanceledBySelectingMaster()) return;
-    liveStepSeq++;
-    awaitingKeyId = liveStepSeq;
-    var action = (activeStep.type === "copy") ? "copy" : "paste";
-    outlet(3, "send_key", action, awaitingKeyId);
-
-    if (watchdogTimer) watchdogTimer.cancel();
-    watchdogTimer = new Task(onWatchdogTimeout, this);
-    watchdogTimer.schedule(2500);
-}
-
-function key_done(stepId) {
-    if (!isAutoInserting) return;
-    if (parseInt(stepId, 10) !== awaitingKeyId) return;
-    awaitingKeyId = -1;
-    if (watchdogTimer) { watchdogTimer.cancel(); watchdogTimer = null; }
-
-    liveTimer = new Task(verifyAndContinueStep, this);
-    liveTimer.schedule(verifiedFirstPaste ? 200 : 380);
-}
-
-function verifyAndContinueStep() {
-    if (!isAutoInserting) return;
-    if (activeStep && activeStep.type !== "copy") {
-        // Snap the pasted PDCFixer to the exact End or Start (post-Instrument) slot via LOM move_device
-        repositionPdcOnTrack(activeStep.trackId);
-        if (!verifiedFirstPaste) {
-            var afterCount = countPdcOnTrack(activeStep.trackId);
-            if (afterCount > (activeStep.beforeCount || 0)) {
-                verifiedFirstPaste = 1;
-            } else {
-                stop_all();
-                setStatus("Paste failed [" + lastRunnerTrace + "]. Check macOS Accessibility for Live/Max.");
-                return;
-            }
-        }
-    }
-    startNextLiveStep();
-}
-
-function onWatchdogTimeout() {
-    if (!isAutoInserting) return;
-    stop_all();
-    setStatus("Node helper timed out (runnerReady=" + runnerReady + "). Re-drop device or check Max Console.");
+    isAutoInserting = 1;
+    setStatus("Auto-adding PDCFixer via Ableton Remote Script...");
+    outlet(3, "try_remote_insert", includeStartFlag, currentMode, abBypass);
 }
 
 function font_installed(v) {
@@ -1180,6 +969,28 @@ function font_installed(v) {
 function runner_ready() {
     runnerReady = 1;
     lastRunnerTrace = "node ready";
+    outlet(3, "probe_remote");
+}
+
+function remote_ready(v) {
+    remoteBridgeReady = parseInt(v, 10) ? 1 : 0;
+    if (remoteBridgeReady) {
+        outlet(4, "active", 1);
+    }
+}
+
+function remote_insert_done(ok, msg) {
+    isAutoInserting = 0;
+    if (parseInt(ok, 10)) {
+        remoteBridgeReady = 1;
+        if (msg) setStatus(String(msg));
+        var t = new Task(function() { startScan(); }, this);
+        t.schedule(500);
+    } else {
+        remoteBridgeReady = 0;
+        setStatus("Enable 'PDCFixer' in Live Settings -> Link/MIDI -> Control Surface.");
+        startScan();
+    }
 }
 
 function runner_trace(act, msg) {
@@ -1191,19 +1002,4 @@ function runner_error() {
     for (var i = 0; i < arguments.length; i++) parts.push(String(arguments[i]));
     stop_all();
     setStatus(parts.join(" "));
-}
-
-function finishAutoInsert(endCount, startCount) {
-    isAutoInserting = 0;
-    activeStep = null;
-    awaitingKeyId = -1;
-    if (watchdogTimer) { watchdogTimer.cancel(); watchdogTimer = null; }
-    try {
-        var songView = new LiveAPI("live_set view");
-        var masterTrack = new LiveAPI("live_set master_track");
-        songView.set("selected_track", "id", parseInt(masterTrack.id, 10));
-    } catch (e) {}
-    setStatus("Inserted " + endCount + " End" + (startCount > 0 ? (" + " + startCount + " Start") : "") +
-              " VST3(s). Syncing roles...");
-    startScan();
 }

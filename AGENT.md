@@ -3,8 +3,9 @@
 Rules and platform constraints for any coding agent working in `abelton-pdc-fix`.
 
 ## 1. Repository Layout
-- `VST3_Plugin/` — MIT C++17 zero-JUCE VST3 (`PDCFixer.vst3`) with lock-free 128-channel `PdcHub` and lazy power-of-2 `StereoDelayLine`.
-- `MaxForLive_Master/` — Max for Live companion (`PDC_Master_Companion.maxpat`, binary `PDC_Master_Companion.amxd`, `pdc_hybrid_master.js`, `pdc_runner.js`, `pdc_diff_ui.js`, `fonts/`).
+- `VST3_Plugin/` — MIT C++17 zero-JUCE VST3 (`PDCFixer.vst3`) exporting both `PDCFixer` (headless listener, `PdcHub` + `StereoDelayLine`) and `PDCFixer Master` (native Cocoa/GDI+ UI + lock-free `MasterSpectrumRing` + `SpectrumDiffAnalyzer` + `RemoteBridgeClient`).
+- `Remote_Script/PDCFixer/` — Ableton Live 11/12 Python 3 Control Surface using portless per-user `0700` file IPC (`~/Library/Caches/PDCFixer/ipc` or `%LOCALAPPDATA%\PDCFixer\ipc`) and `Application.browser.load_item()` + `song.move_device()` for permission-free LOM automation.
+- `MaxForLive_Master/` — Optional Max for Live companion (`PDC_Master_Companion.maxpat`, binary `PDC_Master_Companion.amxd`, `pdc_hybrid_master.js`, `pdc_runner.js`, `pdc_diff_ui.js`, `fonts/`).
 - `scripts/` — One-step build, clean, and deploy scripts for macOS (`install_mac.sh`) and Windows (`install_win.ps1`).
 
 ## 2. Max for Live UI & `.amxd` Rules
@@ -23,7 +24,8 @@ Rules and platform constraints for any coding agent working in `abelton-pdc-fix`
 
 ## 3. JavaScript, Node & C++ Audio Rules
 - **No silent `try/catch` failures in `pdc_hybrid_master.js`**: Verify every helper call exists (Max `js` silently swallows `ReferenceError` inside `try/catch`).
-- **Cross-platform `pdc_runner.js`**: Preserve macOS `osascript` virtual key code handling, Windows `WScript.Shell` `SendKeys`, and automatic per-user `JetBrainsMono-Medium.ttf` font installation.
+- **Zero special permissions or exposed ports**: Never open listening TCP/UDP network sockets (`AF_INET`), never invoke `osascript`/System Events/Accessibility prompts or Windows `SendKeys`, and always install into user-writable directories only (`~/Library/...`, `%LOCALAPPDATA%\...`, User Library) with macOS ad-hoc `codesign` + `xattr -cr`.
+- **Cross-platform `pdc_runner.js`**: Preserve portless local file IPC and automatic per-user `JetBrainsMono-Medium.ttf` font installation on macOS and Windows.
 - **Real-time audio safety in `VST3_Plugin/`**: Never allocate, lock, or perform I/O on the audio processing thread.
 
 ## 4. Build, Verification & Git Workflow

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(PDCFixer VERSION 1.0.0 LANGUAGES C CXX)
+project(PDCFixer VERSION 0.2.0 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -33,6 +33,16 @@ set(SOURCES
     src/pdc_processor.cpp
     src/pdc_controller.h
     src/pdc_controller.cpp
+    src/pdc_master_spectrum.h
+    src/pdc_fft.h
+    src/pdc_remote_client.h
+    src/pdc_remote_client.cpp
+    src/pdc_master_processor.h
+    src/pdc_master_processor.cpp
+    src/pdc_master_controller.h
+    src/pdc_master_controller.cpp
+    src/pdc_master_ui.h
+    src/pdc_master_ui.cpp
     src/pdc_view.h
     src/pdc_entry.cpp
 )
@@ -59,6 +69,7 @@ if(APPLE)
 elseif(WIN32)
     target_sources(PDCFixer PRIVATE src/pdc_view_win.cpp)
     target_compile_definitions(PDCFixer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(PDCFixer PRIVATE gdiplus)
 endif()
 
 option(PDCFIXER_BUILD_TESTS "Build PDCFixer null audio tests" ON)
@@ -67,6 +78,8 @@ if(PDCFIXER_BUILD_TESTS)
         tests/test_null_audio.cpp
         src/pdc_processor.cpp
         src/pdc_hub.cpp
+        src/pdc_master_processor.cpp
+        src/pdc_remote_client.cpp
     )
     target_include_directories(pdc_null_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src

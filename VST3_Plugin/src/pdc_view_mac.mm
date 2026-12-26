@@ -3,34 +3,142 @@
 
 #import <Cocoa/Cocoa.h>
 
+#include <algorithm>
 #include <cstring>
+#include <memory>
+#include <vector>
 
-@interface PDCBadgeNSView : NSView {
-    std::shared_ptr<std::atomic<int>> _roleState;
-    int _lastRole;
-    NSTimer* _timer;
+namespace PdcFixer {
+
+namespace {
+
+NSFont* pickMonoFont(float size, bool bold) {
+    NSFont* f = [NSFont fontWithName:(bold ? @"JetBrainsMono-Bold" : @"JetBrainsMono-Medium") size:size];
+    if (!f) f = [NSFont fontWithName:@"JetBrains Mono Medium" size:size];
+    if (!f) f = [NSFont fontWithName:(bold ? @"Menlo-Bold" : @"Menlo-Regular") size:size];
+    if (!f) {
+        f = bold ? [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightBold]
+                 : [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightMedium];
+    }
+    return f;
 }
-- (instancetype)initWithFrame:(NSRect)frame roleState:(std::shared_ptr<std::atomic<int>>)state;
-- (void)stopPolling;
+
+class MacDrawContext final : public IDrawContext {
+public:
+    explicit MacDrawContext(CGContextRef cg) : cg_(cg) {}
+
+    void fillRect(float x, float y, float w, float h, UiColor col) override {
+        CGContextSetRGBFillColor(cg_, col.r, col.g, col.b, col.a);
+        CGContextFillRect(cg_, CGRectMake(x, y, w, h));
+    }
+
+    void strokeRect(float x, float y, float w, float h, UiColor col, float width) override {
+        CGContextSetRGBStrokeColor(cg_, col.r, col.g, col.b, col.a);
+        CGContextSetLineWidth(cg_, width);
+        CGContextStrokeRect(cg_, CGRectMake(x, y, w, h));
+    }
+
+    void drawLine(float x1, float y1, float x2, float y2, UiColor col, float width) override {
+        CGContextSetRGBStrokeColor(cg_, col.r, col.g, col.b, col.a);
+        CGContextSetLineWidth(cg_, width);
+        CGContextBeginPath(cg_);
+        CGContextMoveToPoint(cg_, x1, y1);
+        CGContextAddLineToPoint(cg_, x2, y2);
+        CGContextStrokePath(cg_);
+    }
+
+    void fillPolygon(const UiPoint* pts, size_t count, UiColor col) override {
+        if (!pts || count < 3) return;
+        CGContextSetRGBFillColor(cg_, col.r, col.g, col.b, col.a);
+        CGContextBeginPath(cg_);
+        CGContextMoveToPoint(cg_, pts[0].x, pts[0].y);
+        for (size_t i = 1; i < count; ++i) {
+            CGContextAddLineToPoint(cg_, pts[i].x, pts[i].y);
+        }
+        CGContextClosePath(cg_);
+        CGContextFillPath(cg_);
+    }
+
+    void strokePolyline(const UiPoint* pts, size_t count, UiColor col, float width) override {
+        if (!pts || count < 2) return;
+        CGContextSetRGBStrokeColor(cg_, col.r, col.g, col.b, col.a);
+        CGContextSetLineWidth(cg_, width);
+        CGContextSetLineJoin(cg_, kCGLineJoinRound);
+        CGContextSetLineCap(cg_, kCGLineCapRound);
+        CGContextBeginPath(cg_);
+        CGContextMoveToPoint(cg_, pts[0].x, pts[0].y);
+        for (size_t i = 1; i < count; ++i) {
+            CGContextAddLineToPoint(cg_, pts[i].x, pts[i].y);
+        }
+        CGContextStrokePath(cg_);
+    }
+
+    NSDictionary* attrsFor(float fontSize, bool bold, UiColor col, TextAlign align) const {
+        NSMutableParagraphStyle* ps = [[[NSMutableParagraphStyle alloc] init] autorelease];
+        ps.lineBreakMode = NSLineBreakByTruncatingTail;
+        if (align == TextAlign::Center) ps.alignment = NSTextAlignmentCenter;
+        else if (align == TextAlign::Right) ps.alignment = NSTextAlignmentRight;
+        else ps.alignment = NSTextAlignmentLeft;
+
+        return @{
+            NSFontAttributeName: pickMonoFont(fontSize, bold),
+            NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:col.r green:col.g blue:col.b alpha:col.a],
+            NSParagraphStyleAttributeName: ps
+        };
+    }
+
+    void drawText(const std::string& text, float x, float y, float w, float h,
+                  float fontSize, bool bold, UiColor col, TextAlign align) override {
+        if (text.empty()) return;
+        NSString* str = [NSString stringWithUTF8String:text.c_str()];
+        if (!str) return;
+        NSDictionary* attrs = attrsFor(fontSize, bold, col, align);
+        NSSize sz = [str sizeWithAttributes:attrs];
+        const float ty = y + std::max(0.0f, (h - static_cast<float>(sz.height)) * 0.5f);
+        [str drawInRect:NSMakeRect(x, ty, w, h) withAttributes:attrs];
+    }
+
+    float measureTextWidth(const std::string& text, float fontSize, bool bold) override {
+        if (text.empty()) return 0.0f;
+        NSString* str = [NSString stringWithUTF8String:text.c_str()];
+        if (!str) return 0.0f;
+        NSDictionary* attrs = @{ NSFontAttributeName: pickMonoFont(fontSize, bold) };
+        return static_cast<float>([str sizeWithAttributes:attrs].width);
+    }
+
+private:
+    CGContextRef cg_;
+};
+
+} // namespace
+
+} // namespace PdcFixer
+
+@interface PDCMasterNSView : NSView {
+    std::shared_ptr<PdcFixer::MasterUiController> _ui;
+    NSTimer* _timer;
+    NSTrackingArea* _trackArea;
+}
+- (instancetype)initWithFrame:(NSRect)frame controller:(std::shared_ptr<PdcFixer::MasterUiController>)ui;
+- (void)stopTimer;
 @end
 
-@implementation PDCBadgeNSView
+@implementation PDCMasterNSView
 
-- (instancetype)initWithFrame:(NSRect)frame roleState:(std::shared_ptr<std::atomic<int>>)state {
+- (instancetype)initWithFrame:(NSRect)frame controller:(std::shared_ptr<PdcFixer::MasterUiController>)ui {
     self = [super initWithFrame:frame];
     if (self) {
-        _roleState = state;
-        _lastRole = _roleState ? _roleState->load(std::memory_order_relaxed) : 0;
-        _timer = [[NSTimer scheduledTimerWithTimeInterval:0.20
+        _ui = std::move(ui);
+        _timer = [[NSTimer scheduledTimerWithTimeInterval:0.033
                                                    target:self
-                                                 selector:@selector(pollRole:)
+                                                 selector:@selector(onTick:)
                                                  userInfo:nil
                                                   repeats:YES] retain];
     }
     return self;
 }
 
-- (void)stopPolling {
+- (void)stopTimer {
     if (_timer) {
         [_timer invalidate];
         [_timer release];
@@ -39,78 +147,96 @@
 }
 
 - (void)dealloc {
-    [self stopPolling];
-    [super dealloc];
-}
-
-- (void)pollRole:(NSTimer*)timer {
-    (void)timer;
-    if (!_roleState) return;
-    int r = _roleState->load(std::memory_order_relaxed);
-    if (r != _lastRole) {
-        _lastRole = r;
-        [self setNeedsDisplay:YES];
+    [self stopTimer];
+    if (_trackArea) {
+        [self removeTrackingArea:_trackArea];
+        [_trackArea release];
+        _trackArea = nil;
     }
+    [super dealloc];
 }
 
 - (BOOL)isFlipped {
     return YES;
 }
 
+- (BOOL)acceptsFirstMouse:(NSEvent*)event {
+    (void)event;
+    return YES;
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_trackArea) {
+        [self removeTrackingArea:_trackArea];
+        [_trackArea release];
+        _trackArea = nil;
+    }
+    _trackArea = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                              options:(NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways)
+                                                owner:self
+                                             userInfo:nil];
+    [self addTrackingArea:_trackArea];
+}
+
+- (void)onTick:(NSTimer*)timer {
+    (void)timer;
+    if (_ui && _ui->tick()) {
+        [self setNeedsDisplay:YES];
+    }
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
-    NSRect b = self.bounds;
+    if (!_ui) return;
+    CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
+    if (!cg) return;
+    PdcFixer::MacDrawContext ctx(cg);
+    _ui->paint(ctx);
+}
 
-    // Dark studio card background
-    [[NSColor colorWithCalibratedRed:0.11 green:0.12 blue:0.15 alpha:1.0] setFill];
-    NSRectFill(b);
-
-    int role = _roleState ? _roleState->load(std::memory_order_relaxed) : 0;
-    NSString* title = @"End of the chain";
-    NSColor* accent = [NSColor colorWithCalibratedRed:0.35 green:0.65 blue:0.98 alpha:1.0]; // Blue
-    if (role == 1) {
-        title = @"Start of the chain";
-        accent = [NSColor colorWithCalibratedRed:0.22 green:0.82 blue:0.56 alpha:1.0]; // Green
-    } else if (role == 2) {
-        title = @"Master Hub";
-        accent = [NSColor colorWithCalibratedRed:0.96 green:0.74 blue:0.24 alpha:1.0]; // Amber
+- (void)mouseDown:(NSEvent*)event {
+    if (!_ui) return;
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (_ui->onMouseDown(static_cast<float>(pt.x), static_cast<float>(pt.y))) {
+        [self setNeedsDisplay:YES];
     }
+}
 
-    // Left accent stripe
-    [accent setFill];
-    NSRectFill(NSMakeRect(0, 0, 6, b.size.height));
+- (void)mouseMoved:(NSEvent*)event {
+    if (!_ui) return;
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (_ui->onMouseMove(static_cast<float>(pt.x), static_cast<float>(pt.y))) {
+        [self setNeedsDisplay:YES];
+    }
+}
 
-    // Subtle border
-    [[NSColor colorWithCalibratedRed:0.22 green:0.24 blue:0.30 alpha:1.0] setStroke];
-    [NSBezierPath strokeRect:NSInsetRect(b, 0.5, 0.5)];
+- (void)mouseExited:(NSEvent*)event {
+    (void)event;
+    if (_ui && _ui->onMouseLeave()) {
+        [self setNeedsDisplay:YES];
+    }
+}
 
-    // Role title
-    NSDictionary* titleAttrs = @{
-        NSFontAttributeName: [NSFont boldSystemFontOfSize:14.0],
-        NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:0.95 green:0.96 blue:0.98 alpha:1.0]
-    };
-    [title drawAtPoint:NSMakePoint(18, 14) withAttributes:titleAttrs];
-
-    // Subtitle
-    NSDictionary* subAttrs = @{
-        NSFontAttributeName: [NSFont systemFontOfSize:10.5],
-        NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:0.62 green:0.66 blue:0.74 alpha:1.0]
-    };
-    [@"Controlled by PDCFixer Master" drawAtPoint:NSMakePoint(18, 38) withAttributes:subAttrs];
+- (void)scrollWheel:(NSEvent*)event {
+    if (!_ui) return;
+    if (_ui->onMouseWheel(static_cast<float>([event scrollingDeltaY]))) {
+        [self setNeedsDisplay:YES];
+    }
 }
 
 @end
 
 namespace PdcFixer {
 
-static const Steinberg::ViewRect kBadgeRect(0, 0, 240, 68);
-
-class MacBadgePlugView : public Steinberg::CPluginView {
+class MacMasterPlugView final : public Steinberg::CPluginView {
 public:
-    explicit MacBadgePlugView(std::shared_ptr<std::atomic<int>> roleState)
-        : CPluginView(&kBadgeRect), roleState_(std::move(roleState)) {}
+    explicit MacMasterPlugView(std::shared_ptr<MasterUiController> ui)
+        : CPluginView(), ui_(std::move(ui)) {
+        rect = Steinberg::ViewRect(0, 0, ui_->currentWidth(), ui_->currentHeight());
+    }
 
-    ~MacBadgePlugView() override {
+    ~MacMasterPlugView() override {
         cleanupView();
     }
 
@@ -125,10 +251,18 @@ public:
         if (!parent || !type || std::strcmp(type, Steinberg::kPlatformTypeNSView) != 0) {
             return Steinberg::kResultFalse;
         }
+        ui_->setResizeCallback([this](int newW, int newH) {
+            requestHostResize(newW, newH);
+        });
+        ui_->start();
+
+        const int w = ui_->currentWidth();
+        const int h = ui_->currentHeight();
+        rect = Steinberg::ViewRect(0, 0, w, h);
+
         NSView* parentView = static_cast<NSView*>(parent);
-        NSRect frame = NSMakeRect(0, 0, 240, 68);
-        badgeView_ = [[PDCBadgeNSView alloc] initWithFrame:frame roleState:roleState_];
-        [parentView addSubview:badgeView_];
+        nsView_ = [[PDCMasterNSView alloc] initWithFrame:NSMakeRect(0, 0, w, h) controller:ui_];
+        [parentView addSubview:nsView_];
         return CPluginView::attached(parent, type);
     }
 
@@ -138,25 +272,56 @@ public:
     }
 
     Steinberg::tresult PLUGIN_API canResize() override {
-        return Steinberg::kResultFalse;
+        return Steinberg::kResultTrue;
+    }
+
+    Steinberg::tresult PLUGIN_API checkSizeConstraint(Steinberg::ViewRect* r) override {
+        if (!r) return Steinberg::kResultFalse;
+        r->right = r->left + ui_->currentWidth();
+        r->bottom = r->top + ui_->currentHeight();
+        return Steinberg::kResultTrue;
+    }
+
+    Steinberg::tresult PLUGIN_API onSize(Steinberg::ViewRect* newSize) override {
+        if (newSize && nsView_) {
+            [nsView_ setFrameSize:NSMakeSize(newSize->getWidth(), newSize->getHeight())];
+            [nsView_ setNeedsDisplay:YES];
+        }
+        return CPluginView::onSize(newSize);
     }
 
 private:
-    void cleanupView() {
-        if (badgeView_) {
-            [badgeView_ stopPolling];
-            [badgeView_ removeFromSuperview];
-            [badgeView_ release];
-            badgeView_ = nil;
+    void requestHostResize(int newW, int newH) {
+        Steinberg::ViewRect nr(0, 0, newW, newH);
+        rect = nr;
+        if (nsView_) {
+            [nsView_ setFrameSize:NSMakeSize(newW, newH)];
+            [nsView_ setNeedsDisplay:YES];
+        }
+        if (plugFrame) {
+            plugFrame->resizeView(this, &nr);
         }
     }
 
-    std::shared_ptr<std::atomic<int>> roleState_;
-    PDCBadgeNSView* badgeView_ = nil;
+    void cleanupView() {
+        if (ui_) {
+            ui_->setResizeCallback(nullptr);
+            ui_->stop();
+        }
+        if (nsView_) {
+            [nsView_ stopTimer];
+            [nsView_ removeFromSuperview];
+            [nsView_ release];
+            nsView_ = nil;
+        }
+    }
+
+    std::shared_ptr<MasterUiController> ui_;
+    PDCMasterNSView* nsView_ = nil;
 };
 
-Steinberg::IPlugView* createBadgeView(std::shared_ptr<std::atomic<int>> roleState) {
-    return new MacBadgePlugView(std::move(roleState));
+Steinberg::IPlugView* createMasterView(std::shared_ptr<MasterUiController> uiController) {
+    return new MacMasterPlugView(std::move(uiController));
 }
 
 } // namespace PdcFixer

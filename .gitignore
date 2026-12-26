@@ -7,9 +7,12 @@ VST3_Plugin/build-mac/
 VST3_Plugin/build-win/
 *.vst3/
 
-# OS & IDE
+# OS & IDE & Python
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
 *.user
+__pycache__/
+*.pyc
+test_pdc_fixer

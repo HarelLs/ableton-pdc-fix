@@ -25,6 +25,7 @@ mkdir -p "$DEST_DIR"
 rm -rf "$DEST_DIR/PDCFixer.vst3"
 cp -R "$VST3_BUNDLE" "$DEST_DIR/PDCFixer.vst3"
 xattr -cr "$DEST_DIR/PDCFixer.vst3" || true
+codesign --force --deep --sign - "$DEST_DIR/PDCFixer.vst3" || true
 
 echo "Installed Universal VST3 to: $DEST_DIR/PDCFixer.vst3"
 

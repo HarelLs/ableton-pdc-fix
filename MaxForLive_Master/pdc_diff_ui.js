@@ -179,8 +179,8 @@ function computePackedFFT(origSamples, fixedSamples, writePos) {
         var oIm = 0.5 * (zi + zci);
         var fRe = 0.5 * (zi - zci);
         var fIm = -0.5 * (zr - zcr);
-        var dRe = 0.5 * (fRe - oRe);
-        var dIm = 0.5 * (fIm - oIm);
+        var dRe = fRe - oRe;
+        var dIm = fIm - oIm;
 
         magOrig[k] = oRe * oRe + oIm * oIm;
         magFixed[k] = fRe * fRe + fIm * fIm;
@@ -189,7 +189,7 @@ function computePackedFFT(origSamples, fixedSamples, writePos) {
 
     var nyqO = fftRe[FFT_HALF];
     var nyqF = fftIm[FFT_HALF];
-    var nyqD = 0.5 * (nyqF - nyqO);
+    var nyqD = nyqF - nyqO;
     magOrig[FFT_HALF] = nyqO * nyqO;
     magFixed[FFT_HALF] = nyqF * nyqF;
     magDiff[FFT_HALF] = nyqD * nyqD;
@@ -224,11 +224,11 @@ function sampleVariableResPower(magArr, fCenter, octHalfWidth, binHz) {
 }
 
 function powerToTiltedDb(pwr, freq) {
-    if (pwr <= 1e-11) return DB_FLOOR;
+    if (!(pwr > 1e-11)) return DB_FLOOR;
     var db = 4.342944819 * Math.log(pwr); // 10 * log10(pwr)
     var tilt = TILT_DB_PER_OCT * (Math.log(freq / 1000.0) / 0.69314718056);
     var out = db + tilt;
-    if (out < DB_FLOOR) out = DB_FLOOR;
+    if (!(out >= DB_FLOOR)) out = DB_FLOOR;
     if (out > DB_CEIL) out = DB_CEIL;
     return out;
 }
@@ -287,40 +287,43 @@ function analyzeAt(writePos) {
     mgraphics.redraw();
 }
 
-function drawCurve(g, arr, plotX, plotY, plotW, plotH, lineCol, fillAlpha) {
+function clampVal(v, lo, hi) {
+    if (!(v >= lo)) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+function drawCurve(arr, plotX, plotY, plotW, plotH, lineCol, fillAlpha) {
     if (!arr || arr.length !== plotW) return;
     var i, x, y;
     var span = DB_CEIL - DB_FLOOR;
-
-    g.save();
-    g.rectangle(plotX, plotY, plotW, plotH);
-    g.clip();
+    var yMin = plotY + 0.5;
+    var yMax = plotY + plotH - 0.5;
 
     if (fillAlpha > 0.0) {
-        g.new_path();
-        g.move_to(plotX, plotY + plotH);
+        mgraphics.new_path();
+        mgraphics.move_to(plotX, plotY + plotH);
         for (i = 0; i < plotW; i++) {
             x = plotX + i;
-            y = plotY + ((DB_CEIL - arr[i]) / span) * plotH;
-            g.line_to(x, y);
+            y = clampVal(plotY + ((DB_CEIL - arr[i]) / span) * plotH, yMin, yMax);
+            mgraphics.line_to(x, y);
         }
-        g.line_to(plotX + plotW - 1, plotY + plotH);
-        g.close_path();
-        g.set_source_rgba(lineCol[0], lineCol[1], lineCol[2], fillAlpha);
-        g.fill();
+        mgraphics.line_to(plotX + plotW - 1, plotY + plotH);
+        mgraphics.close_path();
+        mgraphics.set_source_rgba(lineCol[0], lineCol[1], lineCol[2], fillAlpha);
+        mgraphics.fill();
     }
 
-    g.new_path();
+    mgraphics.new_path();
     for (i = 0; i < plotW; i++) {
         x = plotX + i;
-        y = plotY + ((DB_CEIL - arr[i]) / span) * plotH;
-        if (i === 0) g.move_to(x, y);
-        else g.line_to(x, y);
+        y = clampVal(plotY + ((DB_CEIL - arr[i]) / span) * plotH, yMin, yMax);
+        if (i === 0) mgraphics.move_to(x, y);
+        else mgraphics.line_to(x, y);
     }
-    g.set_line_width(1.25);
-    g.set_source_rgba(lineCol[0], lineCol[1], lineCol[2], lineCol[3]);
-    g.stroke();
-    g.restore();
+    mgraphics.set_line_width(1.25);
+    mgraphics.set_source_rgba(lineCol[0], lineCol[1], lineCol[2], lineCol[3]);
+    mgraphics.stroke();
 }
 
 function freqToX(freq, plotX, plotW) {
@@ -341,15 +344,16 @@ function paint() {
     var plotW = Math.max(32, Math.floor(w - 28));
     var plotH = Math.max(24, Math.floor(h - 19));
 
-    var g = mgraphics;
+    mgraphics.identity_matrix();
+    mgraphics.new_path();
 
     // Obsidian background
-    g.set_source_rgba(0.047, 0.051, 0.059, 1.0);
-    g.rectangle(0, 0, w, h);
-    g.fill();
+    mgraphics.set_source_rgba(0.047, 0.051, 0.059, 1.0);
+    mgraphics.rectangle(0, 0, w, h);
+    mgraphics.fill();
 
-    g.select_font_face("JetBrains Mono Medium");
-    g.set_font_size(6.5);
+    mgraphics.select_font_face("JetBrains Mono Medium");
+    mgraphics.set_font_size(7.0);
 
     // Horizontal dBFS grid + left scale labels
     var dbs = [0, -20, -40, -60, -80];
@@ -357,17 +361,18 @@ function paint() {
     for (var di = 0; di < dbs.length; di++) {
         var dbVal = dbs[di];
         var gy = Math.round(plotY + ((DB_CEIL - dbVal) / span) * plotH) + 0.5;
-        g.set_line_width(1.0);
-        g.set_source_rgba(0.13, 0.14, 0.17, 1.0);
-        g.move_to(plotX, gy);
-        g.line_to(plotX + plotW, gy);
-        g.stroke();
+        mgraphics.new_path();
+        mgraphics.set_line_width(1.0);
+        mgraphics.set_source_rgba(0.13, 0.14, 0.17, 1.0);
+        mgraphics.move_to(plotX, gy);
+        mgraphics.line_to(plotX + plotW, gy);
+        mgraphics.stroke();
 
         var lbl = String(dbVal);
-        var tm = g.text_measure(lbl);
-        g.set_source_rgba(0.541, 0.565, 0.608, 1.0);
-        g.move_to(plotX - tm[0] - 3, gy + 2.5);
-        g.show_text(lbl);
+        var tm = mgraphics.text_measure(lbl);
+        mgraphics.set_source_rgba(0.541, 0.565, 0.608, 1.0);
+        mgraphics.move_to(plotX - tm[0] - 3, gy + 2.5);
+        mgraphics.show_text(lbl);
     }
 
     // Vertical log-frequency grid + bottom frequency labels (0Hz .. 20k)
@@ -385,36 +390,38 @@ function paint() {
         var fx = Math.round(freqToX(fVal, plotX, plotW)) + 0.5;
 
         if (fi > 0 && fi < freqTicks.length - 1) {
-            g.set_line_width(1.0);
-            g.set_source_rgba(0.13, 0.14, 0.17, 1.0);
-            g.move_to(fx, plotY);
-            g.line_to(fx, plotY + plotH);
-            g.stroke();
+            mgraphics.new_path();
+            mgraphics.set_line_width(1.0);
+            mgraphics.set_source_rgba(0.13, 0.14, 0.17, 1.0);
+            mgraphics.move_to(fx, plotY);
+            mgraphics.line_to(fx, plotY + plotH);
+            mgraphics.stroke();
         }
 
-        var fm = g.text_measure(fTxt);
+        var fm = mgraphics.text_measure(fTxt);
         var tx = fx - fm[0] * 0.5;
         if (fi === 0) tx = plotX;
         if (fi === freqTicks.length - 1) tx = plotX + plotW - fm[0];
-        g.set_source_rgba(0.541, 0.565, 0.608, 1.0);
-        g.move_to(tx, plotY + plotH + 10);
-        g.show_text(fTxt);
+        mgraphics.set_source_rgba(0.541, 0.565, 0.608, 1.0);
+        mgraphics.move_to(tx, plotY + plotH + 10);
+        mgraphics.show_text(fTxt);
     }
 
     // Draw enabled spectrum traces: White = ORIG, Blue = FIXED, Orange = DIFF
     if (showOrig) {
-        drawCurve(g, dispOrig, plotX, plotY, plotW, plotH, [0.925, 0.937, 0.957, 0.92], 0.06);
+        drawCurve(dispOrig, plotX, plotY, plotW, plotH, [0.925, 0.937, 0.957, 0.92], 0.06);
     }
     if (showFixed) {
-        drawCurve(g, dispFixed, plotX, plotY, plotW, plotH, [0.231, 0.510, 0.965, 0.95], 0.10);
+        drawCurve(dispFixed, plotX, plotY, plotW, plotH, [0.231, 0.510, 0.965, 0.95], 0.10);
     }
     if (showDiff) {
-        drawCurve(g, dispDiff, plotX, plotY, plotW, plotH, [0.922, 0.478, 0.141, 0.98], 0.22);
+        drawCurve(dispDiff, plotX, plotY, plotW, plotH, [0.922, 0.478, 0.141, 0.98], 0.22);
     }
 
     // Crisp midnight-navy plot frame border
-    g.set_line_width(1.0);
-    g.set_source_rgba(0.165, 0.341, 0.616, 1.0);
-    g.rectangle(plotX + 0.5, plotY + 0.5, plotW - 1, plotH - 1);
-    g.stroke();
+    mgraphics.new_path();
+    mgraphics.set_line_width(1.0);
+    mgraphics.set_source_rgba(0.165, 0.341, 0.616, 1.0);
+    mgraphics.rectangle(plotX + 0.5, plotY + 0.5, plotW - 1, plotH - 1);
+    mgraphics.stroke();
 }

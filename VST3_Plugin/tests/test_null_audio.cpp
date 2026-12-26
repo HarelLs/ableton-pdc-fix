@@ -1,5 +1,7 @@
+#include "../src/pdc_fft.h"
 #include "../src/pdc_hub.h"
 #include "../src/pdc_ids.h"
+#include "../src/pdc_master_processor.h"
 #include "../src/pdc_processor.h"
 
 #include "pluginterfaces/vst/ivstparameterchanges.h"
@@ -351,6 +353,68 @@ int main() {
             CHECK(std::fabs(phaseDiff) < 1e-7);
         }
         CHECK(proc.terminate() == Steinberg::kResultOk);
+    }
+
+    // 6. PdcMasterProcessor: 0-latency bit-exact passthrough + lock-free SpectrumRing + FFT Diff
+    {
+        PdcFixer::PdcMasterProcessor mproc;
+        CHECK(mproc.initialize(nullptr) == Steinberg::kResultOk);
+        Steinberg::Vst::ProcessSetup setup{};
+        setup.processMode = Steinberg::Vst::kRealtime;
+        setup.symbolicSampleSize = Steinberg::Vst::kSample32;
+        setup.maxSamplesPerBlock = 512;
+        setup.sampleRate = 48000.0;
+        CHECK(mproc.setupProcessing(setup) == Steinberg::kResultOk);
+        CHECK(mproc.setActive(true) == Steinberg::kResultOk);
+        CHECK(mproc.getLatencySamples() == 0);
+
+        constexpr int kTotal = 8192;
+        std::vector<float> inL, inR, outL(kTotal, -99.0f), outR(kTotal, -99.0f);
+        fillTestAudio(inL, inR, kTotal, 0);
+        for (int pos = 0; pos < kTotal; pos += 512) {
+            float* inPtrs[2] = {inL.data() + pos, inR.data() + pos};
+            float* outPtrs[2] = {outL.data() + pos, outR.data() + pos};
+            Steinberg::Vst::AudioBusBuffers inBus{};
+            inBus.numChannels = 2;
+            inBus.channelBuffers32 = inPtrs;
+            Steinberg::Vst::AudioBusBuffers outBus{};
+            outBus.numChannels = 2;
+            outBus.channelBuffers32 = outPtrs;
+            Steinberg::Vst::ProcessContext ctx{};
+            ctx.sampleRate = 48000.0;
+            Steinberg::Vst::ProcessData pd{};
+            pd.numSamples = 512;
+            pd.numInputs = 1;
+            pd.numOutputs = 1;
+            pd.inputs = &inBus;
+            pd.outputs = &outBus;
+            pd.processContext = &ctx;
+            CHECK(mproc.process(pd) == Steinberg::kResultOk);
+        }
+        for (int i = 0; i < kTotal; ++i) {
+            CHECK(outL[static_cast<size_t>(i)] == inL[static_cast<size_t>(i)]);
+            CHECK(outR[static_cast<size_t>(i)] == inR[static_cast<size_t>(i)]);
+        }
+
+        // Verify SpectrumRing + SpectrumDiffAnalyzer detect comb difference between 0-delay and 24-sample delayed copy
+        auto ring = PdcFixer::MasterSpectrumRegistry::instance().getOrCreate(0);
+        std::vector<float> fixedBuf(PdcFixer::SpectrumDiffAnalyzer::kFftN, 0.0f);
+        std::vector<float> origBuf(PdcFixer::SpectrumDiffAnalyzer::kFftN, 0.0f);
+        double sr = 0.0;
+        uint64_t wp = 0;
+        CHECK(ring->copyWindow(fixedBuf.data(), origBuf.data(), PdcFixer::SpectrumDiffAnalyzer::kFftN, 24, sr, wp));
+        CHECK(sr == 48000.0);
+
+        PdcFixer::SpectrumDiffAnalyzer fft;
+        fft.analyze(origBuf.data(), fixedBuf.data(), sr, 162);
+        CHECK(fft.dispFixed().size() == 162);
+        float maxDiffDb = -90.0f;
+        for (float v : fft.dispDiff()) {
+            CHECK(std::isfinite(v));
+            if (v > maxDiffDb) maxDiffDb = v;
+        }
+        CHECK(maxDiffDb > -60.0f);
+        CHECK(mproc.terminate() == Steinberg::kResultOk);
     }
 
     std::cout << "ALL PDCFIXER VST3 NULL AUDIO & PHASE-SHIFT TESTS PASSED (0.0f BIT-EXACT, 0.0 rad)!" << std::endl;
