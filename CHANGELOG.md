@@ -4,6 +4,7 @@
 - **Pro-Q-Style 3-Trace Spectrum Diff Analyzer (`pdc_diff_ui.js`)**: Replaced `spectroscope~` with a custom `jsui` (`mgraphics`) 4096-pt Hann-windowed FFT analyzer over a `---diffbuf` ring buffer (`buffer~`, `count~`, `poke~`, `qmetro 33`, `snapshot~`). Uses interpolated low-end bins for high bass resolution, 1/12-octave RMS smoothing in the highs, `+4.5 dB/oct` tilt around 1 kHz, a left `0` to `-80 dBFS` scale, and a bottom `0Hz`–`20k` log-frequency scale.
 - **3 Trace Checkmarks**: Added `✓ ORIG` (White), `✓ FIXED` (Blue), and `✓ DIFF` (Orange) boxed toggle checkmarks directly beneath the analyzer.
 - **Install Scripts**: Updated `scripts/install_mac.sh` and `scripts/install_win.ps1` to deploy `pdc_diff_ui.js` alongside `.amxd`.
+- **Branch Protection**: Added `.github/CODEOWNERS` (`* @HarelLs`) and enabled `main` branch protection requiring owner PR approval, stale review dismissal, conversation resolution, and blocking force-pushes/deletions.
 
 ## v0.1.11 (2026-12-27)
 - **Null Audio & Phase-Shift Test Suite (`pdc_null_test`)**: Added `VST3_Plugin/tests/test_null_audio.cpp` (wired in `VST3_Plugin/CMakeLists.txt`) verifying bit-exact `0.0f` null passthrough (`out == in`) and `0.0 rad` phase shift across 20 Hz–19 kHz in `Role::End` Mode 0 (`LOCK TO PLAYHEAD`), `Role::Start`, `Role::Master` (Bypass + transitions), and host-PDC-compensated `Role::End` Mode 1 (`SNAP TO BAR`). Updated `README.md`.
