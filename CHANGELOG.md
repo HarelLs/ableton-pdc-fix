@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.8 (2026-12-27)
+- **Wave View Fix**: Reordered `obj-scope-fixed` (transparent overlay) in front of `obj-scope-orig` (opaque dark obsidian) so the white `FIXED` waveform is no longer occluded, switched both `scope~` objects from independent `trigger 1` to synced `trigger 0` (`calccount 64`, `bufsize 188`), added a boxed `panel` border (`obj-wave-box`), split `obj-bg` / `obj-bg-wave` for complete 4-sided borders at both `528 px` and `736 px`, and synced `live.thisdevice` width on load via `outputvalue`.
+- **Uniform Boxed Buttons & Hover Fix**: Applied consistent card fills (`#1A1C20`) and midnight navy borders (`#2A579D`) across `ADD PRE-FX LISTENERS`, `REMOVE ALL LISTENERS`, `STOP`, `SHOW WAVE >`, and `BYPASS`, matched `obj-msg-red-off` / `obj-msg-stop-off` reset colors, and fixed `[hover @mode 1]` exit routing (outlet `2` instead of dumpout outlet `1`) so red hover highlights clear on mouse leave.
+
 ## v0.1.7 (2026-12-26)
 - Centered `PDCFIX` title and `DELAY MODES` label over the button column.
 - Split `DELAY MODES` into two boxed radio buttons (`LOCK TO PLAYHEAD` | `SNAP TO BAR`) with the exact same `6 px` center gap as every row below.

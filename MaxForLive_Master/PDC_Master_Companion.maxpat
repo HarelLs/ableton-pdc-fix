@@ -122,18 +122,23 @@
           "id": "obj-hover",
           "maxclass": "newobj",
           "numinlets": 1,
-          "numoutlets": 2,
+          "numoutlets": 4,
           "patching_rect": [
             20,
             200,
             42,
             22
           ],
-          "text": "hover",
+          "text": "hover @mode 1",
           "outlettype": [
             "",
+            "",
+            "",
             ""
-          ]
+          ],
+          "saved_object_attributes": {
+            "mode": 1
+          }
         }
       },
       {
@@ -206,7 +211,7 @@
             160,
             35
           ],
-          "text": "bgcolor 0.082 0.086 0.098 1., activebgcolor 0.082 0.086 0.098 1., bordercolor 0.165 0.176 0.204 1., activetextcolor 0.541 0.565 0.608 1.",
+          "text": "bgcolor 0.102 0.11 0.125 1., activebgcolor 0.102 0.11 0.125 1., bordercolor 0.165 0.341 0.616 1., activetextcolor 0.72 0.75 0.80 1.",
           "outlettype": [
             ""
           ]
@@ -242,84 +247,10 @@
             160,
             35
           ],
-          "text": "bgcolor 0.082 0.086 0.098 1., activebgcolor 0.082 0.086 0.098 1., bordercolor 0.165 0.176 0.204 1., activetextcolor 0.541 0.565 0.608 1.",
+          "text": "bgcolor 0.102 0.11 0.125 1., activebgcolor 0.102 0.11 0.125 1., bordercolor 0.165 0.341 0.616 1., activetextcolor 0.72 0.75 0.80 1.",
           "outlettype": [
             ""
           ]
-        }
-      },
-      {
-        "box": {
-          "id": "obj-bg",
-          "maxclass": "panel",
-          "numinlets": 1,
-          "numoutlets": 0,
-          "patching_rect": [
-            0,
-            0,
-            736,
-            169
-          ],
-          "outlettype": [],
-          "presentation": 1,
-          "presentation_rect": [
-            0,
-            0,
-            736,
-            169
-          ],
-          "bgcolor": [
-            0.067,
-            0.071,
-            0.078,
-            1.0
-          ],
-          "border": 1,
-          "bordercolor": [
-            0.165,
-            0.176,
-            0.204,
-            1.0
-          ],
-          "rounded": 0,
-          "background": 1
-        }
-      },
-      {
-        "box": {
-          "id": "obj-status-bg",
-          "maxclass": "panel",
-          "numinlets": 1,
-          "numoutlets": 0,
-          "patching_rect": [
-            10,
-            139,
-            286,
-            25
-          ],
-          "outlettype": [],
-          "presentation": 1,
-          "presentation_rect": [
-            10,
-            139,
-            286,
-            25
-          ],
-          "bgcolor": [
-            0.047,
-            0.051,
-            0.059,
-            1.0
-          ],
-          "border": 1,
-          "bordercolor": [
-            0.165,
-            0.176,
-            0.204,
-            1.0
-          ],
-          "rounded": 0,
-          "background": 1
         }
       },
       {
@@ -441,15 +372,15 @@
             1.0
           ],
           "textcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.65,
+            0.69,
+            0.75,
             1.0
           ],
           "activetextcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.65,
+            0.69,
+            0.75,
             1.0
           ],
           "textoncolor": [
@@ -565,15 +496,15 @@
             1.0
           ],
           "textcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.65,
+            0.69,
+            0.75,
             1.0
           ],
           "activetextcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.65,
+            0.69,
+            0.75,
             1.0
           ],
           "textoncolor": [
@@ -762,15 +693,15 @@
           ],
           "rounded": 0.0,
           "bgcolor": [
-            0.082,
-            0.086,
-            0.098,
+            0.102,
+            0.11,
+            0.125,
             1.0
           ],
           "activebgcolor": [
-            0.082,
-            0.086,
-            0.098,
+            0.102,
+            0.11,
+            0.125,
             1.0
           ],
           "bgoncolor": [
@@ -786,15 +717,15 @@
             1.0
           ],
           "textcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.72,
+            0.75,
+            0.8,
             1.0
           ],
           "activetextcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.72,
+            0.75,
+            0.8,
             1.0
           ],
           "textoncolor": [
@@ -811,8 +742,8 @@
           ],
           "bordercolor": [
             0.165,
-            0.176,
-            0.204,
+            0.341,
+            0.616,
             1.0
           ],
           "focusbordercolor": [
@@ -1121,39 +1052,39 @@
           ],
           "rounded": 0.0,
           "bgcolor": [
-            0.082,
-            0.086,
-            0.098,
+            0.102,
+            0.11,
+            0.125,
             1.0
           ],
           "activebgcolor": [
-            0.082,
-            0.086,
-            0.098,
+            0.102,
+            0.11,
+            0.125,
             1.0
           ],
           "bgoncolor": [
-            0.059,
-            0.125,
-            0.239,
+            0.106,
+            0.231,
+            0.435,
             1.0
           ],
           "activebgoncolor": [
-            0.059,
-            0.125,
-            0.239,
+            0.106,
+            0.231,
+            0.435,
             1.0
           ],
           "textcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.65,
+            0.69,
+            0.75,
             1.0
           ],
           "activetextcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.65,
+            0.69,
+            0.75,
             1.0
           ],
           "textoncolor": [
@@ -1170,8 +1101,8 @@
           ],
           "bordercolor": [
             0.165,
-            0.176,
-            0.204,
+            0.341,
+            0.616,
             1.0
           ],
           "focusbordercolor": [
@@ -1241,15 +1172,15 @@
           ],
           "rounded": 0.0,
           "bgcolor": [
-            0.082,
-            0.086,
-            0.098,
+            0.102,
+            0.11,
+            0.125,
             1.0
           ],
           "activebgcolor": [
-            0.082,
-            0.086,
-            0.098,
+            0.102,
+            0.11,
+            0.125,
             1.0
           ],
           "bgoncolor": [
@@ -1265,15 +1196,15 @@
             1.0
           ],
           "textcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.72,
+            0.75,
+            0.8,
             1.0
           ],
           "activetextcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.72,
+            0.75,
+            0.8,
             1.0
           ],
           "textoncolor": [
@@ -1290,8 +1221,8 @@
           ],
           "bordercolor": [
             0.165,
-            0.176,
-            0.204,
+            0.341,
+            0.616,
             1.0
           ],
           "focusbordercolor": [
@@ -1402,6 +1333,43 @@
       },
       {
         "box": {
+          "id": "obj-status-bg",
+          "maxclass": "panel",
+          "numinlets": 1,
+          "numoutlets": 0,
+          "patching_rect": [
+            10,
+            139,
+            286,
+            25
+          ],
+          "outlettype": [],
+          "presentation": 1,
+          "presentation_rect": [
+            10,
+            139,
+            286,
+            25
+          ],
+          "bgcolor": [
+            0.047,
+            0.051,
+            0.059,
+            1.0
+          ],
+          "border": 1,
+          "bordercolor": [
+            0.22,
+            0.25,
+            0.31,
+            1.0
+          ],
+          "rounded": 0,
+          "ignoreclick": 1
+        }
+      },
+      {
+        "box": {
           "id": "obj-tog-wave",
           "maxclass": "live.text",
           "numinlets": 1,
@@ -1425,15 +1393,15 @@
           ],
           "rounded": 0.0,
           "bgcolor": [
-            0.082,
-            0.086,
-            0.098,
+            0.102,
+            0.11,
+            0.125,
             1.0
           ],
           "activebgcolor": [
-            0.082,
-            0.086,
-            0.098,
+            0.102,
+            0.11,
+            0.125,
             1.0
           ],
           "bgoncolor": [
@@ -1449,15 +1417,15 @@
             1.0
           ],
           "textcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.72,
+            0.75,
+            0.8,
             1.0
           ],
           "activetextcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.72,
+            0.75,
+            0.8,
             1.0
           ],
           "textoncolor": [
@@ -1474,8 +1442,8 @@
           ],
           "bordercolor": [
             0.165,
-            0.176,
-            0.204,
+            0.341,
+            0.616,
             1.0
           ],
           "focusbordercolor": [
@@ -1497,7 +1465,11 @@
             "valueof": {
               "parameter_longname": "Wave View",
               "parameter_shortname": "Wave",
-              "parameter_type": 2
+              "parameter_type": 2,
+              "parameter_initial_enable": 1,
+              "parameter_initial": [
+                0
+              ]
             }
           }
         }
@@ -1583,15 +1555,15 @@
           ],
           "rounded": 0.0,
           "bgcolor": [
-            0.082,
-            0.086,
-            0.098,
+            0.102,
+            0.11,
+            0.125,
             1.0
           ],
           "activebgcolor": [
-            0.082,
-            0.086,
-            0.098,
+            0.102,
+            0.11,
+            0.125,
             1.0
           ],
           "bgoncolor": [
@@ -1607,15 +1579,15 @@
             1.0
           ],
           "textcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.72,
+            0.75,
+            0.8,
             1.0
           ],
           "activetextcolor": [
-            0.541,
-            0.565,
-            0.608,
+            0.72,
+            0.75,
+            0.8,
             1.0
           ],
           "textoncolor": [
@@ -1632,8 +1604,8 @@
           ],
           "bordercolor": [
             0.165,
-            0.176,
-            0.204,
+            0.341,
+            0.616,
             1.0
           ],
           "focusbordercolor": [
@@ -1732,9 +1704,9 @@
             1.0
           ],
           "bordercolor": [
-            0.165,
-            0.176,
-            0.204,
+            0.22,
+            0.25,
+            0.31,
             1.0
           ],
           "gridlinecolor": [
@@ -1799,9 +1771,103 @@
       },
       {
         "box": {
+          "id": "obj-scope-fixed",
+          "maxclass": "scope~",
+          "numinlets": 2,
+          "numoutlets": 0,
+          "patching_rect": [
+            537,
+            28,
+            188,
+            120
+          ],
+          "outlettype": [],
+          "presentation": 1,
+          "presentation_rect": [
+            537,
+            28,
+            188,
+            120
+          ],
+          "bgcolor": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "fgcolor": [
+            0.925,
+            0.937,
+            0.957,
+            1.0
+          ],
+          "gridcolor": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "calccount": 64,
+          "bufsize": 188,
+          "trigger": 0,
+          "range": [
+            -1.0,
+            1.0
+          ]
+        }
+      },
+      {
+        "box": {
           "id": "obj-scope-orig",
           "maxclass": "scope~",
           "numinlets": 2,
+          "numoutlets": 0,
+          "patching_rect": [
+            537,
+            28,
+            188,
+            120
+          ],
+          "outlettype": [],
+          "presentation": 1,
+          "presentation_rect": [
+            537,
+            28,
+            188,
+            120
+          ],
+          "bgcolor": [
+            0.047,
+            0.051,
+            0.059,
+            1.0
+          ],
+          "fgcolor": [
+            0.165,
+            0.341,
+            0.616,
+            1.0
+          ],
+          "gridcolor": [
+            0.13,
+            0.14,
+            0.16,
+            1.0
+          ],
+          "calccount": 64,
+          "bufsize": 188,
+          "trigger": 0,
+          "range": [
+            -1.0,
+            1.0
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-wave-box",
+          "maxclass": "panel",
+          "numinlets": 1,
           "numoutlets": 0,
           "patching_rect": [
             536,
@@ -1823,86 +1889,15 @@
             0.059,
             1.0
           ],
-          "fgcolor": [
+          "border": 1,
+          "bordercolor": [
             0.165,
             0.341,
             0.616,
             1.0
           ],
-          "gridcolor": [
-            0.13,
-            0.14,
-            0.16,
-            1.0
-          ],
-          "bordercolor": [
-            0.165,
-            0.176,
-            0.204,
-            1.0
-          ],
-          "calccount": 16,
-          "bufsize": 128,
-          "trigger": 1,
-          "triglevel": 0.02,
-          "range": [
-            -1.0,
-            1.0
-          ]
-        }
-      },
-      {
-        "box": {
-          "id": "obj-scope-fixed",
-          "maxclass": "scope~",
-          "numinlets": 2,
-          "numoutlets": 0,
-          "patching_rect": [
-            536,
-            27,
-            190,
-            122
-          ],
-          "outlettype": [],
-          "presentation": 1,
-          "presentation_rect": [
-            536,
-            27,
-            190,
-            122
-          ],
-          "bgcolor": [
-            0.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "fgcolor": [
-            0.925,
-            0.937,
-            0.957,
-            1.0
-          ],
-          "gridcolor": [
-            0.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "bordercolor": [
-            0.0,
-            0.0,
-            0.0,
-            0.0
-          ],
-          "calccount": 16,
-          "bufsize": 128,
-          "trigger": 1,
-          "triglevel": 0.02,
-          "range": [
-            -1.0,
-            1.0
-          ]
+          "rounded": 0,
+          "ignoreclick": 1
         }
       },
       {
@@ -1917,7 +1912,7 @@
             92,
             13
           ],
-          "text": "\u25a0 ORIG (NAVY)",
+          "text": "■ ORIG (NAVY)",
           "outlettype": [],
           "presentation": 1,
           "presentation_rect": [
@@ -1949,7 +1944,7 @@
             96,
             13
           ],
-          "text": "\u25a0 FIXED (WHITE)",
+          "text": "■ FIXED (WHITE)",
           "outlettype": [],
           "presentation": 1,
           "presentation_rect": [
@@ -2020,6 +2015,24 @@
             22
           ],
           "text": "init",
+          "outlettype": [
+            ""
+          ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-msg-wave-sync",
+          "maxclass": "message",
+          "numinlets": 2,
+          "numoutlets": 1,
+          "patching_rect": [
+            430,
+            64,
+            72,
+            22
+          ],
+          "text": "outputvalue",
           "outlettype": [
             ""
           ]
@@ -2106,6 +2119,82 @@
             "",
             ""
           ]
+        }
+      },
+      {
+        "box": {
+          "id": "obj-bg",
+          "maxclass": "panel",
+          "numinlets": 1,
+          "numoutlets": 0,
+          "patching_rect": [
+            0,
+            0,
+            528,
+            169
+          ],
+          "outlettype": [],
+          "presentation": 1,
+          "presentation_rect": [
+            0,
+            0,
+            528,
+            169
+          ],
+          "bgcolor": [
+            0.067,
+            0.071,
+            0.078,
+            1.0
+          ],
+          "border": 1,
+          "bordercolor": [
+            0.165,
+            0.176,
+            0.204,
+            1.0
+          ],
+          "rounded": 0,
+          "background": 1,
+          "ignoreclick": 1
+        }
+      },
+      {
+        "box": {
+          "id": "obj-bg-wave",
+          "maxclass": "panel",
+          "numinlets": 1,
+          "numoutlets": 0,
+          "patching_rect": [
+            527,
+            0,
+            209,
+            169
+          ],
+          "outlettype": [],
+          "presentation": 1,
+          "presentation_rect": [
+            527,
+            0,
+            209,
+            169
+          ],
+          "bgcolor": [
+            0.067,
+            0.071,
+            0.078,
+            1.0
+          ],
+          "border": 1,
+          "bordercolor": [
+            0.165,
+            0.176,
+            0.204,
+            1.0
+          ],
+          "rounded": 0,
+          "background": 1,
+          "ignoreclick": 1
         }
       }
     ],
@@ -2390,7 +2479,7 @@
         "patchline": {
           "source": [
             "obj-hover",
-            1
+            2
           ],
           "destination": [
             "obj-hover-out",
@@ -2778,6 +2867,30 @@
           ],
           "destination": [
             "obj-js",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-delay",
+            0
+          ],
+          "destination": [
+            "obj-msg-wave-sync",
+            0
+          ]
+        }
+      },
+      {
+        "patchline": {
+          "source": [
+            "obj-msg-wave-sync",
+            0
+          ],
+          "destination": [
+            "obj-tog-wave",
             0
           ]
         }
