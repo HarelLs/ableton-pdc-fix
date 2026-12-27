@@ -92,6 +92,65 @@ private:
     std::vector<SimpleParamQueue> queues_;
 };
 
+// Records what the processor sends back to the host (outputParameterChanges)
+class RecordingQueue final : public Steinberg::Vst::IParamValueQueue {
+public:
+    explicit RecordingQueue(Steinberg::Vst::ParamID id) : id_(id) {}
+    Steinberg::tresult PLUGIN_API queryInterface(const Steinberg::TUID, void**) override {
+        return Steinberg::kNoInterface;
+    }
+    Steinberg::uint32 PLUGIN_API addRef() override { return 1; }
+    Steinberg::uint32 PLUGIN_API release() override { return 1; }
+    Steinberg::Vst::ParamID PLUGIN_API getParameterId() override { return id_; }
+    Steinberg::int32 PLUGIN_API getPointCount() override { return static_cast<Steinberg::int32>(points.size()); }
+    Steinberg::tresult PLUGIN_API getPoint(Steinberg::int32 index, Steinberg::int32& sampleOffset,
+                                           Steinberg::Vst::ParamValue& value) override {
+        if (index < 0 || index >= getPointCount()) return Steinberg::kInvalidArgument;
+        sampleOffset = 0;
+        value = points[static_cast<size_t>(index)];
+        return Steinberg::kResultOk;
+    }
+    Steinberg::tresult PLUGIN_API addPoint(Steinberg::int32, Steinberg::Vst::ParamValue value,
+                                           Steinberg::int32& index) override {
+        index = getPointCount();
+        points.push_back(value);
+        return Steinberg::kResultOk;
+    }
+    std::vector<Steinberg::Vst::ParamValue> points;
+
+private:
+    Steinberg::Vst::ParamID id_;
+};
+
+class RecordingChanges final : public Steinberg::Vst::IParameterChanges {
+public:
+    Steinberg::tresult PLUGIN_API queryInterface(const Steinberg::TUID, void**) override {
+        return Steinberg::kNoInterface;
+    }
+    Steinberg::uint32 PLUGIN_API addRef() override { return 1; }
+    Steinberg::uint32 PLUGIN_API release() override { return 1; }
+    Steinberg::int32 PLUGIN_API getParameterCount() override { return static_cast<Steinberg::int32>(queues.size()); }
+    Steinberg::Vst::IParamValueQueue* PLUGIN_API getParameterData(Steinberg::int32 index) override {
+        if (index < 0 || index >= getParameterCount()) return nullptr;
+        return queues[static_cast<size_t>(index)].get();
+    }
+    Steinberg::Vst::IParamValueQueue* PLUGIN_API addParameterData(const Steinberg::Vst::ParamID& id,
+                                                                  Steinberg::int32& index) override {
+        index = getParameterCount();
+        queues.push_back(std::make_unique<RecordingQueue>(id));
+        return queues.back().get();
+    }
+    // Every value sent for `id`, in order
+    std::vector<Steinberg::Vst::ParamValue> sent(Steinberg::Vst::ParamID id) const {
+        std::vector<Steinberg::Vst::ParamValue> out;
+        for (const auto& q : queues) {
+            if (q->getParameterId() == id) out.insert(out.end(), q->points.begin(), q->points.end());
+        }
+        return out;
+    }
+    std::vector<std::unique_ptr<RecordingQueue>> queues;
+};
+
 // Minimal in-memory IBStream for state round-trip tests
 class VecStream final : public Steinberg::IBStream {
 public:
@@ -1300,6 +1359,125 @@ int main() {
         for (auto& pr : procs) CHECK(pr->terminate() == Steinberg::kResultOk);
         for (const auto& t : trk) hub.channel(t.ch).startCount.store(0);
         CHECK(mp.terminate() == Steinberg::kResultOk);
+    }
+
+    // 21. Version check (v0.3.2): every listener reports its running build in "Listener Version" whatever
+    //     value Live restored, and the Control's footer shows its own version next to the credits, in orange
+    //     with what doesn't match when the Remote Script or a track's listeners are on another version.
+    {
+        static_assert(PdcFixer::versionCodeFrom("0.3.1") == 301, "version code");
+        static_assert(PdcFixer::versionCodeFrom("12.34.56") == 123456, "version code");
+        const double vNorm = static_cast<double>(PdcFixer::kVersionCode) / PdcFixer::kMaxVersionCode;
+
+        // Processor: published on the first process() call (even with no audio), once, and again after a write
+        PdcFixer::PdcFixerProcessor proc;
+        setupProc(proc);
+        auto flush = [&](SimpleParamChanges* in, RecordingChanges& out) {
+            Steinberg::Vst::ProcessData data{};
+            data.processMode = Steinberg::Vst::kRealtime;
+            data.symbolicSampleSize = Steinberg::Vst::kSample32;
+            data.inputParameterChanges = in;
+            data.outputParameterChanges = &out;
+            CHECK(proc.process(data) == Steinberg::kResultOk);
+        };
+        RecordingChanges o1, o2, o3;
+        flush(nullptr, o1);
+        CHECK(o1.sent(PdcFixer::kParamListenerVersion).size() == 1);
+        CHECK(std::llround(o1.sent(PdcFixer::kParamListenerVersion)[0] * PdcFixer::kMaxVersionCode) ==
+              PdcFixer::kVersionCode);
+        flush(nullptr, o2);
+        CHECK(o2.sent(PdcFixer::kParamListenerVersion).empty());
+        SimpleParamChanges stale;  // Live restoring the value an older build saved
+        stale.add(PdcFixer::kParamListenerVersion, 301.0 / PdcFixer::kMaxVersionCode);
+        flush(&stale, o3);
+        CHECK(o3.sent(PdcFixer::kParamListenerVersion).size() == 1 &&
+              o3.sent(PdcFixer::kParamListenerVersion)[0] == vNorm);
+
+        // Controller: defaults to the build's code and re-asserts it when Live restores the component state
+        VecStream st;
+        CHECK(proc.getState(&st) == Steinberg::kResultOk);
+        st.rewind();
+        Steinberg::IPtr<Steinberg::Vst::HostApplication> host = Steinberg::owned(new Steinberg::Vst::HostApplication());
+        auto* ctrl = new PdcFixer::PdcFixerController();
+        CHECK(ctrl->initialize(host.get()) == Steinberg::kResultOk);
+        CHECK(std::llround(ctrl->getParamNormalized(PdcFixer::kParamListenerVersion) * PdcFixer::kMaxVersionCode) ==
+              PdcFixer::kVersionCode);
+        ctrl->setParamNormalized(PdcFixer::kParamListenerVersion, 301.0 / PdcFixer::kMaxVersionCode);
+        CHECK(ctrl->setComponentState(&st) == Steinberg::kResultOk);
+        CHECK(ctrl->getParamNormalized(PdcFixer::kParamListenerVersion) == vNorm);
+        CHECK(ctrl->terminate() == Steinberg::kResultOk);
+        ctrl->release();
+        CHECK(proc.terminate() == Steinberg::kResultOk);
+
+        // Control footer
+        struct TextCtx final : public PdcFixer::IDrawContext {
+            struct Item { std::string text; PdcFixer::UiColor col; };
+            std::vector<Item> texts;
+            void fillRect(float, float, float, float, PdcFixer::UiColor) override {}
+            void strokeRect(float, float, float, float, PdcFixer::UiColor, float) override {}
+            void drawLine(float, float, float, float, PdcFixer::UiColor, float) override {}
+            void fillPolygon(const PdcFixer::UiPoint*, size_t, PdcFixer::UiColor) override {}
+            void strokePolyline(const PdcFixer::UiPoint*, size_t, PdcFixer::UiColor, float) override {}
+            void drawText(const std::string& t, float, float, float, float, float, bool, PdcFixer::UiColor c,
+                          PdcFixer::TextAlign) override {
+                texts.push_back({t, c});
+            }
+            float measureTextWidth(const std::string& t, float fs, bool) override {
+                return static_cast<float>(t.size()) * fs * 0.6f;
+            }
+            const Item* find(const std::string& prefix) const {
+                for (const auto& it : texts) {
+                    if (it.text.compare(0, prefix.size(), prefix) == 0) return &it;
+                }
+                return nullptr;
+            }
+            int count(const std::string& t) const {
+                return static_cast<int>(std::count_if(texts.begin(), texts.end(),
+                                                      [&](const Item& it) { return it.text == t; }));
+            }
+        };
+        auto sameCol = [](PdcFixer::UiColor a, PdcFixer::UiColor b) {
+            return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+        };
+        const std::string own = std::string("v") + PDCFIXER_VERSION_STR;
+        auto ring = std::make_shared<PdcFixer::MasterSpectrumRing>();
+        PdcFixer::MasterUiController ui(ring);
+        std::vector<PdcFixer::TrackLatencyRow> rows(3);
+        for (int i = 0; i < 3; ++i) {
+            rows[static_cast<size_t>(i)].trackId = i + 1;
+            rows[static_cast<size_t>(i)].name = "T" + std::to_string(i + 1);
+            rows[static_cast<size_t>(i)].type = "PING";
+            rows[static_cast<size_t>(i)].listenerVersion = PdcFixer::kVersionCode;
+        }
+        rows[2].type = "NONE";
+        rows[2].listenerVersion = -1;  // no listener: nothing to compare
+        ui.setRowsForTest(rows);
+        ui.setScriptVersionForTest(PDCFIXER_VERSION_STR);
+        {
+            TextCtx c;
+            ui.paint(c);
+            const auto* credit = c.find("fixed by HL");
+            const auto* ver = c.find(own);
+            CHECK(credit && ver && ver->text == own && sameCol(ver->col, credit->col));
+            CHECK(c.find("HL-Plugins") != nullptr && c.count("OLD") == 0 && c.count("PING") == 2);
+        }
+        rows[1].listenerVersion = 0;  // a listener saved before v0.3.2
+        ui.setRowsForTest(rows);
+        {
+            TextCtx c;
+            ui.paint(c);
+            const auto* credit = c.find("fixed by HL");
+            const auto* ver = c.find(own);
+            CHECK(credit && ver && ver->text == own + " - 1 track with old listeners" && !sameCol(ver->col, credit->col));
+            CHECK(c.count("OLD") == 1 && c.count("PING") == 1);
+        }
+        ui.setScriptVersionForTest("0.0.1");  // Remote Script from another install: reported first
+        {
+            TextCtx c;
+            ui.paint(c);
+            const auto* ver = c.find(own);
+            CHECK(ver && ver->text == own + " - Remote Script v0.0.1: run the installer");
+        }
     }
 
     std::cout << "ALL PDCFIXER VST3 NULL AUDIO & PHASE-SHIFT TESTS PASSED (0.0f BIT-EXACT, 0.0 rad)!" << std::endl;

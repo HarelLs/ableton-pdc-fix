@@ -67,6 +67,21 @@ MAX_NULL_DELAY = 49152      # mirrors PdcHub::kMaxNullDelay (live NULL timeline:
 MAX_PROBE_ROUNDS = 16       # mirrors kMaxProbeRounds in pdc_ids.h (incl. the silent warm-up and control rounds)
 MAX_PROBE_MASK = 65535
 MAX_LISTENER_ID = 65535
+VERSION = "0.3.2"           # mirrors PDCFIXER_VERSION_STR in pdc_version.h (bump both + CHANGELOG.md)
+MAX_VERSION_CODE = 999999   # mirrors kMaxVersionCode in pdc_version.h
+
+
+def _version_code(v):
+    """'1.2.3' -> 10203, the code the listener's 'Listener Version' parameter carries (versionCodeFrom in C++)."""
+    nums = [int("".join(c for c in x if c.isdigit()) or "0") for x in (str(v).split(".") + ["0", "0"])[:3]]
+    return nums[0] * 10000 + nums[1] * 100 + nums[2]
+
+
+def _version_str(code):
+    return "%d.%d.%d" % (code // 10000, (code // 100) % 100, code % 100)
+
+
+VERSION_CODE = _version_code(VERSION)
 PROBE_ROUND_S = 0.7         # mirrors SidechainProbe::kRoundSec in sidechain_probe.h
 TICK_S = 0.1                # Live's schedule_message tick
 
@@ -318,6 +333,8 @@ def _param_map(dev):
                 out["listenerId"] = p
             elif pn == "probe key":
                 out["probeKey"] = p
+            elif pn == "listener version":
+                out["listenerVersion"] = p
             elif "manual" in pn:
                 out["manualLat"] = p
             elif "ping" in pn:
@@ -373,6 +390,20 @@ def _param_samples(p, max_samples):
 
 def _set_samples(p, samples, max_samples):
     _set_param_norm(p, float(max(0, min(max_samples, int(samples)))) / float(max_samples))
+
+
+def _listener_version(dev):
+    """Version code of a listener's running build; 0 when it has no 'Listener Version' parameter (Live restored
+    an instance saved before v0.3.2 with its old parameter list: AUTO ADD LISTENERS replaces it)."""
+    p = _param_map(dev).get("listenerVersion")
+    if p is None:
+        return 0
+    return max(0, _param_samples(p, MAX_VERSION_CODE))
+
+
+# Listener state only the sidechain probe can rebuild: an upgraded listener takes it over from the one it replaces
+# (everything else is rewritten by the next scan).
+_CARRIED_PARAMS = ("listenerId", "probeKey")
 
 
 def _listener_position(dev):
@@ -1179,6 +1210,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
 
     def _write_response(self, seq, payload):
         out = dict(payload)
+        out.setdefault("version", VERSION)
         out["seq"] = int(seq)
         out["ts"] = int(time.time() * 1000)
         self._last_resp = out
@@ -1301,7 +1333,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
     def _handle_request(self, req):
         cmd = _safe_str(req.get("cmd", ""))
         if cmd == "ping_bridge":
-            return {"ok": True, "version": "0.3.1", "status": self._status,
+            return {"ok": True, "version": VERSION, "status": self._status,
                     "busy": bool(self._is_inserting or self._is_pinging)}
         if cmd == "stop":
             return self._cmd_stop()
@@ -1456,6 +1488,43 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 except Exception:
                     pass
         return 48000.0
+
+    def _version_warnings(self, model):
+        """Listeners not on this Remote Script's version: saved before v0.3.2 (no 'Listener Version' parameter:
+        AUTO ADD LISTENERS replaces them) or running another plug-in build (the installer wasn't rerun)."""
+        old = 0
+        other = set()
+        for node in model.nodes:
+            for d in node.plan["cls"]["all"]:
+                code = _listener_version(d)
+                if code == 0:
+                    old += 1
+                elif code != VERSION_CODE:
+                    other.add(code)
+        out = []
+        if other:
+            out.append("PDCFixer Listener plug-in is v%s but the Remote Script is v%s: run the installer again "
+                       "and restart Live." % ("/".join(_version_str(c) for c in sorted(other)), VERSION))
+        if old:
+            out.append("%d PDCFixer Listener(s) are older than v%s: click AUTO ADD LISTENERS to upgrade them." % (
+                old, VERSION))
+        return out
+
+    def _carry_listener_state(self, old, new):
+        """An upgraded listener keeps the replaced one's Listener ID and Probe Key."""
+        om = _param_map(old)
+        nm = _param_map(new)
+        for name in _CARRIED_PARAMS:
+            src = om.get(name)
+            dst = nm.get(name)
+            if src is None or dst is None:
+                continue
+            norm = _get_param_norm(src)
+            if norm >= 0.0:
+                _set_param_norm(dst, norm)
+        lid = self._listener_ids.pop(_obj_key(old), None)
+        if lid:
+            self._listener_ids[_obj_key(new)] = lid
 
     def _ensure_listener_ids(self, entries):
         """Every Chain End gets a stable, unique Listener ID: a Sync Point saves its probed key as that ID."""
@@ -1671,13 +1740,15 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 miss_count += 1
             own = _sum_devices_latency(node.devs) + node.unreported
             gain_q = int(round(_effective_mix_gain(node) * 10000.0))
+            codes = [_listener_version(d) for d in cls["all"]]
             rows.append({"trackId": node.key, "name": t_name, "type": status, "samples": own,
-                         "ch": int(node.channel), "gainQ": gain_q, "nullDelay": null_delays.get(node.key, 0)})
+                         "ch": int(node.channel), "gainQ": gain_q, "nullDelay": null_delays.get(node.key, 0),
+                         "lv": min(codes) if codes else -1})
             if not e["isMaster"] and not e["isGroup"]:
                 scan_max_lat = max(scan_max_lat, model.out(node))
 
         ordered = [r for r in rows if r["type"] != "NONE"] + [r for r in rows if r["type"] == "NONE"]
-        warnings = list(model.warnings) + list(self._probe_warnings)
+        warnings = self._version_warnings(model) + list(model.warnings) + list(self._probe_warnings)
         for node in model.nodes:
             if node.ping_rejected:
                 warnings.append("Ping on '%s' measured %d smp more than Live reports - ignored (echo/reverb tail?)." % (
@@ -1756,7 +1827,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             self._status = "PDCFixer Listener VST3 not found in Live Browser (rescan plugins in Preferences)."
             return {"ok": False, "error": self._status, "status": self._status}
 
-        ext_keys = self._sidechain_keys(self._all_entries())[0]
+        ext_keys, probe_ids = self._sidechain_keys(self._all_entries())
         entries = self._get_target_tracks(with_returns, with_master, skip_groups)
         steps = []
         end_total = 0
@@ -1787,9 +1858,10 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 steps.append({"track": tr, "role": "sync"})
                 sync_total += 1
             # Live restores a saved plug-in with the parameters it had when the set was saved, so listeners from
-            # before v0.2.4 never show the probe parameters: replace them (same role; the layout re-places them).
+            # before v0.3.2 never show 'Listener Version' (nor, before v0.2.4, the probe parameters): replace them
+            # (same role; the layout re-places them; Listener ID and Probe Key carry over).
             for d in cls["all"]:
-                if _param_map(d).get("probeRounds") is None:
+                if _listener_version(d) == 0:
                     pos = self._intended.get(_obj_key(d), _listener_position(d))
                     steps.append({"track": tr, "role": {POS_START: "start", POS_SYNC: "sync"}.get(pos, "end"),
                                   "replace": d})
@@ -1800,6 +1872,12 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             res = self._cmd_scan(mode=mode, bypass=bypass)
             res["status"] = self._status
             return res
+        if upgrade_total:
+            # A replaced Sync Point sits at the chain's end until the layout moves it, where its saved Probe Key
+            # matches nothing: keep the keys found so far for this session so the layout still aligns them.
+            for dk, lid in probe_ids.items():
+                if dk in ext_keys and ext_keys[dk]:
+                    self._probed.setdefault(dk, (ext_keys[dk][0][0], lid))
 
         self._insert_steps = steps
         self._insert_end_total = end_total
@@ -1855,6 +1933,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 _set_param_norm(pm.get("role"), ROLE_START if pos == POS_START else ROLE_END)
                 old = step.get("replace")
                 if old is not None:
+                    self._carry_listener_state(old, added[-1])
                     for i, x in enumerate(list(getattr(tr, "devices", []))):
                         if _same(x, old):
                             tr.delete_device(i)

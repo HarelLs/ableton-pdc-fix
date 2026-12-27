@@ -117,6 +117,15 @@ public:
     bool isDraggingScrollbar() const { return draggingScrollbar_; }
     void setViewSize(int w, int h);
     void setRowsForTest(std::vector<TrackLatencyRow> rows);
+    void setScriptVersionForTest(const std::string& v) { cachedSnap_.scriptVersion = v; }
+
+    // Version check (this Control's own build is the reference): listeners on another version, and the
+    // footer label next to the credits ("v0.3.2", or orange with what doesn't match).
+    static bool rowListenerOutdated(const TrackLatencyRow& row) {
+        return row.listenerVersion >= 0 && row.listenerVersion != kVersionCode;
+    }
+    int outdatedListenerRows() const;
+    std::string versionLabel(bool& warn) const;
 
     // start()/stop() are reference counted per attached view; the IPC bridge runs while any view is open.
     void start();

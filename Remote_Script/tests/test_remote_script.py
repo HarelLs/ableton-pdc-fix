@@ -70,6 +70,8 @@ class MockDevice:
                 MockParam("Probe Result", 0.0, 1.0, 0.0),
                 MockParam("Listener ID", 0.0, 1.0, 0.0),
                 MockParam("Probe Key", 0.0, 1.0, 0.0),
+                # the running build publishes its version code here (outputParameterChanges)
+                MockParam("Listener Version", 0.0, 1.0, PDCFixer.VERSION_CODE / float(PDCFixer.MAX_VERSION_CODE)),
             ]
         else:
             self.parameters = [MockParam("Device On", 0.0, 1.0, 1.0)]
@@ -79,8 +81,12 @@ class MockDevice:
                 self.parameters.append(MockParam(pn, 0.0, 1.0, pv))
 
 
+def param(dev, name):
+    return [p for p in dev.parameters if p.name == name][0]
+
+
 def pval(dev, name):
-    return [p.value for p in dev.parameters if p.name == name][0]
+    return param(dev, name).value
 
 
 def psamples(dev, name):
@@ -728,8 +734,8 @@ class SidechainProbeTests(SurfaceCase):
         self.insert(with_start=True)
         old = listeners(lead)
         for d in old + listeners(drums):  # a set saved before v0.2.4: Live keeps the old parameter list
-            d.parameters = [p for p in d.parameters
-                            if p.name not in ("Probe Rounds", "Probe Code", "Probe Result", "Listener ID", "Probe Key")]
+            d.parameters = [p for p in d.parameters if p.name not in (
+                "Probe Rounds", "Probe Code", "Probe Result", "Listener ID", "Probe Key", "Listener Version")]
         sim = ProbeSim(surf, {lead: drums})
         res = self.ping_all()
         self.assertEqual(sim.rounds, [])
@@ -741,6 +747,65 @@ class SidechainProbeTests(SurfaceCase):
         self.assertEqual(pval(lead.devices[-1], "Position"), 0.0)
         self.ping_all()
         self.assertEqual(psamples(by_pos(lead, 1.0)[0], "Align Delay"), 131)
+
+    def test_listeners_saved_before_v032_are_upgraded_keeping_their_state(self):
+        song, drums, lead = panel_song(n_pads=1)
+        surf = self.surface(song)
+        self.insert(with_start=True)
+        ProbeSim(surf, {lead: drums})
+        self.ping_all()
+        sync = by_pos(lead, 1.0)[0]
+        key = pint(sync, "Probe Key", PDCFixer.MAX_LISTENER_ID)
+        end_id = pint(listeners(drums)[-1], "Listener ID", PDCFixer.MAX_LISTENER_ID)
+        self.assertGreater(key, 0)
+        self.assertEqual(key, end_id)
+        lead_id = pint(lead.devices[-1], "Listener ID", PDCFixer.MAX_LISTENER_ID)
+        self._surf.disconnect()  # set reopened: the key is known only from the saved Probe Key
+        self.surface(song)
+        old = listeners(lead) + listeners(drums)
+        for d in old:  # saved by v0.3.1: everything but the version parameter
+            d.parameters = [p for p in d.parameters if p.name != "Listener Version"]
+        res = self.scan()
+        rows = {r["name"].split("  [")[0]: r for r in res["rows"]}
+        self.assertEqual(rows["Lead"]["lv"], 0)
+        self.assertEqual(res["version"], PDCFixer.VERSION)
+        self.assertTrue(any("older than v%s" % PDCFixer.VERSION in w for w in res["warnings"]))
+        self.insert()
+        self.assertFalse(any(d in old for d in listeners(lead) + listeners(drums)))
+        self.assertEqual([d.name for d in lead.devices], [LISTENER, LISTENER, "Pro-C 3", LISTENER])
+        self.assertEqual(pint(by_pos(lead, 1.0)[0], "Probe Key", PDCFixer.MAX_LISTENER_ID), key)
+        self.assertEqual(pint(listeners(drums)[-1], "Listener ID", PDCFixer.MAX_LISTENER_ID), end_id)
+        self.assertEqual(pint(lead.devices[-1], "Listener ID", PDCFixer.MAX_LISTENER_ID), lead_id)
+        res = self.scan()
+        self.assertFalse(any("older than" in w for w in res["warnings"]))
+        self.assertTrue(all(r["lv"] in (-1, PDCFixer.VERSION_CODE) for r in res["rows"]))
+        self.assertEqual(psamples(by_pos(lead, 1.0)[0], "Align Delay"), 131)
+        # Reload: the carried Probe Key + the key End's carried Listener ID still find the key
+        self._surf.disconnect()
+        self.surface(song)
+        res = self.scan()
+        self.assertEqual(res["scAligned"], 1)
+        self.assertEqual(psamples(by_pos(lead, 1.0)[0], "Align Delay"), 131)
+
+    def test_listener_on_another_build_asks_for_the_installer(self):
+        song, drums, lead = panel_song()
+        self.surface(song)
+        self.insert(with_start=True)
+        before = [list(t.devices) for t in song.tracks]
+        param(lead.devices[-1], "Listener Version").value = 301 / float(PDCFixer.MAX_VERSION_CODE)
+        res = self.scan()
+        self.assertTrue(any("plug-in is v0.3.1" in w and "run the installer" in w for w in res["warnings"]))
+        self.assertEqual({r["name"].split("  [")[0]: r["lv"] for r in res["rows"]}["Lead"], 301)
+        self.insert()  # nothing to replace: a different build isn't fixed by re-inserting
+        self.assertEqual([list(t.devices) for t in song.tracks], before)
+
+    def test_version_code_matches_cpp(self):
+        self.assertEqual(PDCFixer._version_code("0.3.1"), 301)
+        self.assertEqual(PDCFixer._version_code("12.34.56"), 123456)
+        self.assertEqual(PDCFixer._version_str(302), "0.3.2")
+        hdr = os.path.join(os.path.dirname(__file__), "..", "..", "VST3_Plugin", "src", "pdc_version.h")
+        with open(hdr) as f:
+            self.assertIn('#define PDCFIXER_VERSION_STR "%s"' % PDCFixer.VERSION, f.read())
 
     def test_ext_out_track_never_bursts(self):
         # Drums goes straight to an audio interface output: a burst there would be heard, so it isn't tested

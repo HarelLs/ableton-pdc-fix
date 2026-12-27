@@ -2,6 +2,7 @@
 
 #include "pluginterfaces/base/funknown.h"
 #include "pluginterfaces/vst/vsttypes.h"
+#include "pdc_version.h"
 #include <cstdint>
 
 namespace PdcFixer {
@@ -31,7 +32,8 @@ enum ParamIds : Steinberg::Vst::ParamID {
     kParamProbeCode = 111,        // Chain End: bit r set = send a burst in round r
     kParamProbeResult = 112,      // Chain End output: bit r set = its input level reacted in round r
     kParamListenerId = 113,       // stable ID assigned by the Remote Script (persisted)
-    kParamProbeKey = 114          // Sync Point: Listener ID of the key track's Chain End (persisted)
+    kParamProbeKey = 114,         // Sync Point: Listener ID of the key track's Chain End (persisted)
+    kParamListenerVersion = 115   // running build's version code (pdc_version.h); Master Control compares it
 };
 
 enum MasterParamIds : Steinberg::Vst::ParamID {

@@ -134,6 +134,28 @@ void MasterUiController::setViewSize(int w, int h) {
     }
 }
 
+int MasterUiController::outdatedListenerRows() const {
+    int n = 0;
+    for (const auto& row : cachedSnap_.rows) {
+        if (rowListenerOutdated(row)) ++n;
+    }
+    return n;
+}
+
+std::string MasterUiController::versionLabel(bool& warn) const {
+    const std::string own = "v" PDCFIXER_VERSION_STR;
+    warn = true;
+    if (!cachedSnap_.scriptVersion.empty() && cachedSnap_.scriptVersion != PDCFIXER_VERSION_STR) {
+        return own + " - Remote Script v" + cachedSnap_.scriptVersion + ": run the installer";
+    }
+    const int old = outdatedListenerRows();
+    if (old > 0) {
+        return own + " - " + std::to_string(old) + (old == 1 ? " track" : " tracks") + " with old listeners";
+    }
+    warn = false;
+    return own;
+}
+
 void MasterUiController::setRowsForTest(std::vector<TrackLatencyRow> rows) {
     cachedSnap_.rows = std::move(rows);
     const Layout lay = computeLayout();
@@ -816,9 +838,19 @@ void MasterUiController::paint(IDrawContext& ctx) {
                      7.0f, false, statsCol, TextAlign::Left);
     }
 
-    // Bottom attribution & vendor tag
+    // Bottom attribution, version (orange when the Remote Script or any listener is on another version)
+    // and vendor tag
     ctx.drawText("fixed by HL", 12.f, lay.h - 11.5f, 140.f, 10.f, 6.2f, false, kColTextDim, TextAlign::Left);
-    ctx.drawText("HL-Plugins", 180.f, lay.h - 11.5f, 96.f, 10.f, 6.2f, false, kColTextDim, TextAlign::Right);
+    {
+        bool warn = false;
+        const std::string ver = versionLabel(warn);
+        const float vx = 12.f + ctx.measureTextWidth("fixed by HL", 6.2f, false) + 6.f;
+        const float vw = warn ? std::max(40.f, static_cast<float>(lay.w) - vx - 12.f) : std::max(40.f, 228.f - vx);
+        ctx.drawText(ver, vx, lay.h - 11.5f, vw, 10.f, 6.2f, false, warn ? kColOrange : kColTextDim, TextAlign::Left);
+        if (!warn) {
+            ctx.drawText("HL-Plugins", 180.f, lay.h - 11.5f, 96.f, 10.f, 6.2f, false, kColTextDim, TextAlign::Right);
+        }
+    }
 
     // 2. Collapsible Channel Names / Latency sidebar with draggable scrollbar
     if (model_.showTracks) {
@@ -848,7 +880,9 @@ void MasterUiController::paint(IDrawContext& ctx) {
             ctx.fillRect(lay.table.x, ry, dataW, 16.f, rBg);
             ctx.drawLine(lay.table.x, ry + 15.5f, lay.table.x + dataW, ry + 15.5f, kColGridLine, 1.0f);
             ctx.drawText(row.name,                            lay.table.x + 4.f,                          ry, lay.colTrackW - 4.f, 16.f, 7.3f, false, rFg, TextAlign::Left);
-            ctx.drawText(row.type,                            lay.table.x + lay.colTrackW,                ry, lay.colTypeW,        16.f, 7.3f, false, rFg, TextAlign::Left);
+            const bool oldListener = rowListenerOutdated(row);  // AUTO ADD LISTENERS upgrades them
+            ctx.drawText(oldListener ? std::string("OLD") : row.type, lay.table.x + lay.colTrackW, ry, lay.colTypeW, 16.f, 7.3f,
+                         false, oldListener ? kColOrange : rFg, TextAlign::Left);
             ctx.drawText(formatLat(row.samples, sampleRate_), lay.table.x + lay.colTrackW + lay.colTypeW, ry, lay.colLatW - 2.f,   16.f, 7.3f, false, rFg, TextAlign::Left);
         }
 

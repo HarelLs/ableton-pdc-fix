@@ -257,6 +257,9 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                     probeKey_.store(std::clamp(static_cast<int>(std::llround(val * kMaxListenerId)), 0, kMaxListenerId),
                                     std::memory_order_relaxed);
                     break;
+                case kParamListenerVersion:
+                    versionPublished_ = false;  // the host wrote a (saved / stale) value: publish ours again
+                    break;
                 case kParamPing: {
                     if (val >= 0.5) {
                         if (role_.load(std::memory_order_relaxed) == static_cast<int>(Role::Master)) {
@@ -269,6 +272,15 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                 }
                 default: break;
             }
+        }
+    }
+
+    // Listener Version always shows the running build, whatever value Live restored from a saved set.
+    if (!versionPublished_ && data.outputParameterChanges) {
+        Steinberg::int32 idx = 0;
+        if (auto* outQ = data.outputParameterChanges->addParameterData(kParamListenerVersion, idx)) {
+            outQ->addPoint(0, static_cast<double>(kVersionCode) / static_cast<double>(kMaxVersionCode), idx);
+            versionPublished_ = true;
         }
     }
 

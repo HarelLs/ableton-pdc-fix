@@ -1,5 +1,6 @@
 #include "pdc_remote_client.h"
 #include "pdc_hub.h"
+#include "pdc_version.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -354,6 +355,9 @@ bool parseRowObject(const std::string& s, size_t& i, TrackLatencyRow& row) {
         } else if (key == "ch") {
             int64_t v = 0;
             if (parseIntOrSkip(s, i, v)) row.channel = static_cast<int>(v);
+        } else if (key == "lv") {
+            int64_t v = 0;
+            if (parseIntOrSkip(s, i, v)) row.listenerVersion = static_cast<int>(std::clamp<int64_t>(v, -1, kMaxVersionCode));
         } else if (key == "nullDelay") {
             int64_t v = 0;
             if (parseIntOrSkip(s, i, v)) row.nullDelay = static_cast<int>(std::clamp<int64_t>(v, 0, PdcHub::kMaxNullDelay));
@@ -562,6 +566,8 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
     int missCnt = 0;
     bool hasStatus = false;
     std::string statusVal;
+    bool hasVersion = false;
+    std::string versionVal;
     int64_t tsMs = 0;
     std::vector<TrackLatencyRow> rows;
 
@@ -606,6 +612,8 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
             }
         } else if (key == "status") {
             hasStatus = parseStringOrSkip(line, i, statusVal);
+        } else if (key == "version") {
+            hasVersion = parseStringOrSkip(line, i, versionVal);
         } else if (key == "rows") {
             skipWs(line, i);
             if (i < line.size() && line[i] == '[') {
@@ -648,6 +656,7 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
     if (hasPing) snap_.pingCount = pingCnt;
     if (hasMiss) snap_.missCount = missCnt;
     if (hasStatus) snap_.status = statusVal;
+    if (hasVersion) snap_.scriptVersion = versionVal;
     if (hasRows) {
         auto& hub = PdcHub::instance();
         for (const auto& r : rows) {

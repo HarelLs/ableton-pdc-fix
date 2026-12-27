@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.21)
-project(PDCFixer VERSION 0.3.0 LANGUAGES C CXX)
+
+# The version lives in src/pdc_version.h only (factory info, Master UI footer and the bundle Info.plist).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/src/pdc_version.h" PDCFIXER_VERSION_LINE REGEX "^#define PDCFIXER_VERSION_STR ")
+string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" PDCFIXER_VERSION "${PDCFIXER_VERSION_LINE}")
+if(NOT PDCFIXER_VERSION)
+    message(FATAL_ERROR "Could not read PDCFIXER_VERSION_STR from src/pdc_version.h")
+endif()
+project(PDCFixer VERSION ${PDCFIXER_VERSION} LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -26,6 +33,7 @@ FetchContent_MakeAvailable(vst3sdk)
 
 set(SOURCES
     src/pdc_ids.h
+    src/pdc_version.h
     src/delay_line.h
     src/pdc_hub.h
     src/pdc_hub.cpp
@@ -66,6 +74,20 @@ if(APPLE)
         BUNDLE_IDENTIFIER "com.hl-plugins.pdcfixer"
         COMPANY_NAME "HL-Plugins"
     )
+    if(NOT XCODE)
+        # smtg_target_set_bundle only fills the Info.plist for Xcode; the Makefile/Ninja builds (our scripts
+        # and CI) shipped an empty one (no version, no identifier, package type APPL).
+        string(TIMESTAMP PDCFIXER_YEAR "%Y")
+        set_target_properties(PDCFixer PROPERTIES
+            MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/resource/Info.plist.in"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "com.hl-plugins.pdcfixer"
+            MACOSX_BUNDLE_BUNDLE_NAME "PDCFixer"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+            MACOSX_BUNDLE_INFO_STRING "PDCFixer ${PROJECT_VERSION} - HL-Plugins"
+            MACOSX_BUNDLE_COPYRIGHT "(c) ${PDCFIXER_YEAR} HL-Plugins"
+        )
+    endif()
 elseif(WIN32)
     target_sources(PDCFixer PRIVATE src/pdc_view_win.cpp)
     target_compile_definitions(PDCFixer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.2 (2026-12-27)
+- **Version label next to the credits (`pdc_master_ui.*`)**:
+  - `PDCFixer Control`'s footer now shows its version (`fixed by HL  v0.3.2`). It turns orange and says what doesn't match when the Remote Script is from another install (`Remote Script v…: run the installer`) or some tracks still run listeners from an older version (`N tracks with old listeners`); those tracks show `OLD` in the `Type` column.
+- **Control checks every listener's version (`pdc_ids.h`, `pdc_controller.cpp`, `pdc_processor.*`, `pdc_remote_client.*`, `Remote_Script/PDCFixer/__init__.py`)**:
+  - Each listener has a new `Listener Version` parameter. It always shows the running build: the controller re-asserts it when Live restores a set, and the processor sends it back to Live on its first audio block and after any write. The Remote Script puts its own version in every response and each track's lowest listener version in its row, and the status line warns about mismatches.
+  - Live restores saved plug-ins with the parameters they had when the set was saved, so a listener from before v0.3.2 has no `Listener Version`: **`AUTO ADD LISTENERS`** replaces it in place. The new listener keeps the old one's `Listener ID` and `Probe Key`, so the sidechain keys found by the probe stay aligned without probing again.
+  - A listener that does report a version, but a different one, means the plug-in and the Remote Script come from different installs: the warning asks you to run the installer again rather than replacing the listener.
+- **Bundle `Info.plist` and a single version source (`pdc_version.h`, `CMakeLists.txt`, `resource/Info.plist.in`, `pdc_entry.cpp`)**:
+  - The VST3 SDK fills a bundle's `Info.plist` only for the Xcode generator, so Makefile/Ninja builds shipped one with no version, no identifier and the wrong package type. Non-Xcode builds now use a template with `CFBundleShortVersionString`, `com.hl-plugins.pdcfixer` and `BNDL`.
+  - The version now lives only in `pdc_version.h` (`PDCFIXER_VERSION_STR`). CMake reads its `project()` version from there (it still said `0.3.0`), and the factory and both plug-in classes use it. The Remote Script's `VERSION` must match; a unit test checks that.
+
 ## v0.3.1 (2026-12-27)
 - **Same-Pass Live `NULL` Monitor (`pdc_hub.*`, `pdc_processor.*`, `pdc_master_processor.cpp`, `pdc_master_ui.*`, `pdc_remote_client.*`, `Remote_Script/PDCFixer/__init__.py`)**:
   - Added a one-click **`NULL`** button next to `BYPASS` that auditions the exact live timing difference **on the same audio pass with zero bypass switching and zero loop capture**—so free-running synths, randomized oscillators, and LFOs cancel cleanly to `0.0f` (`-inf dB`). Each `Chain End` listener with unreported latency caught by `PING ALL` emits `mixGain * (in(t) - in(t - unreportedLat))` into `PdcHub`'s lock-free fixed-point timeline (addressed by `PDCFixer Control`'s own sample counter, weighted by Live's real track/group fader & mute/solo state), and `PDCFixer Control` on Master monitors it live with 64-sample click-free crossfades and an active channel/RMS diff readout.

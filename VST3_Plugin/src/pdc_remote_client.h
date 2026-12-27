@@ -19,6 +19,8 @@ struct TrackLatencyRow {
     int channel = 0;      // 1..128 listener channel (0 = none)
     float mixGain = 1.0f; // effective linear mixer gain for same-pass live nulling
     int nullDelay = 0;    // samples from this End's input to the Master, relative to the latest track
+    int listenerVersion = -1; // lowest Listener Version code on the track (0: a listener too old to have one;
+                              // -1: no listener)
 };
 
 struct RemoteSnapshot {
@@ -29,6 +31,7 @@ struct RemoteSnapshot {
     int pingCount = 0;
     int missCount = 0;
     std::string status = "Connecting to PDCFixer Remote Script...";
+    std::string scriptVersion;  // the Remote Script's VERSION ("" until it answers)
     std::vector<TrackLatencyRow> rows;
 };
 

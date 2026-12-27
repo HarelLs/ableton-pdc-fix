@@ -74,6 +74,7 @@ private:
     uint64_t lastHistBlock_ = 0;        // procBlock_ of the last block that wrote the history
     uint64_t lastMasterPos_ = 0;        // Master's masterFreePos at this track's previous block
     int lastNullDelay_ = -1;            // nullDelay used for the residuals already on the null timeline
+    bool versionPublished_ = false;     // audio thread: Listener Version sent to the host
     PingPick pingPick_;                 // audio thread only: strongest-arrival ping pick (ping_pick.h)
     int pingArmAt_ = -1;                // elapsed sample the current ping armed at, -1 = not armed
     SidechainProbe probe_;              // audio thread only

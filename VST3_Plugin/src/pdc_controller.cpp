@@ -82,6 +82,11 @@ Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown
         kMaxListenerId));
     parameters.addParameter(new Steinberg::Vst::RangeParameter(
         STR16("Probe Key"), kParamProbeKey, STR16(""), 0.0, static_cast<double>(kMaxListenerId), 0.0, kMaxListenerId));
+    // The running build's version code (e.g. 302 = 0.3.2). Master Control compares it with its own build; a
+    // listener restored from an older set doesn't have this parameter at all (Live keeps the saved list).
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Listener Version"), kParamListenerVersion, STR16(""), 0.0, static_cast<double>(kMaxVersionCode),
+        static_cast<double>(kVersionCode), kMaxVersionCode));
 
     return Steinberg::kResultOk;
 }
@@ -175,6 +180,8 @@ Steinberg::tresult PLUGIN_API PdcFixerController::setComponentState(Steinberg::I
     }
     setParamNormalized(kParamListenerId, static_cast<double>(std::clamp<int>(lid, 0, kMaxListenerId)) / kMaxListenerId);
     setParamNormalized(kParamProbeKey, static_cast<double>(std::clamp<int>(key, 0, kMaxListenerId)) / kMaxListenerId);
+    // never the version a set was saved with: always this build
+    setParamNormalized(kParamListenerVersion, static_cast<double>(kVersionCode) / kMaxVersionCode);
     return Steinberg::kResultOk;
 }
 

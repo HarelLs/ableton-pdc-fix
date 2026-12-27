@@ -3,6 +3,7 @@
 #include "pdc_master_controller.h"
 #include "pdc_master_processor.h"
 #include "pdc_processor.h"
+#include "pdc_version.h"
 #include "public.sdk/source/main/pluginfactory.h"
 
 #define stringPluginName "PDCFixer Listener"
@@ -19,7 +20,7 @@ BEGIN_FACTORY_DEF("HL-Plugins",
                stringPluginName,
                Vst::kDistributable,
                Vst::PlugType::kFxTools,
-               "0.3.1",
+               PDCFIXER_VERSION_STR,
                kVstVersionString,
                PdcFixer::PdcFixerProcessor::createInstance)
 
@@ -29,7 +30,7 @@ BEGIN_FACTORY_DEF("HL-Plugins",
                stringPluginName "Controller",
                0,
                "",
-               "0.3.1",
+               PDCFIXER_VERSION_STR,
                kVstVersionString,
                PdcFixer::PdcFixerController::createInstance)
 
@@ -40,7 +41,7 @@ BEGIN_FACTORY_DEF("HL-Plugins",
                stringMasterName,
                Vst::kDistributable,
                Vst::PlugType::kFxTools,
-               "0.3.1",
+               PDCFIXER_VERSION_STR,
                kVstVersionString,
                PdcFixer::PdcMasterProcessor::createInstance)
 
@@ -50,7 +51,7 @@ BEGIN_FACTORY_DEF("HL-Plugins",
                stringMasterName "Controller",
                0,
                "",
-               "0.3.1",
+               PDCFIXER_VERSION_STR,
                kVstVersionString,
                PdcFixer::PdcMasterController::createInstance)
 
