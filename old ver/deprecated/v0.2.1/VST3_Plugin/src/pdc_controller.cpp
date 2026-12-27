@@ -1,0 +1,126 @@
+#include "pdc_controller.h"
+#include "pdc_view.h"
+
+#include "base/source/fstreamer.h"
+#include "pluginterfaces/base/fstrdefs.h"
+#include "pluginterfaces/vst/ivstcomponent.h"
+#include "public.sdk/source/vst/vstparameters.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace PdcFixer {
+
+Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown* context) {
+    auto res = EditControllerEx1::initialize(context);
+    if (res != Steinberg::kResultOk) return res;
+
+    auto* roleParam = new Steinberg::Vst::StringListParameter(STR16("Role"), kParamRole);
+    roleParam->appendString(STR16("End of the chain"));
+    roleParam->appendString(STR16("Start of the chain"));
+    roleParam->appendString(STR16("Master Hub"));
+    parameters.addParameter(roleParam);
+
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Channel"), kParamChannel, STR16(""), 1.0, static_cast<double>(kMaxChannels), 1.0,
+        kMaxChannels - 1));
+
+    auto* modeParam = new Steinberg::Vst::StringListParameter(STR16("Mode"), kParamMode);
+    modeParam->appendString(STR16("Playhead Sync"));
+    modeParam->appendString(STR16("Grid (Auto Bar)"));
+    parameters.addParameter(modeParam);
+
+    auto* gridParam = new Steinberg::Vst::StringListParameter(STR16("Grid"), kParamGrid);
+    gridParam->appendString(STR16("Auto (Closest Bar)"));
+    gridParam->appendString(STR16("Auto (Closest Bar)"));
+    gridParam->appendString(STR16("Auto (Closest Bar)"));
+    gridParam->appendString(STR16("Auto (Closest Bar)"));
+    gridParam->appendString(STR16("Auto (Closest Bar)"));
+    gridParam->setNormalized(0.5);
+    parameters.addParameter(gridParam);
+
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Manual Latency"), kParamManualLatency, STR16("smp"),
+        0.0, static_cast<double>(kMaxManualLatency), 0.0, kMaxManualLatency));
+
+    parameters.addParameter(
+        STR16("Ping / Ping All"), STR16(""), 1, 0.0,
+        Steinberg::Vst::ParameterInfo::kCanAutomate, kParamPing);
+
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Measured Latency"), kParamMeasuredLatency, STR16("smp"),
+        0.0, static_cast<double>(kMaxManualLatency), 0.0, kMaxManualLatency,
+        Steinberg::Vst::ParameterInfo::kIsReadOnly));
+
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Pre-Start Latency"), kParamPreLatency, STR16("smp"),
+        0.0, static_cast<double>(kMaxManualLatency), 0.0, kMaxManualLatency));
+
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Align Delay"), kParamDirectDelay, STR16("smp"),
+        0.0, static_cast<double>(kMaxDelaySamples), 0.0, kMaxDelaySamples));
+
+    return Steinberg::kResultOk;
+}
+
+Steinberg::tresult PLUGIN_API PdcFixerController::setParamNormalized(
+    Steinberg::Vst::ParamID tag, Steinberg::Vst::ParamValue value) {
+    if (tag == kParamRole && roleDisplay_) {
+        const int r = std::clamp(static_cast<int>(std::llround(value * 2.0)), 0, 2);
+        roleDisplay_->store(r, std::memory_order_relaxed);
+    }
+    return EditControllerEx1::setParamNormalized(tag, value);
+}
+
+Steinberg::IPlugView* PLUGIN_API PdcFixerController::createView(Steinberg::FIDString /*name*/) {
+    // Return nullptr so Ableton Live never pops open a floating VST3 window
+    return nullptr;
+}
+
+Steinberg::tresult PLUGIN_API PdcFixerController::setComponentState(Steinberg::IBStream* state) {
+    if (!state) return Steinberg::kResultFalse;
+    Steinberg::IBStreamer s(state, kLittleEndian);
+    Steinberg::uint32 magic = 0, ver = 0;
+    if (!s.readInt32u(magic) || magic != kStateMagic) return Steinberg::kResultFalse;
+    if (!s.readInt32u(ver) || ver < 1 || ver > kStateVersion) return Steinberg::kResultFalse;
+
+    Steinberg::int32 r = 0, ch = 1, m = 0, g = 2, lat = 0;
+    s.readInt32(r);
+    s.readInt32(ch);
+    s.readInt32(m);
+    s.readInt32(g);
+    s.readInt32(lat);
+
+    if (roleDisplay_) {
+        roleDisplay_->store(std::clamp<int>(r, 0, 2), std::memory_order_relaxed);
+    }
+    setParamNormalized(kParamRole, static_cast<double>(r) / 2.0);
+    setParamNormalized(kParamChannel, static_cast<double>(ch - 1) / static_cast<double>(kMaxChannels - 1));
+    setParamNormalized(kParamMode, m ? 1.0 : 0.0);
+    setParamNormalized(kParamGrid, static_cast<double>(g) / 4.0);
+    setParamNormalized(kParamManualLatency, static_cast<double>(lat) / static_cast<double>(kMaxManualLatency));
+    if (ver >= 2) {
+        Steinberg::int32 pre = 0, dd = 0, hasDd = 0;
+        if (s.readInt32(pre)) {
+            setParamNormalized(kParamPreLatency, static_cast<double>(std::clamp<int>(pre, 0, kMaxManualLatency)) / static_cast<double>(kMaxManualLatency));
+        }
+        if (s.readInt32(dd)) {
+            setParamNormalized(kParamDirectDelay, static_cast<double>(std::clamp<int>(dd, 0, kMaxDelaySamples)) / static_cast<double>(kMaxDelaySamples));
+        }
+        (void)s.readInt32(hasDd);
+    }
+    return Steinberg::kResultOk;
+}
+
+Steinberg::tresult PLUGIN_API PdcFixerController::notify(Steinberg::Vst::IMessage* message) {
+    if (message && std::strcmp(message->getMessageID(), "LatencyChanged") == 0) {
+        if (componentHandler) {
+            componentHandler->restartComponent(Steinberg::Vst::kLatencyChanged);
+        }
+        return Steinberg::kResultOk;
+    }
+    return EditControllerEx1::notify(message);
+}
+
+} // namespace PdcFixer

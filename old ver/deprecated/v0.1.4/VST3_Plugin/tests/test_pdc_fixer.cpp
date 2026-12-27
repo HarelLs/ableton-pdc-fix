@@ -1,0 +1,124 @@
+#include "../src/delay_line.h"
+#include "../src/pdc_hub.h"
+
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+int main() {
+    // 1. Test exact sample-accurate stereo delay line
+    {
+        PdcFixer::StereoDelayLine dl(4096);
+        for (int i = 0; i < 100; ++i) {
+            float inL = (i == 0) ? 1.0f : 0.0f;
+            float outL = 0.0f, outR = 0.0f;
+            dl.processSample(inL, inL, 37, outL, outR);
+            if (i == 37) {
+                assert(std::fabs(outL - 1.0f) < 1e-6f);
+                assert(std::fabs(outR - 1.0f) < 1e-6f);
+            } else {
+                assert(std::fabs(outL) < 1e-6f);
+            }
+        }
+    }
+
+    // 2. Test Closest-Bar Grid Sync wrap math (120 BPM @ 48 kHz, 4/4: 1 bar = 96000 samples)
+    {
+        int added = PdcFixer::computeGridWrapDelay(2048, 120.0, 48000.0, 0, 768000);
+        assert(added == 93952);
+        assert((2048 + added) == 96000);
+    }
+
+    // 3. Test in-process Start -> 2048-sample chain -> End ping measurement + Master Lmax
+    {
+        auto& hub = PdcFixer::PdcHub::instance();
+        hub.resetAll();
+        hub.channel(1).startCount.fetch_add(1);
+        hub.channel(1).endCount.fetch_add(1);
+        hub.channel(2).endCount.fetch_add(1);
+        hub.channel(2).activeLatency.store(500);
+
+        // Simulate a 2048-sample plugin chain between Start and End on Channel 1
+        PdcFixer::StereoDelayLine simulatedChain(4096);
+        hub.requestPing(1);
+        assert(hub.channel(1).pingRequested.load());
+
+        // Process 10 blocks of 512 samples
+        const int blockSize = 512;
+        for (int b = 0; b < 10; ++b) {
+            std::vector<float> bufL(blockSize, 0.0f), bufR(blockSize, 0.0f);
+            // Start injects impulse
+            if (hub.channel(1).pingRequested.exchange(false)) {
+                hub.channel(1).pingElapsed.store(0);
+                hub.channel(1).pingInFlight.store(true);
+                bufL[0] = 1.0f;
+            }
+            // Pass through 2048-sample plugin chain
+            for (int i = 0; i < blockSize; ++i) {
+                float oL = 0.0f, oR = 0.0f;
+                simulatedChain.processSample(bufL[i], bufR[i], 2048, oL, oR);
+                bufL[i] = oL;
+                bufR[i] = oR;
+            }
+            // End detects impulse
+            if (hub.channel(1).pingInFlight.load()) {
+                int elapsed = hub.channel(1).pingElapsed.load();
+                bool found = false;
+                for (int i = 0; i < blockSize; ++i) {
+                    if (std::fabs(bufL[i]) > 0.25f) {
+                        hub.channel(1).measuredLatency.store(elapsed);
+                        hub.channel(1).activeLatency.store(elapsed);
+                        hub.channel(1).pingInFlight.store(false);
+                        found = true;
+                        break;
+                    }
+                    ++elapsed;
+                }
+                if (!found) hub.channel(1).pingElapsed.store(elapsed);
+            }
+        }
+
+        assert(hub.channel(1).measuredLatency.load() == 2048);
+        assert(hub.computeGlobalMaxLatency() == 2048);
+        // Channel 2 (500 smp) should receive 2048 - 500 = 1548 samples in Align Tracks mode
+        assert((hub.computeGlobalMaxLatency() - hub.channel(2).activeLatency.load()) == 1548);
+    }
+
+    // Regression test: cloning Track 1 (Ch1) and moving clone to Ch2 must NOT wipe out Ch1!
+    auto& hub = PdcFixer::PdcHub::instance();
+    hub.resetAll();
+    hub.channel(1).endCount.fetch_add(1);
+    hub.channel(1).activeLatency.store(4096);
+    hub.channel(1).endCount.fetch_add(1);
+    hub.channel(1).endCount.fetch_sub(1);
+    hub.channel(2).endCount.fetch_add(1);
+    hub.channel(2).activeLatency.store(0);
+    assert(hub.channel(1).hasEnd());
+    assert(hub.computeGlobalMaxLatency() == 4096);
+
+    // Closest-bar Grid Sync tests (4/4 and 3/4 at 120 BPM, 48 kHz)
+    // 4/4: 1 bar = 96,000 samples
+    assert(PdcFixer::computeClosestBarDelay(0, 120.0, 48000.0, 4, 4, 768000) == 0);
+    assert(PdcFixer::computeClosestBarDelay(2048, 120.0, 48000.0, 4, 4, 768000) == 93952);
+    assert(PdcFixer::computeClosestBarDelay(96000, 120.0, 48000.0, 4, 4, 768000) == 0);
+    assert(PdcFixer::computeClosestBarDelay(100000, 120.0, 48000.0, 4, 4, 768000) == 92000);
+    // 3/4: 1 bar = 72,000 samples
+    assert(PdcFixer::computeClosestBarDelay(2048, 120.0, 48000.0, 3, 4, 768000) == 69952);
+    // Global ping-in-flight sync gate test
+    assert(!hub.isAnyPingInFlight());
+    hub.channel(2).pingInFlight.store(true);
+    assert(hub.isAnyPingInFlight());
+    hub.channel(2).pingInFlight.store(false);
+    assert(!hub.isAnyPingInFlight());
+
+    // Regression test: A/B bypass (Start -> Master -> Start) must preserve measuredLatency
+    hub.channel(3).startCount.fetch_add(1);
+    hub.channel(3).measuredLatency.store(3072);
+    hub.channel(3).startCount.fetch_sub(1); // bypassed to Master
+    hub.channel(3).startCount.fetch_add(1); // restored to Start
+    assert(hub.channel(3).measuredLatency.load() == 3072);
+
+    std::cout << "ALL PDCFIXER VST3 CORE TESTS PASSED!" << std::endl;
+    return 0;
+}

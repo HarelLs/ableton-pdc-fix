@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.2 (2026-12-27)
+- **`HL-Plugins` Rebrand & Renames**: Replaced `OpenSourceAudio` vendor tags with **`HL-Plugins`**, renamed the track listener VST3 to **`PDCListen`** and the Master controller VST3 to **`PDCFixer Control`**, and added `"fixed by HL"` + `"HL-Plugins"` footer text along the bottom of the plugin window.
+- **Legacy Cleanup & Archive (`old ver/deprecated/`)**: Archived working historical snapshots (`v0.1.4`, `v0.1.7`, `v0.1.9`, `v0.1.13`, `v0.2.1`) with per-version usage READMEs under `old ver/deprecated/`, removed obsolete root M4L/duplicate CI files, relocated `JetBrainsMono-Medium.ttf` to `VST3_Plugin/fonts/`, and stripped legacy aliases from `Remote_Script/PDCFixer/__init__.py`.
+
 ## v0.2.1 (2026-12-27)
 - **Snap to Bar Analyzer Timing Fix**: Forced the Master bus `PDCFixer` listener to remain in `Playhead Sync` (`mode = 0`, 0 extra audio delay) when `SNAP TO BAR` is active so Master output and the analyzer never lag 1 bar behind Live's playhead/beat; also updated the FFT analyzer (`pdc_fft.h` & `pdc_diff_ui.js`) to use a latest-2048-sample Hann window zero-padded to 4096 points, cutting transient visual lag in half (~21 ms) while keeping the 11.7 Hz frequency grid.
 - **Freely Resizable `PDCFixer Master` VST3 Window**: Replaced fixed `checkSizeConstraint` lock with minimum-size constraints (`500×172` collapsed / `680×172` expanded) across both macOS (`NSView`/`CoreGraphics`) and Windows (`HWND`/`GDI+` + `IPlugViewContentScaleSupport`), dynamically scaling the scrollable `Track | Type | Latency` table rows, status panel, and live spectrum analyzer width & height.

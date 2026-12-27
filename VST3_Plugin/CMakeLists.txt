@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(PDCFixer VERSION 0.2.0 LANGUAGES C CXX)
+project(PDCFixer VERSION 0.2.2 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -63,8 +63,8 @@ if(APPLE)
     )
     target_link_libraries(PDCFixer PRIVATE "-framework CoreFoundation" "-framework Cocoa")
     smtg_target_set_bundle(PDCFixer
-        BUNDLE_IDENTIFIER "org.opensource.pdcfixer"
-        COMPANY_NAME "OpenSourceAudio"
+        BUNDLE_IDENTIFIER "com.hl-plugins.pdcfixer"
+        COMPANY_NAME "HL-Plugins"
     )
 elseif(WIN32)
     target_sources(PDCFixer PRIVATE src/pdc_view_win.cpp)

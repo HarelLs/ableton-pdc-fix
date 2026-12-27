@@ -82,7 +82,7 @@ def _safe_str(val):
 def _is_pdc_listener(dev):
     try:
         nm = _safe_str(getattr(dev, "name", "")).strip()
-        return nm == "PDCFixer" or nm == "PDC Fixer"
+        return nm == "PDCListen"
     except Exception:
         return False
 
@@ -90,7 +90,7 @@ def _is_pdc_listener(dev):
 def _is_pdc_master(dev):
     try:
         nm = _safe_str(getattr(dev, "name", "")).strip()
-        return nm == "PDCFixer Master"
+        return nm == "PDCFixer Control"
     except Exception:
         return False
 
@@ -497,7 +497,7 @@ class PDCFixerControlSurface(ControlSurface):
         for entry in self._get_target_tracks(True, True, False):
             delete_from_container(entry["track"])
 
-        self._status = "Removed %d PDCFixer VST3(s)." % removed[0]
+        self._status = "Removed %d PDCListen VST3(s)." % removed[0]
         res = self._cmd_scan(mode=mode, bypass=bypass)
         res["status"] = self._status
         return res
@@ -629,7 +629,7 @@ class PDCFixerControlSurface(ControlSurface):
 
         ordered = [r for r in rows if r["type"] != "NONE"] + [r for r in rows if r["type"] == "NONE"]
         if on_count == 0 and (not self._is_inserting):
-            self._status = "Click AUTO ADD LISTENERS to insert PDCFixer across tracks."
+            self._status = "Click AUTO ADD LISTENERS to insert PDCListen across tracks."
         elif not self._is_inserting and (not self._is_pinging):
             if bypass:
                 self._status = "BYPASS ON (0-latency passthrough)"
@@ -667,7 +667,7 @@ class PDCFixerControlSurface(ControlSurface):
                 try:
                     nm = _safe_str(getattr(node, "name", "")).strip()
                     loadable = bool(getattr(node, "is_loadable", False))
-                    if loadable and nm == "PDCFixer":
+                    if loadable and nm == "PDCListen":
                         return node
                     if depth < depth_limit:
                         children = list(getattr(node, "children", []))
@@ -690,7 +690,7 @@ class PDCFixerControlSurface(ControlSurface):
 
         pdc_item = self._find_pdc_browser_item()
         if pdc_item is None:
-            self._status = "PDCFixer VST3 not found in Live Browser (rescan plugins in Preferences)."
+            self._status = "PDCListen VST3 not found in Live Browser (rescan plugins in Preferences)."
             return {"ok": False, "error": self._status, "status": self._status}
 
         entries = self._get_target_tracks(with_returns, with_master, skip_groups)
@@ -721,7 +721,7 @@ class PDCFixerControlSurface(ControlSurface):
                 start_total += 1
 
         if not steps:
-            self._status = "All audio tracks already have PDCFixer VST3!"
+            self._status = "All audio tracks already have PDCListen VST3!"
             return self._cmd_scan(mode=mode, bypass=bypass)
 
         self._insert_steps = steps
@@ -731,7 +731,7 @@ class PDCFixerControlSurface(ControlSurface):
         self._insert_bypass = bypass
         self._is_inserting = True
         self._hold_playback()
-        self._status = "Inserting %d PDCFixer VST3(s) via Live Browser..." % len(steps)
+        self._status = "Inserting %d PDCListen VST3(s) via Live Browser..." % len(steps)
         self.schedule_message(1, self._run_next_insert_step)
         return {"ok": True, "busy": True, "status": self._status}
 

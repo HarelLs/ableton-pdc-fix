@@ -7,7 +7,7 @@
 
 namespace PdcFixer {
 
-// Creates the native, zero-JUCE C++ VST3 editor view for PDCFixer Master
+// Creates the native, zero-JUCE C++ VST3 editor view for PDCFixer Control
 // (CoreGraphics/Cocoa on macOS, double-buffered GDI+ + IPlugViewContentScaleSupport on Windows).
 Steinberg::IPlugView* createMasterView(std::shared_ptr<MasterUiController> uiController);
 

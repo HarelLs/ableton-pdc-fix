@@ -58,7 +58,7 @@ struct MasterUiModel {
     bool unitMs = false;
 };
 
-// Platform-independent, dynamically resizable controller & renderer for the PDCFixer Master VST3 editor.
+// Platform-independent, dynamically resizable controller & renderer for the PDCFixer Control VST3 editor.
 class MasterUiController {
 public:
     struct Rect {

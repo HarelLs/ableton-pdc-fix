@@ -109,7 +109,7 @@ MasterUiController::Layout MasterUiController::computeLayout() const {
     Layout lay;
     lay.w = static_cast<float>(std::max(minWidth(), viewW_));
     lay.h = static_cast<float>(std::max(minHeight(), viewH_));
-    lay.statusBox = {12.f, 129.f, 264.f, std::max(33.f, lay.h - 139.f)};
+    lay.statusBox = {12.f, 129.f, 264.f, std::max(30.f, lay.h - 143.f)};
 
     constexpr float kTableX = 286.f;
     if (!model_.showDiff) {
@@ -494,14 +494,18 @@ void MasterUiController::paint(IDrawContext& ctx) {
     ctx.fillRect(lay.statusBox.x, lay.statusBox.y, lay.statusBox.w, lay.statusBox.h, kColBgInset);
     ctx.strokeRect(lay.statusBox.x + 0.5f, lay.statusBox.y + 0.5f, lay.statusBox.w - 1.0f, lay.statusBox.h - 1.0f, kColNavyBorder, 1.0f);
     const UiColor statusCol = cachedSnap_.connected ? kColTextDim : kColOrange;
-    ctx.drawText(cachedSnap_.status, lay.statusBox.x + 5.f, lay.statusBox.y + 3.f, lay.statusBox.w - 10.f, 13.f,
-                 7.3f, false, statusCol, TextAlign::Left);
+    ctx.drawText(cachedSnap_.status, lay.statusBox.x + 5.f, lay.statusBox.y + 2.f, lay.statusBox.w - 10.f, 13.f,
+                 7.2f, false, statusCol, TextAlign::Left);
     char statsBuf[96];
     std::snprintf(statsBuf, sizeof(statsBuf), "On: %d (%dP)  Miss: %d  Max: %s",
                   cachedSnap_.onCount, cachedSnap_.pingCount, cachedSnap_.missCount,
                   formatLat(cachedSnap_.maxLat, sampleRate_).c_str());
-    ctx.drawText(statsBuf, lay.statusBox.x + 5.f, lay.statusBox.y + 17.f, lay.statusBox.w - 10.f, 13.f,
-                 7.4f, false, kColBlue, TextAlign::Left);
+    ctx.drawText(statsBuf, lay.statusBox.x + 5.f, lay.statusBox.y + 15.f, lay.statusBox.w - 10.f, 13.f,
+                 7.3f, false, kColBlue, TextAlign::Left);
+
+    // Bottom attribution & vendor tag
+    ctx.drawText("fixed by HL", 12.f, lay.h - 12.5f, 140.f, 10.f, 6.3f, false, kColTextDim, TextAlign::Left);
+    ctx.drawText("HL-Plugins", 180.f, lay.h - 12.5f, 96.f, 10.f, 6.3f, false, kColTextDim, TextAlign::Right);
 
     // 2. Top table buttons + Resizable Latency table
     drawButton(ctx, lay.showDiff, model_.showDiff ? "< HIDE DIFF" : "SHOW DIFF >",

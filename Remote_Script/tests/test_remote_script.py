@@ -25,7 +25,7 @@ class MockDevice:
         self.can_have_chains = False
         self.chains = []
         self.return_chains = []
-        if name == "PDCFixer":
+        if name == "PDCListen":
             self.parameters = [
                 MockParam("Role", 0.0, 1.0, 0.0),
                 MockParam("Channel", 0.0, 1.0, 0.0),
@@ -76,7 +76,7 @@ class MockSong:
                       devices=[MockDevice("Operator", dev_type=1, latency=64), MockDevice("Reverb", latency=256)]),
         ]
         self.return_tracks = []
-        self.master_track = MockTrack(999, "Master", devices=[MockDevice("PDCFixer Master")])
+        self.master_track = MockTrack(999, "Master", devices=[MockDevice("PDCFixer Control")])
         self.view = MockSongView(self.tracks)
         self.is_playing = False
 
@@ -106,9 +106,9 @@ class MockBrowser:
         self._song = song
         self.plugins = MockBrowserItem("Plug-Ins", children=[
             MockBrowserItem("VST3", children=[
-                MockBrowserItem("OpenSourceAudio", children=[
-                    MockBrowserItem("PDCFixer Master", is_loadable=True),
-                    MockBrowserItem("PDCFixer", is_loadable=True),
+                MockBrowserItem("HL-Plugins", children=[
+                    MockBrowserItem("PDCFixer Control", is_loadable=True),
+                    MockBrowserItem("PDCListen", is_loadable=True),
                 ])
             ])
         ])
@@ -173,14 +173,14 @@ class RemoteScriptTests(unittest.TestCase):
                 surf.pump()
 
                 devs1 = [d.name for d in surf._mock_song.tracks[0].devices]
-                self.assertEqual(devs1, ["PDCFixer", "Compressor", "PDCFixer"])
+                self.assertEqual(devs1, ["PDCListen", "Compressor", "PDCListen"])
 
                 devs2 = [d.name for d in surf._mock_song.tracks[1].devices]
-                self.assertEqual(devs2, ["Operator", "PDCFixer", "Reverb", "PDCFixer"])
+                self.assertEqual(devs2, ["Operator", "PDCListen", "Reverb", "PDCListen"])
 
-                # Master track keeps PDCFixer Master
+                # Master track keeps PDCFixer Control
                 mdevs = [d.name for d in surf._mock_song.master_track.devices]
-                self.assertIn("PDCFixer Master", mdevs)
+                self.assertIn("PDCFixer Control", mdevs)
 
                 scan = rpc(3, {"cmd": "scan", "mode": 0, "bypass": 0})
                 self.assertTrue(scan["ok"])
@@ -193,15 +193,15 @@ class RemoteScriptTests(unittest.TestCase):
                 scan_bar = rpc(4, {"cmd": "scan", "mode": 1, "bypass": 0})
                 self.assertTrue(scan_bar["ok"])
                 t1_mode = [p.value for p in surf._mock_song.tracks[0].devices[-1].parameters if p.name == "Mode"][0]
-                m_end = [d for d in surf._mock_song.master_track.devices if d.name == "PDCFixer"][-1]
+                m_end = [d for d in surf._mock_song.master_track.devices if d.name == "PDCListen"][-1]
                 m_mode = [p.value for p in m_end.parameters if p.name == "Mode"][0]
                 self.assertEqual(t1_mode, 1.0)
                 self.assertEqual(m_mode, 0.0)
 
-                # Remove all listeners must leave PDCFixer Master intact
+                # Remove all listeners must leave PDCFixer Control intact
                 rem = rpc(5, {"cmd": "remove_all"})
                 self.assertEqual(rem["onCount"], 0)
-                self.assertEqual([d.name for d in surf._mock_song.master_track.devices], ["PDCFixer Master"])
+                self.assertEqual([d.name for d in surf._mock_song.master_track.devices], ["PDCFixer Control"])
             finally:
                 surf.disconnect()
                 os.environ.pop("PDCFIXER_IPC_DIR", None)

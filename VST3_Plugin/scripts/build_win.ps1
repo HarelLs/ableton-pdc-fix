@@ -25,8 +25,8 @@ Copy-Item -Recurse -Force $Vst3Bundle $Dest
 
 Write-Host "Installed Windows x64 VST3 to: $Dest"
 
-# Auto-install bundled UI font for Max for Live (per-user, no admin required)
-$FontSrc = Join-Path (Split-Path -Parent $RootDir) "MaxForLive_Master\fonts\JetBrainsMono-Medium.ttf"
+# Auto-install bundled UI font (per-user, no admin required)
+$FontSrc = Join-Path $RootDir "fonts\JetBrainsMono-Medium.ttf"
 if (Test-Path $FontSrc) {
     $UserFonts = Join-Path $env:LOCALAPPDATA "Microsoft\Windows\Fonts"
     New-Item -ItemType Directory -Force -Path $UserFonts | Out-Null

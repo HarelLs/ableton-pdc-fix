@@ -29,8 +29,8 @@ codesign --force --deep --sign - "$DEST_DIR/PDCFixer.vst3" || true
 
 echo "Installed Universal VST3 to: $DEST_DIR/PDCFixer.vst3"
 
-# Auto-install bundled UI font for Max for Live (no sudo required)
-FONT_SRC="$ROOT_DIR/../MaxForLive_Master/fonts/JetBrainsMono-Medium.ttf"
+# Auto-install bundled UI font (per-user, no sudo required)
+FONT_SRC="$ROOT_DIR/fonts/JetBrainsMono-Medium.ttf"
 if [ -f "$FONT_SRC" ]; then
     mkdir -p "$HOME/Library/Fonts"
     cp -f "$FONT_SRC" "$HOME/Library/Fonts/JetBrainsMono-Medium.ttf"

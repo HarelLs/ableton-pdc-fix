@@ -5,12 +5,12 @@
 #include "pdc_processor.h"
 #include "public.sdk/source/main/pluginfactory.h"
 
-#define stringPluginName "PDCFixer"
-#define stringMasterName "PDCFixer Master"
+#define stringPluginName "PDCListen"
+#define stringMasterName "PDCFixer Control"
 
-BEGIN_FACTORY_DEF("OpenSourceAudio",
+BEGIN_FACTORY_DEF("HL-Plugins",
                   "https://github.com/HarelLs/abelton-pdc-fix",
-                  "mailto:dev@opensourceaudio.org")
+                  "")
 
     // 1. Track/Channel listener (headless so auto-inserting across tracks never opens windows)
     DEF_CLASS2(INLINE_UID_FROM_FUID(PdcFixer::kProcessorUID),
@@ -19,7 +19,7 @@ BEGIN_FACTORY_DEF("OpenSourceAudio",
                stringPluginName,
                Vst::kDistributable,
                Vst::PlugType::kFxTools,
-               "0.2.0",
+               "0.2.2",
                kVstVersionString,
                PdcFixer::PdcFixerProcessor::createInstance)
 
@@ -29,18 +29,18 @@ BEGIN_FACTORY_DEF("OpenSourceAudio",
                stringPluginName "Controller",
                0,
                "",
-               "0.2.0",
+               "0.2.2",
                kVstVersionString,
                PdcFixer::PdcFixerController::createInstance)
 
-    // 2. M4L-agnostic Master Companion VST3 (full Obsidian/Blue UI + Table + Pro-Q Diff Spectrum)
+    // 2. M4L-agnostic Master Companion VST3 (full Obsidian/Blue UI + Table + Diff Spectrum)
     DEF_CLASS2(INLINE_UID_FROM_FUID(PdcFixer::kMasterProcessorUID),
                PClassInfo::kManyInstances,
                kVstAudioEffectClass,
                stringMasterName,
                Vst::kDistributable,
                Vst::PlugType::kFxTools,
-               "0.2.0",
+               "0.2.2",
                kVstVersionString,
                PdcFixer::PdcMasterProcessor::createInstance)
 
@@ -50,7 +50,7 @@ BEGIN_FACTORY_DEF("OpenSourceAudio",
                stringMasterName "Controller",
                0,
                "",
-               "0.2.0",
+               "0.2.2",
                kVstVersionString,
                PdcFixer::PdcMasterController::createInstance)
 
