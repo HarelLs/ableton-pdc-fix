@@ -28,7 +28,7 @@ constexpr UiColor kColRowLom      {0.071f, 0.078f, 0.094f, 1.0f}; // #121418
 constexpr UiColor kColRowLomText  {0.843f, 0.863f, 0.894f, 1.0f};
 constexpr UiColor kColGridLine    {0.130f, 0.140f, 0.170f, 1.0f};
 
-// Exact layout matching PDC_Master_Companion.amxd
+// Fixed left control column coordinates
 constexpr MasterUiController::Rect kRcPlayhead  { 12.f,  36.f, 129.f, 22.f};
 constexpr MasterUiController::Rect kRcSnapBar   {147.f,  36.f, 129.f, 22.f};
 constexpr MasterUiController::Rect kRcAutoAdd   { 12.f,  62.f, 129.f, 18.f};
@@ -37,16 +37,6 @@ constexpr MasterUiController::Rect kRcPingAll   { 12.f,  84.f, 129.f, 18.f};
 constexpr MasterUiController::Rect kRcScan      {147.f,  84.f, 129.f, 18.f};
 constexpr MasterUiController::Rect kRcRemoveAll { 12.f, 106.f, 129.f, 18.f};
 constexpr MasterUiController::Rect kRcStop      {147.f, 106.f, 129.f, 18.f};
-constexpr MasterUiController::Rect kRcStatusBox { 12.f, 129.f, 264.f, 33.f};
-
-constexpr MasterUiController::Rect kRcShowDiff  {286.f,  12.f,  96.f, 16.f};
-constexpr MasterUiController::Rect kRcBypass    {446.f,  12.f,  70.f, 16.f};
-constexpr MasterUiController::Rect kRcTable     {286.f,  33.f, 230.f, 129.f};
-
-constexpr MasterUiController::Rect kRcSpecBox   {536.f,  20.f, 190.f, 126.f};
-constexpr MasterUiController::Rect kRcChkOrig   {536.f, 149.f,  61.f,  15.f};
-constexpr MasterUiController::Rect kRcChkFixed  {600.f, 149.f,  61.f,  15.f};
-constexpr MasterUiController::Rect kRcChkDiff   {664.f, 149.f,  62.f,  15.f};
 
 float clampF(float v, float lo, float hi) {
     if (!(v >= lo)) return lo;
@@ -85,14 +75,77 @@ void MasterUiController::stop() {
     remote_.stop();
 }
 
+void MasterUiController::setViewSize(int w, int h) {
+    const int cw = std::max(minWidth(), w);
+    const int ch = std::max(minHeight(), h);
+    if (cw != viewW_ || ch != viewH_) {
+        viewW_ = cw;
+        viewH_ = ch;
+        dirty_ = true;
+    }
+}
+
 void MasterUiController::setModel(const MasterUiModel& m) {
     const bool diffChanged = (m.showDiff != model_.showDiff);
     model_ = m;
+    if (diffChanged) {
+        if (model_.showDiff) {
+            viewW_ = std::max(kExpandedWidth, viewW_ + 208);
+        } else {
+            viewW_ = std::max(kCollapsedWidth, viewW_ - 208);
+        }
+    } else {
+        viewW_ = std::max(minWidth(), viewW_);
+    }
+    viewH_ = std::max(minHeight(), viewH_);
     remote_.setDesiredState(model_.mode, model_.bypass);
     dirty_ = true;
     if (diffChanged && onResize_) {
-        onResize_(currentWidth(), currentHeight());
+        onResize_(viewW_, viewH_);
     }
+}
+
+MasterUiController::Layout MasterUiController::computeLayout() const {
+    Layout lay;
+    lay.w = static_cast<float>(std::max(minWidth(), viewW_));
+    lay.h = static_cast<float>(std::max(minHeight(), viewH_));
+    lay.statusBox = {12.f, 129.f, 264.f, std::max(33.f, lay.h - 139.f)};
+
+    constexpr float kTableX = 286.f;
+    if (!model_.showDiff) {
+        const float tableW = std::max(202.f, lay.w - kTableX - 12.f);
+        lay.mainPanel = {0.f, 0.f, lay.w, lay.h};
+        lay.showDiff = {kTableX, 12.f, 96.f, 16.f};
+        lay.bypass = {kTableX + tableW - 70.f, 12.f, 70.f, 16.f};
+        lay.table = {kTableX, 33.f, tableW, std::max(129.f, lay.h - 43.f)};
+    } else {
+        const float availW = std::max(438.f, lay.w - kTableX - 12.f);
+        const float extraW = std::max(0.f, availW - 438.f);
+        const float tableW = 230.f + extraW * 0.32f;
+        const float panel2X = kTableX + tableW + 10.f;
+        const float panel2W = std::max(170.f, lay.w - panel2X);
+        const float specX = panel2X + 10.f;
+        const float specW = std::max(150.f, panel2W - 20.f);
+        const float chkY = lay.h - 23.f;
+        const float chkW = std::floor((specW - 6.f) / 3.f);
+
+        lay.mainPanel = {0.f, 0.f, panel2X + 2.f, lay.h};
+        lay.diffPanel = {panel2X, 0.f, panel2W, lay.h};
+        lay.showDiff = {kTableX, 12.f, 96.f, 16.f};
+        lay.bypass = {kTableX + tableW - 70.f, 12.f, 70.f, 16.f};
+        lay.table = {kTableX, 33.f, tableW, std::max(129.f, lay.h - 43.f)};
+        lay.specBox = {specX, 20.f, specW, std::max(100.f, lay.h - 46.f)};
+        lay.chkOrig = {specX, chkY, chkW, 15.f};
+        lay.chkFixed = {specX + chkW + 3.f, chkY, chkW, 15.f};
+        lay.chkDiff = {specX + (chkW + 3.f) * 2.f, chkY, specW - (chkW + 3.f) * 2.f, 15.f};
+    }
+
+    const float dataW = lay.table.w - 10.f;
+    lay.colLatW = 72.f;
+    lay.colTypeW = 42.f;
+    lay.colTrackW = std::max(60.f, dataW - lay.colTypeW - lay.colLatW);
+    lay.visibleRows = std::max(1, static_cast<int>((lay.table.h - 16.f) / 16.f));
+    return lay;
 }
 
 std::string MasterUiController::formatLat(int samples, double sr) const {
@@ -137,13 +190,13 @@ bool MasterUiController::tick() {
     }
     cachedSnap_ = snap;
 
+    const Layout lay = computeLayout();
     const int maxRows = static_cast<int>(cachedSnap_.rows.size());
-    const int visibleRows = 7;
-    const int maxScroll = std::max(0, maxRows - visibleRows);
+    const int maxScroll = std::max(0, maxRows - lay.visibleRows);
     if (scrollOffset_ > maxScroll) scrollOffset_ = maxScroll;
 
     if (model_.showDiff && ring_) {
-        const int plotW = std::max(32, static_cast<int>(kRcSpecBox.w) - 28);
+        const int plotW = std::max(32, static_cast<int>(lay.specBox.w) - 28);
         const int visualDelay = model_.bypass ? 0 : cachedSnap_.maxLat;
         double sr = sampleRate_;
         if (ring_->copyWindow(tmpFixed_.data(), tmpOrig_.data(), SpectrumDiffAnalyzer::kFftN,
@@ -157,7 +210,7 @@ bool MasterUiController::tick() {
     return needsRepaint;
 }
 
-MasterUiController::WidgetId MasterUiController::hitTest(float x, float y) const {
+MasterUiController::WidgetId MasterUiController::hitTest(float x, float y, const Layout& lay) const {
     if (kRcPlayhead.contains(x, y)) return kBtnPlayhead;
     if (kRcSnapBar.contains(x, y)) return kBtnSnapBar;
     if (kRcAutoAdd.contains(x, y)) return kBtnAutoAdd;
@@ -166,19 +219,20 @@ MasterUiController::WidgetId MasterUiController::hitTest(float x, float y) const
     if (kRcScan.contains(x, y)) return kBtnScan;
     if (kRcRemoveAll.contains(x, y)) return kBtnRemoveAll;
     if (kRcStop.contains(x, y)) return kBtnStop;
-    if (kRcShowDiff.contains(x, y)) return kBtnShowDiff;
-    if (kRcBypass.contains(x, y)) return kBtnBypass;
-    if (kRcTable.contains(x, y)) return kTableArea;
+    if (lay.showDiff.contains(x, y)) return kBtnShowDiff;
+    if (lay.bypass.contains(x, y)) return kBtnBypass;
+    if (lay.table.contains(x, y)) return kTableArea;
     if (model_.showDiff) {
-        if (kRcChkOrig.contains(x, y)) return kChkOrig;
-        if (kRcChkFixed.contains(x, y)) return kChkFixed;
-        if (kRcChkDiff.contains(x, y)) return kChkDiff;
+        if (lay.chkOrig.contains(x, y)) return kChkOrig;
+        if (lay.chkFixed.contains(x, y)) return kChkFixed;
+        if (lay.chkDiff.contains(x, y)) return kChkDiff;
     }
     return kNone;
 }
 
 bool MasterUiController::onMouseDown(float x, float y) {
-    const WidgetId w = hitTest(x, y);
+    const Layout lay = computeLayout();
+    const WidgetId w = hitTest(x, y, lay);
     if (w == kNone) return false;
 
     auto flash = [&](WidgetId wid) {
@@ -223,8 +277,13 @@ bool MasterUiController::onMouseDown(float x, float y) {
             break;
         case kBtnShowDiff:
             model_.showDiff = model_.showDiff ? 0 : 1;
+            if (model_.showDiff) {
+                viewW_ = std::max(kExpandedWidth, viewW_ + 208);
+            } else {
+                viewW_ = std::max(kCollapsedWidth, viewW_ - 208);
+            }
             if (onParam_) onParam_(kMasterParamShowDiff, model_.showDiff ? 1.0 : 0.0);
-            if (onResize_) onResize_(currentWidth(), currentHeight());
+            if (onResize_) onResize_(viewW_, viewH_);
             break;
         case kBtnBypass:
             model_.bypass = model_.bypass ? 0 : 1;
@@ -244,18 +303,19 @@ bool MasterUiController::onMouseDown(float x, float y) {
             if (onParam_) onParam_(kMasterParamShowDiffTrace, model_.showDiffTrace ? 1.0 : 0.0);
             break;
         case kTableArea: {
-            const float relY = y - (kRcTable.y + 16.0f); // below header row
+            const float relY = y - (lay.table.y + 16.0f);
+            const float relX = x - lay.table.x;
+            const float latColStart = lay.colTrackW + lay.colTypeW;
+            const float dataW = lay.table.w - 10.0f;
             if (relY < 0.0f) {
-                // Header Latency click also toggles unit
-                if (x >= kRcTable.x + 148.0f && x < kRcTable.x + 220.0f) {
+                if (relX >= latColStart && relX < dataW) {
                     model_.unitMs = !model_.unitMs;
                 }
                 break;
             }
-            const float relX = x - kRcTable.x;
-            if (relX >= 148.0f && relX < 220.0f) {
+            if (relX >= latColStart && relX < dataW) {
                 model_.unitMs = !model_.unitMs;
-            } else if (relX < 220.0f) {
+            } else if (relX < dataW) {
                 const int rowIdx = scrollOffset_ + static_cast<int>(relY / 16.0f);
                 if (rowIdx >= 0 && rowIdx < static_cast<int>(cachedSnap_.rows.size())) {
                     remote_.requestSelectTrack(cachedSnap_.rows[static_cast<size_t>(rowIdx)].trackId);
@@ -271,7 +331,8 @@ bool MasterUiController::onMouseDown(float x, float y) {
 }
 
 bool MasterUiController::onMouseMove(float x, float y) {
-    const WidgetId w = hitTest(x, y);
+    const Layout lay = computeLayout();
+    const WidgetId w = hitTest(x, y, lay);
     if (w != hoveredWidget_) {
         hoveredWidget_ = w;
         dirty_ = true;
@@ -290,7 +351,8 @@ bool MasterUiController::onMouseLeave() {
 }
 
 bool MasterUiController::onMouseWheel(float deltaY) {
-    const int maxScroll = std::max(0, static_cast<int>(cachedSnap_.rows.size()) - 7);
+    const Layout lay = computeLayout();
+    const int maxScroll = std::max(0, static_cast<int>(cachedSnap_.rows.size()) - lay.visibleRows);
     if (maxScroll == 0) return false;
     const int step = (deltaY < 0.0f) ? 1 : -1;
     const int next = std::clamp(scrollOffset_ + step, 0, maxScroll);
@@ -341,11 +403,11 @@ void MasterUiController::drawCheckbox(IDrawContext& ctx, Rect r, const std::stri
                  checked ? accentCol : kColTextDim, TextAlign::Center);
 }
 
-void MasterUiController::drawSpectrum(IDrawContext& ctx) const {
-    const float bx = kRcSpecBox.x;
-    const float by = kRcSpecBox.y;
-    const float bw = kRcSpecBox.w;
-    const float bh = kRcSpecBox.h;
+void MasterUiController::drawSpectrum(IDrawContext& ctx, const Layout& lay) const {
+    const float bx = lay.specBox.x;
+    const float by = lay.specBox.y;
+    const float bw = lay.specBox.w;
+    const float bh = lay.specBox.h;
 
     const float plotX = bx + 24.0f;
     const float plotY = by + 5.0f;
@@ -410,9 +472,11 @@ void MasterUiController::drawSpectrum(IDrawContext& ctx) const {
 }
 
 void MasterUiController::paint(IDrawContext& ctx) {
-    // 1. Main panel (528 x 172)
-    ctx.fillRect(0.f, 0.f, 528.f, 172.f, kColBgPanel);
-    ctx.strokeRect(0.5f, 0.5f, 527.f, 171.f, kColNavyBorder, 1.0f);
+    const Layout lay = computeLayout();
+
+    // 1. Main panel
+    ctx.fillRect(lay.mainPanel.x, lay.mainPanel.y, lay.mainPanel.w, lay.mainPanel.h, kColBgPanel);
+    ctx.strokeRect(0.5f, 0.5f, lay.mainPanel.w - 1.0f, lay.mainPanel.h - 1.0f, kColNavyBorder, 1.0f);
 
     ctx.drawText("PDCFIX", 12.f, 6.f, 264.f, 15.f, 10.5f, true, kColTextWhite, TextAlign::Center);
     ctx.drawText("DELAY MODES", 12.f, 22.f, 264.f, 11.f, 7.0f, false, kColTextDim, TextAlign::Center);
@@ -427,37 +491,35 @@ void MasterUiController::paint(IDrawContext& ctx) {
     drawButton(ctx, kRcStop, "STOP", false, true, hoveredWidget_ == kBtnStop, false, flashWidget_ == kBtnStop, 7.8f);
 
     // Status box
-    ctx.fillRect(kRcStatusBox.x, kRcStatusBox.y, kRcStatusBox.w, kRcStatusBox.h, kColBgInset);
-    ctx.strokeRect(kRcStatusBox.x + 0.5f, kRcStatusBox.y + 0.5f, kRcStatusBox.w - 1.0f, kRcStatusBox.h - 1.0f, kColNavyBorder, 1.0f);
+    ctx.fillRect(lay.statusBox.x, lay.statusBox.y, lay.statusBox.w, lay.statusBox.h, kColBgInset);
+    ctx.strokeRect(lay.statusBox.x + 0.5f, lay.statusBox.y + 0.5f, lay.statusBox.w - 1.0f, lay.statusBox.h - 1.0f, kColNavyBorder, 1.0f);
     const UiColor statusCol = cachedSnap_.connected ? kColTextDim : kColOrange;
-    ctx.drawText(cachedSnap_.status, kRcStatusBox.x + 5.f, kRcStatusBox.y + 3.f, kRcStatusBox.w - 10.f, 13.f,
+    ctx.drawText(cachedSnap_.status, lay.statusBox.x + 5.f, lay.statusBox.y + 3.f, lay.statusBox.w - 10.f, 13.f,
                  7.3f, false, statusCol, TextAlign::Left);
     char statsBuf[96];
     std::snprintf(statsBuf, sizeof(statsBuf), "On: %d (%dP)  Miss: %d  Max: %s",
                   cachedSnap_.onCount, cachedSnap_.pingCount, cachedSnap_.missCount,
                   formatLat(cachedSnap_.maxLat, sampleRate_).c_str());
-    ctx.drawText(statsBuf, kRcStatusBox.x + 5.f, kRcStatusBox.y + 17.f, kRcStatusBox.w - 10.f, 13.f,
+    ctx.drawText(statsBuf, lay.statusBox.x + 5.f, lay.statusBox.y + 17.f, lay.statusBox.w - 10.f, 13.f,
                  7.4f, false, kColBlue, TextAlign::Left);
 
-    // 2. Top table buttons + Latency table
-    drawButton(ctx, kRcShowDiff, model_.showDiff ? "< HIDE DIFF" : "SHOW DIFF >",
+    // 2. Top table buttons + Resizable Latency table
+    drawButton(ctx, lay.showDiff, model_.showDiff ? "< HIDE DIFF" : "SHOW DIFF >",
                model_.showDiff != 0, false, hoveredWidget_ == kBtnShowDiff, false, false, 7.5f);
-    drawButton(ctx, kRcBypass, "BYPASS", false, false, hoveredWidget_ == kBtnBypass, model_.bypass != 0, false, 7.6f);
+    drawButton(ctx, lay.bypass, "BYPASS", false, false, hoveredWidget_ == kBtnBypass, model_.bypass != 0, false, 7.6f);
 
-    ctx.fillRect(kRcTable.x, kRcTable.y, kRcTable.w, kRcTable.h, kColBgInset);
-    // Header row
-    ctx.fillRect(kRcTable.x, kRcTable.y, kRcTable.w - 10.f, 16.f, kColHdrBg);
-    ctx.drawText("Track",   kRcTable.x + 4.f,   kRcTable.y, 102.f, 16.f, 7.4f, false, kColTextDim, TextAlign::Left);
-    ctx.drawText("Type",    kRcTable.x + 108.f, kRcTable.y,  38.f, 16.f, 7.4f, false, kColTextDim, TextAlign::Left);
-    ctx.drawText("Latency", kRcTable.x + 148.f, kRcTable.y,  70.f, 16.f, 7.4f, false, kColTextDim, TextAlign::Left);
+    ctx.fillRect(lay.table.x, lay.table.y, lay.table.w, lay.table.h, kColBgInset);
+    ctx.fillRect(lay.table.x, lay.table.y, lay.table.w - 10.f, 16.f, kColHdrBg);
+    ctx.drawText("Track",   lay.table.x + 4.f,                              lay.table.y, lay.colTrackW - 4.f, 16.f, 7.4f, false, kColTextDim, TextAlign::Left);
+    ctx.drawText("Type",    lay.table.x + lay.colTrackW,                    lay.table.y, lay.colTypeW,        16.f, 7.4f, false, kColTextDim, TextAlign::Left);
+    ctx.drawText("Latency", lay.table.x + lay.colTrackW + lay.colTypeW,     lay.table.y, lay.colLatW - 2.f,   16.f, 7.4f, false, kColTextDim, TextAlign::Left);
 
-    const int visibleRows = 7;
     const int totalRows = static_cast<int>(cachedSnap_.rows.size());
-    for (int r = 0; r < visibleRows; ++r) {
+    for (int r = 0; r < lay.visibleRows; ++r) {
         const int dataIdx = scrollOffset_ + r;
         if (dataIdx >= totalRows) break;
         const auto& row = cachedSnap_.rows[static_cast<size_t>(dataIdx)];
-        const float ry = kRcTable.y + 16.0f + static_cast<float>(r) * 16.0f;
+        const float ry = lay.table.y + 16.0f + static_cast<float>(r) * 16.0f;
 
         UiColor rBg = kColBgInset;
         UiColor rFg = kColTextDim;
@@ -468,37 +530,40 @@ void MasterUiController::paint(IDrawContext& ctx) {
             rBg = kColRowLom;
             rFg = kColRowLomText;
         }
-        ctx.fillRect(kRcTable.x, ry, kRcTable.w - 10.f, 16.f, rBg);
-        ctx.drawLine(kRcTable.x, ry + 15.5f, kRcTable.x + kRcTable.w - 10.f, ry + 15.5f, kColGridLine, 1.0f);
-        ctx.drawText(row.name, kRcTable.x + 4.f, ry, 102.f, 16.f, 7.3f, false, rFg, TextAlign::Left);
-        ctx.drawText(row.type, kRcTable.x + 108.f, ry, 38.f, 16.f, 7.3f, false, rFg, TextAlign::Left);
-        ctx.drawText(formatLat(row.samples, sampleRate_), kRcTable.x + 148.f, ry, 70.f, 16.f, 7.3f, false, rFg, TextAlign::Left);
+        ctx.fillRect(lay.table.x, ry, lay.table.w - 10.f, 16.f, rBg);
+        ctx.drawLine(lay.table.x, ry + 15.5f, lay.table.x + lay.table.w - 10.f, ry + 15.5f, kColGridLine, 1.0f);
+        ctx.drawText(row.name,                              lay.table.x + 4.f,                          ry, lay.colTrackW - 4.f, 16.f, 7.3f, false, rFg, TextAlign::Left);
+        ctx.drawText(row.type,                              lay.table.x + lay.colTrackW,                ry, lay.colTypeW,        16.f, 7.3f, false, rFg, TextAlign::Left);
+        ctx.drawText(formatLat(row.samples, sampleRate_),   lay.table.x + lay.colTrackW + lay.colTypeW, ry, lay.colLatW - 2.f,   16.f, 7.3f, false, rFg, TextAlign::Left);
     }
 
-    // Minimalist scrollbar track + thumb
-    const float sbX = kRcTable.x + kRcTable.w - 10.f;
-    const float sbY = kRcTable.y + 1.f;
-    const float sbH = kRcTable.h - 2.f;
+    // Scrollbar track + thumb
+    const float sbX = lay.table.x + lay.table.w - 10.f;
+    const float sbY = lay.table.y + 1.f;
+    const float sbH = lay.table.h - 2.f;
     ctx.fillRect(sbX, sbY, 9.f, sbH, kColHdrBg);
-    if (totalRows > visibleRows) {
-        const float thumbH = std::max(16.f, sbH * (static_cast<float>(visibleRows) / static_cast<float>(totalRows)));
-        const float frac = static_cast<float>(scrollOffset_) / static_cast<float>(totalRows - visibleRows);
+    if (totalRows > lay.visibleRows) {
+        const float thumbH = std::max(16.f, sbH * (static_cast<float>(lay.visibleRows) / static_cast<float>(totalRows)));
+        const float frac = static_cast<float>(scrollOffset_) / static_cast<float>(totalRows - lay.visibleRows);
         const float thumbY = sbY + frac * (sbH - thumbH);
         ctx.fillRect(sbX + 1.5f, thumbY, 6.f, thumbH, kColNavyBorder);
     }
+    ctx.strokeRect(lay.table.x + 0.5f, lay.table.y + 0.5f, lay.table.w - 1.0f, lay.table.h - 1.0f, kColNavyBorder, 1.0f);
 
-    ctx.strokeRect(kRcTable.x + 0.5f, kRcTable.y + 0.5f, kRcTable.w - 1.0f, kRcTable.h - 1.0f, kColNavyBorder, 1.0f);
-
-    // 3. Expandable Spectrum Diff panel (526..736)
+    // 3. Expandable Spectrum Diff panel
     if (model_.showDiff) {
-        ctx.fillRect(526.f, 0.f, 210.f, 172.f, kColBgPanel);
-        ctx.strokeRect(526.5f, 0.5f, 209.f, 171.f, kColNavyBorder, 1.0f);
-        ctx.drawText("SPECTRUM  [ORIG / FIXED / DIFF]", 536.f, 4.f, 190.f, 14.f, 7.3f, false, kColTextDim, TextAlign::Center);
-        drawSpectrum(ctx);
-        drawCheckbox(ctx, kRcChkOrig,  "ORIG",  model_.showOrig != 0,      kColTextWhite, kColWhiteFill);
-        drawCheckbox(ctx, kRcChkFixed, "FIXED", model_.showFixed != 0,     kColBlue,      kColBlueFill);
-        drawCheckbox(ctx, kRcChkDiff,  "DIFF",  model_.showDiffTrace != 0, kColOrange,    kColOrangeFill);
+        ctx.fillRect(lay.diffPanel.x, lay.diffPanel.y, lay.diffPanel.w, lay.diffPanel.h, kColBgPanel);
+        ctx.strokeRect(lay.diffPanel.x + 0.5f, 0.5f, lay.diffPanel.w - 1.0f, lay.diffPanel.h - 1.0f, kColNavyBorder, 1.0f);
+        ctx.drawText("SPECTRUM  [ORIG / FIXED / DIFF]", lay.specBox.x, 4.f, lay.specBox.w, 14.f, 7.3f, false, kColTextDim, TextAlign::Center);
+        drawSpectrum(ctx, lay);
+        drawCheckbox(ctx, lay.chkOrig,  "ORIG",  model_.showOrig != 0,      kColTextWhite, kColWhiteFill);
+        drawCheckbox(ctx, lay.chkFixed, "FIXED", model_.showFixed != 0,     kColBlue,      kColBlueFill);
+        drawCheckbox(ctx, lay.chkDiff,  "DIFF",  model_.showDiffTrace != 0, kColOrange,    kColOrangeFill);
     }
+
+    // Subtle corner resize grip lines
+    ctx.drawLine(lay.w - 9.f, lay.h - 2.f, lay.w - 2.f, lay.h - 9.f, kColNavyBorder, 1.0f);
+    ctx.drawLine(lay.w - 5.f, lay.h - 2.f, lay.w - 2.f, lay.h - 5.f, kColNavyBorder, 1.0f);
 }
 
 } // namespace PdcFixer

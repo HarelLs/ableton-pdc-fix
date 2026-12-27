@@ -14,6 +14,7 @@ namespace PdcFixer {
 class SpectrumDiffAnalyzer {
 public:
     static constexpr int kFftN = 4096;
+    static constexpr int kWinN = 2048; // 2048-sample active window zero-padded to 4096 for low ~21ms transient lag
     static constexpr int kFftHalf = 2048;
     static constexpr float kDbFloor = -90.0f;
     static constexpr float kDbCeil = 0.0f;
@@ -22,13 +23,16 @@ public:
     SpectrumDiffAnalyzer() {
         constexpr double kPi = 3.14159265358979323846;
         double sumW = 0.0;
-        for (int i = 0; i < kFftN; ++i) {
-            hann_[i] = 0.5 * (1.0 - std::cos((2.0 * kPi * i) / (kFftN - 1)));
+        for (int i = 0; i < kWinN; ++i) {
+            hann_[i] = 0.5 * (1.0 - std::cos((2.0 * kPi * i) / (kWinN - 1)));
             sumW += hann_[i];
         }
         const double norm = 2.0 / sumW;
-        for (int i = 0; i < kFftN; ++i) {
+        for (int i = 0; i < kWinN; ++i) {
             hann_[i] *= norm;
+        }
+        for (int i = kWinN; i < kFftN; ++i) {
+            hann_[i] = 0.0;
         }
         constexpr int logN = 12;
         for (int i = 0; i < kFftN; ++i) {
@@ -51,12 +55,19 @@ public:
     void analyze(const float* origSamples, const float* fixedSamples, double sampleRate, int plotW) {
         if (!origSamples || !fixedSamples || plotW <= 0) return;
         const double sr = (sampleRate > 8000.0) ? sampleRate : 48000.0;
+        constexpr int kOffset = kFftN - kWinN; // Use the latest 2048 samples at the tail of the 4096 buffer
 
         for (int i = 0; i < kFftN; ++i) {
             const int r = bitRev_[i];
-            const double w = hann_[r];
-            fftRe_[i] = static_cast<double>(origSamples[r]) * w;
-            fftIm_[i] = static_cast<double>(fixedSamples[r]) * w;
+            if (r < kWinN) {
+                const double w = hann_[r];
+                const int src = kOffset + r;
+                fftRe_[i] = static_cast<double>(origSamples[src]) * w;
+                fftIm_[i] = static_cast<double>(fixedSamples[src]) * w;
+            } else {
+                fftRe_[i] = 0.0;
+                fftIm_[i] = 0.0;
+            }
         }
 
         for (int len = 2; len <= kFftN; len <<= 1) {

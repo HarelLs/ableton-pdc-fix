@@ -51,14 +51,14 @@ struct MasterUiModel {
     int mode = 0;           // 0 = Lock to Playhead, 1 = Snap to Bar
     int includeStart = 0;   // 0/1
     int bypass = 0;         // 0/1
-    int showDiff = 0;       // 0/1 (528px vs 736px)
+    int showDiff = 0;       // 0/1 (expanded Diff panel)
     int showOrig = 1;       // 0/1
     int showFixed = 1;      // 0/1
     int showDiffTrace = 1;  // 0/1
     bool unitMs = false;
 };
 
-// Platform-independent controller & renderer for the PDCFixer Master VST3 editor.
+// Platform-independent, dynamically resizable controller & renderer for the PDCFixer Master VST3 editor.
 class MasterUiController {
 public:
     struct Rect {
@@ -71,6 +71,9 @@ public:
     static constexpr int kCollapsedWidth = 528;
     static constexpr int kExpandedWidth = 736;
     static constexpr int kHeight = 172;
+    static constexpr int kMinCollapsedWidth = 500;
+    static constexpr int kMinExpandedWidth = 680;
+    static constexpr int kMinHeight = 172;
 
     using ResizeCallback = std::function<void(int newWidth, int newHeight)>;
     using ParamCallback = std::function<void(Steinberg::Vst::ParamID id, double normValue)>;
@@ -84,8 +87,11 @@ public:
     void setModel(const MasterUiModel& m);
     MasterUiModel model() const { return model_; }
 
-    int currentWidth() const { return model_.showDiff ? kExpandedWidth : kCollapsedWidth; }
-    int currentHeight() const { return kHeight; }
+    int minWidth() const { return model_.showDiff ? kMinExpandedWidth : kMinCollapsedWidth; }
+    int minHeight() const { return kMinHeight; }
+    int currentWidth() const { return viewW_; }
+    int currentHeight() const { return viewH_; }
+    void setViewSize(int w, int h);
 
     void start();
     void stop();
@@ -118,14 +124,34 @@ private:
         kTableArea
     };
 
-    WidgetId hitTest(float x, float y) const;
+    struct Layout {
+        float w = 528.f;
+        float h = 172.f;
+        Rect mainPanel{};
+        Rect diffPanel{};
+        Rect statusBox{};
+        Rect showDiff{};
+        Rect bypass{};
+        Rect table{};
+        Rect specBox{};
+        Rect chkOrig{};
+        Rect chkFixed{};
+        Rect chkDiff{};
+        int visibleRows = 7;
+        float colTrackW = 106.f;
+        float colTypeW = 42.f;
+        float colLatW = 72.f;
+    };
+
+    Layout computeLayout() const;
+    WidgetId hitTest(float x, float y, const Layout& lay) const;
     std::string formatLat(int samples, double sr) const;
     void drawButton(IDrawContext& ctx, Rect r, const std::string& label, bool active,
                     bool isCrimsonHover, bool hovered, bool orangeActive, bool flashActive,
                     float fontSize = 7.8f) const;
     void drawCheckbox(IDrawContext& ctx, Rect r, const std::string& label, bool checked,
                       UiColor accentCol, UiColor fillOnCol) const;
-    void drawSpectrum(IDrawContext& ctx) const;
+    void drawSpectrum(IDrawContext& ctx, const Layout& lay) const;
 
     std::shared_ptr<MasterSpectrumRing> ring_;
     RemoteBridgeClient remote_;
@@ -135,6 +161,8 @@ private:
     double sampleRate_ = 48000.0;
     uint64_t lastRingWp_ = 0;
 
+    int viewW_ = kCollapsedWidth;
+    int viewH_ = kHeight;
     int scrollOffset_ = 0;
     WidgetId hoveredWidget_ = kNone;
     WidgetId flashWidget_ = kNone;

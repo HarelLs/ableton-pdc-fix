@@ -16,6 +16,7 @@ mgraphics.relative_coords = 0;
 mgraphics.autofill = 0;
 
 var FFT_N = 4096;
+var WIN_N = 2048; // Latest 2048 samples zero-padded to 4096 for low transient lag + 11.7 Hz grid
 var FFT_HALF = 2048;
 var DB_FLOOR = -90.0;
 var DB_CEIL = 0.0;
@@ -62,14 +63,17 @@ var lastPlotW = 0;
 (function initTables() {
     var i, j, bit, ang;
     var sumW = 0.0;
-    for (i = 0; i < FFT_N; i++) {
-        hannWin[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / (FFT_N - 1)));
+    for (i = 0; i < WIN_N; i++) {
+        hannWin[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / (WIN_N - 1)));
         sumW += hannWin[i];
     }
     // Normalize so a 0 dBFS sine wave peaks at 0 dBFS
     var norm = 2.0 / sumW;
-    for (i = 0; i < FFT_N; i++) {
+    for (i = 0; i < WIN_N; i++) {
         hannWin[i] *= norm;
+    }
+    for (i = WIN_N; i < FFT_N; i++) {
+        hannWin[i] = 0.0;
     }
 
     var logN = 12; // log2(4096)
@@ -133,12 +137,18 @@ function computePackedFFT(origSamples, fixedSamples, writePos) {
     var c, s, tRe, tIm, uRe, uIm;
     var nMask = FFT_N - 1;
 
+    var offset = FFT_N - WIN_N;
     for (i = 0; i < FFT_N; i++) {
         r = bitRev[i];
-        var srcIdx = (writePos + r) & nMask;
-        var w = hannWin[r];
-        fftRe[i] = (origSamples[srcIdx] || 0.0) * w;
-        fftIm[i] = (fixedSamples[srcIdx] || 0.0) * w;
+        if (r < WIN_N) {
+            var srcIdx = (writePos + offset + r) & nMask;
+            var w = hannWin[r];
+            fftRe[i] = (origSamples[srcIdx] || 0.0) * w;
+            fftIm[i] = (fixedSamples[srcIdx] || 0.0) * w;
+        } else {
+            fftRe[i] = 0.0;
+            fftIm[i] = 0.0;
+        }
     }
 
     for (len = 2; len <= FFT_N; len <<= 1) {

@@ -313,16 +313,24 @@ public:
 
     Steinberg::tresult PLUGIN_API checkSizeConstraint(Steinberg::ViewRect* r) override {
         if (!r) return Steinberg::kResultFalse;
-        r->right = r->left + static_cast<Steinberg::int32>(std::lround(state_.ui->currentWidth() * state_.scale));
-        r->bottom = r->top + static_cast<Steinberg::int32>(std::lround(state_.ui->currentHeight() * state_.scale));
+        const int minPw = static_cast<int>(std::lround(state_.ui->minWidth() * state_.scale));
+        const int minPh = static_cast<int>(std::lround(state_.ui->minHeight() * state_.scale));
+        if (r->getWidth() < minPw) r->right = r->left + minPw;
+        if (r->getHeight() < minPh) r->bottom = r->top + minPh;
         return Steinberg::kResultTrue;
     }
 
     Steinberg::tresult PLUGIN_API onSize(Steinberg::ViewRect* newSize) override {
-        if (newSize && hwnd_) {
-            SetWindowPos(hwnd_, nullptr, 0, 0, newSize->getWidth(), newSize->getHeight(),
-                         SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
-            InvalidateRect(hwnd_, nullptr, FALSE);
+        if (newSize && state_.ui) {
+            const int pw = std::max(1, static_cast<int>(newSize->getWidth()));
+            const int ph = std::max(1, static_cast<int>(newSize->getHeight()));
+            const int lw = static_cast<int>(std::lround(static_cast<float>(pw) / state_.scale));
+            const int lh = static_cast<int>(std::lround(static_cast<float>(ph) / state_.scale));
+            state_.ui->setViewSize(lw, lh);
+            if (hwnd_) {
+                SetWindowPos(hwnd_, nullptr, 0, 0, pw, ph, SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
         }
         return CPluginView::onSize(newSize);
     }

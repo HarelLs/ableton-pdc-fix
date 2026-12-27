@@ -1,11 +1,11 @@
-# PDCFIX (`v0.2.0`)
+# PDCFIX (`v0.2.1`)
 
-Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live** (Intro, Standard & Suite on **macOS & Windows**) — combining a dual-plugin zero-JUCE C++17 VST3 bundle (`PDCFixer` headless track listeners + `PDCFixer Master` full GUI companion) with an in-process **Ableton Python MIDI Remote Script** (`Remote_Script/PDCFixer`) for Max-for-Live-free control and clipboard-free auto-insertion. *(Legacy `MaxForLive_Master/PDC_Master_Companion.amxd` is also kept updated.)*
+Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live** (Intro, Standard & Suite on **macOS & Windows**) — combining a dual-plugin zero-JUCE C++17 VST3 bundle (`PDCFixer` headless track listeners + resizable `PDCFixer Master` full GUI companion) with an in-process **Ableton Python MIDI Remote Script** (`Remote_Script/PDCFixer`) for Max-for-Live-free control and clipboard-free auto-insertion. *(Legacy `MaxForLive_Master/PDC_Master_Companion.amxd` is also kept updated.)*
 
-## Architecture (`v0.2.0`)
+## Architecture (`v0.2.1`)
 1. **`PDCFixer.vst3`** (Universal macOS `arm64 + x86_64` & Windows `x64`):
    - **`PDCFixer`**: Lightweight headless track listener (`createView() -> nullptr`) that sits at Start / End of track chains, pings true black-box latency, reports hidden latency to Ableton's PDC engine, and passes audio bit-exact (`0.0f` null, `0.0 rad` phase shift).
-   - **`PDCFixer Master`**: Drop onto your **Master** track for the full Matte Obsidian / Midnight Navy UI (`LOCK TO PLAYHEAD` / `SNAP TO BAR`, `AUTO ADD LISTENERS`, `ADD PRE-FX LISTENERS`, `PING ALL LISTENERS`, `SCAN`, `REMOVE ALL LISTENERS`, `STOP`, `BYPASS`, scrollable `Track | Type | Latency` table, and expandable `SHOW DIFF >` 4096-pt variable-resolution `ORIG / FIXED / DIFF` spectrum analyzer). Zero audio latency, bit-exact passthrough.
+   - **`PDCFixer Master`**: Drop onto your **Master** track for the freely resizable Matte Obsidian / Midnight Navy UI (`LOCK TO PLAYHEAD` / `SNAP TO BAR`, `AUTO ADD LISTENERS`, `ADD PRE-FX LISTENERS`, `PING ALL LISTENERS`, `SCAN`, `REMOVE ALL LISTENERS`, `STOP`, `BYPASS`, scrollable `Track | Type | Latency` table, and expandable `SHOW DIFF >` 4096-pt variable-resolution `ORIG / FIXED / DIFF` spectrum analyzer). Zero audio latency, bit-exact passthrough.
 2. **`Remote_Script/PDCFixer`** (Python 3 Control Surface):
    - Uses `Application.browser.load_item()` + `song.move_device()` directly inside Live over portless per-user local IPC — **no exposed TCP/UDP ports, no firewall prompts, no admin/sudo, no macOS Accessibility prompts, no Track 1 seed listener, and no `Cmd+C`/`Cmd+V` clipboard pasting**.
 

@@ -664,8 +664,8 @@ function runScanBatch() {
                 var ep = getCachedParams(endId);
                 setParamById(ep.role, abBypass ? 1.0 : 0.0); // End (Fixer) or True Bypass
                 setParamById(ep.channel, chNorm);
-                // On Master track, always use Grid Sync (or 0 in Align Tracks mode so it doesn't double-delay tracks)
-                var effModeNorm = currentMode ? 1.0 : 0.0;
+                // Master bus must stay in Playhead Sync (mode=0) so Snap to Bar never delays Master by 1 bar
+                var effModeNorm = (!entry.isMaster && currentMode) ? 1.0 : 0.0;
                 var effManual = lomLat;
                 setParamById(ep.mode, effModeNorm);
                 setParamById(ep.grid, currentCycle / 4.0);

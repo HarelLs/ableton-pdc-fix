@@ -563,7 +563,9 @@ class PDCFixerControlSurface(ControlSurface):
                 ep = _param_map(end_dev)
                 _set_param_norm(ep.get("role"), 1.0 if bypass else 0.0)
                 _set_param_norm(ep.get("channel"), ch_norm)
-                _set_param_norm(ep.get("mode"), 1.0 if mode else 0.0)
+                # Master bus must stay in Playhead Sync (mode=0) so Snap to Bar never delays Master by 1 bar
+                eff_mode = 0.0 if entry["isMaster"] else (1.0 if mode else 0.0)
+                _set_param_norm(ep.get("mode"), eff_mode)
                 _set_param_norm(ep.get("grid"), 0.5)
                 _set_param_norm(ep.get("manualLat"), min(1.0, float(lom_lat) / float(MAX_MANUAL_LAT)))
 

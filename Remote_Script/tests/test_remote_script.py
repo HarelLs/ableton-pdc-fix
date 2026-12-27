@@ -189,8 +189,17 @@ class RemoteScriptTests(unittest.TestCase):
                 self.assertEqual(scan["missCount"], 0)
                 self.assertEqual(scan["maxLat"], 320)
 
+                # Snap to Bar (mode=1): tracks switch to mode=1, Master bus stays in mode=0 (0 delay)
+                scan_bar = rpc(4, {"cmd": "scan", "mode": 1, "bypass": 0})
+                self.assertTrue(scan_bar["ok"])
+                t1_mode = [p.value for p in surf._mock_song.tracks[0].devices[-1].parameters if p.name == "Mode"][0]
+                m_end = [d for d in surf._mock_song.master_track.devices if d.name == "PDCFixer"][-1]
+                m_mode = [p.value for p in m_end.parameters if p.name == "Mode"][0]
+                self.assertEqual(t1_mode, 1.0)
+                self.assertEqual(m_mode, 0.0)
+
                 # Remove all listeners must leave PDCFixer Master intact
-                rem = rpc(4, {"cmd": "remove_all"})
+                rem = rpc(5, {"cmd": "remove_all"})
                 self.assertEqual(rem["onCount"], 0)
                 self.assertEqual([d.name for d in surf._mock_song.master_track.devices], ["PDCFixer Master"])
             finally:

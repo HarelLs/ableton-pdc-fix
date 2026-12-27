@@ -277,15 +277,22 @@ public:
 
     Steinberg::tresult PLUGIN_API checkSizeConstraint(Steinberg::ViewRect* r) override {
         if (!r) return Steinberg::kResultFalse;
-        r->right = r->left + ui_->currentWidth();
-        r->bottom = r->top + ui_->currentHeight();
+        const int minW = ui_->minWidth();
+        const int minH = ui_->minHeight();
+        if (r->getWidth() < minW) r->right = r->left + minW;
+        if (r->getHeight() < minH) r->bottom = r->top + minH;
         return Steinberg::kResultTrue;
     }
 
     Steinberg::tresult PLUGIN_API onSize(Steinberg::ViewRect* newSize) override {
-        if (newSize && nsView_) {
-            [nsView_ setFrameSize:NSMakeSize(newSize->getWidth(), newSize->getHeight())];
-            [nsView_ setNeedsDisplay:YES];
+        if (newSize && ui_) {
+            const int w = std::max(ui_->minWidth(), static_cast<int>(newSize->getWidth()));
+            const int h = std::max(ui_->minHeight(), static_cast<int>(newSize->getHeight()));
+            ui_->setViewSize(w, h);
+            if (nsView_) {
+                [nsView_ setFrameSize:NSMakeSize(w, h)];
+                [nsView_ setNeedsDisplay:YES];
+            }
         }
         return CPluginView::onSize(newSize);
     }
