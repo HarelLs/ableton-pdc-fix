@@ -4,9 +4,11 @@
 #include "pdc_hub.h"
 #include "pdc_ids.h"
 #include "sidechain_probe.h"
+#include "ping_pick.h"
 #include "public.sdk/source/vst/vstaudioeffect.h"
 
 #include <atomic>
+#include <vector>
 
 namespace PdcFixer {
 
@@ -61,6 +63,19 @@ private:
     float fadeGain_ = 1.0f;
     double sampleRate_ = 48000.0;
     StereoDelayLine delayLine_;
+    // Preallocated (setupProcessing, non-RT) circular input history for same-pass live nulling
+    // of unreported latency: Chain End emits (in(t) - in(t - unreportedLat)) * mixGain into PdcHub.
+    static constexpr uint32_t kUnrepHistSize = 4096; // power of 2 > kMaxPingUnreported (2048)
+    std::vector<float> unrepHistL_;
+    std::vector<float> unrepHistR_;
+    uint32_t unrepWp_ = 0;
+    uint32_t unrepFilled_ = 0;          // contiguous history samples (a gap would read stale audio)
+    uint64_t procBlock_ = 0;            // audio blocks processed (detects history gaps from any early return)
+    uint64_t lastHistBlock_ = 0;        // procBlock_ of the last block that wrote the history
+    uint64_t lastMasterPos_ = 0;        // Master's masterFreePos at this track's previous block
+    int lastNullDelay_ = -1;            // nullDelay used for the residuals already on the null timeline
+    PingPick pingPick_;                 // audio thread only: strongest-arrival ping pick (ping_pick.h)
+    int pingArmAt_ = -1;                // elapsed sample the current ping armed at, -1 = not armed
     SidechainProbe probe_;              // audio thread only
     int probeRoundsSeen_ = 0;
     int lastPublishedProbe_ = -1;

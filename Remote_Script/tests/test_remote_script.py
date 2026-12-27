@@ -1,3 +1,5 @@
+# pyright: reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
+# (mock objects get Live attributes assigned per test; self._surf is created in each test)
 import json
 import os
 import sys
@@ -559,6 +561,39 @@ class RemoteScriptTests(SurfaceCase):
         self.insert()
         res = self.scan()
         self.assertTrue(any("feedback" in w for w in res["warnings"]))
+
+
+class NullDelayTests(SurfaceCase):
+    def test_null_delays_line_tracks_up_like_lives_pdc(self):
+        # Live delays every End's input so all tracks meet at the Master: the NULL timeline must do the same
+        grp = MockTrack(30, "Bus", is_foldable=True, devices=[MockDevice("Glue", latency=200)])
+        slow = MockTrack(31, "Slow", devices=[MockDevice("Linear EQ", latency=1000)])
+        fast = MockTrack(32, "Fast", devices=[MockDevice("Utility", class_name="StereoGain")])
+        inner = MockTrack(33, "Inner", devices=[MockDevice("Clipper", latency=300)])
+        inner.group_track = grp
+        self.surface(MockSong([slow, fast, grp, inner]))
+        self.insert()
+        rows = dict((r["name"], r["nullDelay"]) for r in self.scan()["rows"])
+        self.assertEqual(rows["Slow"], 0)
+        self.assertEqual(rows["Fast"], 1000)
+        self.assertEqual(rows["Inner"], 700)      # 300 at its End, +0 to the bus, +200 Glue, +500 to the Master
+        self.assertEqual(rows["[GRP] Bus"], 500)
+
+    def test_null_delay_ignores_the_ends_own_key_pad(self):
+        # Kick's End delays its output 512 smp to line the key up; its residual is taken BEFORE that pad and
+        # Live compensates the pad downstream, so Kick's input still arrives 640 smp after Bass's End input.
+        song, kick, bass = kick_bass_song(lambda k: [
+            MockDevice("Serum", dev_type=1),
+            MockDevice("Pro-Q 3", latency=512),
+            MockDevice("Compressor", class_name="CompressorDevice", sc_source=k, sc_tap="Post FX"),
+            MockDevice("Limiter", latency=128),
+        ])
+        self.surface(song)
+        self.insert()
+        rows = dict((r["name"].split("  [")[0], r["nullDelay"]) for r in self.scan()["rows"])
+        self.assertEqual(psamples(listeners(kick)[-1], "Align Delay"), 512)
+        self.assertEqual(rows["Bass"], 0)
+        self.assertEqual(rows["Kick"], 640)
 
 
 def pint(dev, name, mx):

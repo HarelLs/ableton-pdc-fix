@@ -251,7 +251,8 @@ LRESULT CALLBACK MasterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 
             if (st && st->ui) {
                 Gdiplus::Graphics g(memDc);
-                g.ScaleTransform(st->scale, st->scale);
+                const float totalScale = st->scale * st->ui->uiScale();
+                g.ScaleTransform(totalScale, totalScale);
                 WinDrawContext ctx(g);
                 st->ui->paint(ctx);
             }

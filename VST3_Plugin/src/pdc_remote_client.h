@@ -16,6 +16,9 @@ struct TrackLatencyRow {
     std::string name;
     std::string type; // "PING", "LOM", "NONE"
     int samples = 0;
+    int channel = 0;      // 1..128 listener channel (0 = none)
+    float mixGain = 1.0f; // effective linear mixer gain for same-pass live nulling
+    int nullDelay = 0;    // samples from this End's input to the Master, relative to the latest track
 };
 
 struct RemoteSnapshot {

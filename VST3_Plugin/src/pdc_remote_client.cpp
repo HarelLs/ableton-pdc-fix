@@ -1,4 +1,5 @@
 #include "pdc_remote_client.h"
+#include "pdc_hub.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -350,6 +351,17 @@ bool parseRowObject(const std::string& s, size_t& i, TrackLatencyRow& row) {
         } else if (key == "samples") {
             int64_t v = 0;
             if (parseIntOrSkip(s, i, v)) row.samples = static_cast<int>(v);
+        } else if (key == "ch") {
+            int64_t v = 0;
+            if (parseIntOrSkip(s, i, v)) row.channel = static_cast<int>(v);
+        } else if (key == "nullDelay") {
+            int64_t v = 0;
+            if (parseIntOrSkip(s, i, v)) row.nullDelay = static_cast<int>(std::clamp<int64_t>(v, 0, PdcHub::kMaxNullDelay));
+        } else if (key == "gainQ") {
+            int64_t v = 0;
+            if (parseIntOrSkip(s, i, v)) {
+                row.mixGain = std::clamp(static_cast<float>(v) * 0.0001f, 0.0f, 2.0f);
+            }
         } else {
             skipJsonValue(s, i);
         }
@@ -636,7 +648,16 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
     if (hasPing) snap_.pingCount = pingCnt;
     if (hasMiss) snap_.missCount = missCnt;
     if (hasStatus) snap_.status = statusVal;
-    if (hasRows) snap_.rows = std::move(rows);
+    if (hasRows) {
+        auto& hub = PdcHub::instance();
+        for (const auto& r : rows) {
+            if (r.channel >= 1 && r.channel <= PdcHub::kNumChannels) {
+                hub.channel(r.channel).mixGain.store(r.mixGain, std::memory_order_relaxed);
+                hub.channel(r.channel).nullDelay.store(r.nullDelay, std::memory_order_relaxed);
+            }
+        }
+        snap_.rows = std::move(rows);
+    }
 }
 
 void RemoteBridgeClient::workerLoop() {

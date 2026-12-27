@@ -1,9 +1,12 @@
 #include "pdc_master_processor.h"
+#include "pdc_hub.h"
 
 #include "base/source/fstreamer.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace PdcFixer {
@@ -24,6 +27,8 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::initialize(Steinberg::FUnknown
 
 Steinberg::tresult PLUGIN_API PdcMasterProcessor::setupProcessing(Steinberg::Vst::ProcessSetup& newSetup) {
     if (newSetup.sampleRate > 8000.0) sampleRate_ = newSetup.sampleRate;
+    nullFade_ = 0.0f;
+    lastNullL_ = lastNullR_ = 0.0f;
     if (ring_) ring_->reset();
     return AudioEffect::setupProcessing(newSetup);
 }
@@ -69,7 +74,60 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::process(Steinberg::Vst::Proces
         ring_->pushStereoBlock(inL, inR, n, sr);
     }
 
-    // Strict bit-exact 0-latency Master passthrough (never alters audio)
+    auto& hub = PdcHub::instance();
+    hub.clearNullIfStale();
+    const uint64_t nullPos = hub.masterFreePos();  // this block's start on the null timeline
+    if (hub.liveNullEnabled()) {
+        constexpr float kFadeStep = 1.0f / 64.0f;
+        double sumSq = 0.0;
+        for (int i = 0; i < n; ++i) {
+            if (nullFade_ < 1.0f) nullFade_ = std::min(1.0f, nullFade_ + kFadeStep);
+            float dL = 0.0f, dR = 0.0f;
+            if (i < PdcHub::kMaxNullBlock) {
+                hub.consumeLiveNullSample(nullPos + static_cast<uint64_t>(i), dL, dR);
+            }
+            sumSq += 0.5 * (static_cast<double>(dL) * dL + static_cast<double>(dR) * dR);
+            outL[i] = inL[i] + nullFade_ * (dL - inL[i]);
+            if (outR != outL) outR[i] = inR[i] + nullFade_ * (dR - inR[i]);
+            lastNullL_ = dL;
+            lastNullR_ = dR;
+        }
+        hub.advanceMasterFreePos(n);  // tracks write only while Master keeps consuming
+        const float blockDb = (sumSq > 1e-18)
+                                  ? static_cast<float>(10.0 * std::log10(sumSq / static_cast<double>(n)))
+                                  : -120.0f;
+        const float prevDb = hub.liveNullRmsDb();
+        float smoothDb = blockDb;
+        if (prevDb > -115.0f && blockDb > -115.0f) {
+            smoothDb = (blockDb > prevDb) ? (0.45f * blockDb + 0.55f * prevDb)
+                                          : (0.15f * blockDb + 0.85f * prevDb);
+        } else if (blockDb <= -115.0f && prevDb > -115.0f) {
+            smoothDb = 0.15f * blockDb + 0.85f * prevDb;
+        }
+        hub.setLiveNullRmsDb(std::clamp(smoothDb, -120.0f, 12.0f));
+        return Steinberg::kResultOk;
+    }
+
+    // NULL off: still drain this block's timeline positions (tracks write up to nullDelay ahead), so
+    // residuals from before NULL was switched off never reach a later NULL session.
+    for (int i = 0; i < n && i < PdcHub::kMaxNullBlock; ++i) {
+        float dL = 0.0f, dR = 0.0f;
+        hub.consumeLiveNullSample(nullPos + static_cast<uint64_t>(i), dL, dR);
+    }
+    hub.advanceMasterFreePos(n);
+
+    // Strict bit-exact 0-latency Master passthrough (with smooth fade-out when leaving Null monitor:
+    // the last null sample ramps down while the mix ramps up, so there is no step)
+    if (nullFade_ > 0.0f) {
+        constexpr float kFadeStep = 1.0f / 64.0f;
+        for (int i = 0; i < n; ++i) {
+            nullFade_ = std::max(0.0f, nullFade_ - kFadeStep);
+            const float g = 1.0f - nullFade_;
+            outL[i] = inL[i] * g + lastNullL_ * nullFade_;
+            if (outR != outL) outR[i] = inR[i] * g + lastNullR_ * nullFade_;
+        }
+        return Steinberg::kResultOk;
+    }
     if (outL != inL) std::memcpy(outL, inL, static_cast<size_t>(n) * sizeof(float));
     if (outR != inR) std::memcpy(outR, inR, static_cast<size_t>(n) * sizeof(float));
     return Steinberg::kResultOk;

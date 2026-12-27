@@ -28,6 +28,9 @@ public:
 private:
     std::shared_ptr<MasterSpectrumRing> ring_;
     double sampleRate_ = 48000.0;
+    float nullFade_ = 0.0f;
+    float lastNullL_ = 0.0f;  // last null sample, faded out (not dropped) when NULL turns off
+    float lastNullR_ = 0.0f;
     std::atomic<int> mode_{0};
     std::atomic<int> includeStart_{0};
     std::atomic<int> bypass_{0};

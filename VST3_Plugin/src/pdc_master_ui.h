@@ -108,6 +108,9 @@ public:
 
     int minWidth() const;
     int minHeight() const;
+    int baseWidth() const;
+    int baseHeight() const;
+    float uiScale() const;
     int currentWidth() const { return viewW_; }
     int currentHeight() const { return viewH_; }
     int scrollOffset() const { return scrollOffset_; }
@@ -145,6 +148,7 @@ private:
         kBtnToggleLog,
         kBtnToggleTracks,
         kBtnShowDiff,
+        kBtnNull,
         kBtnBypass,
         kChkOrig,
         kChkFixed,
@@ -162,6 +166,7 @@ private:
         Rect statusBox{};
         Rect toggleTracks{};
         Rect showDiff{};
+        Rect nullBtn{};
         Rect bypass{};
         Rect table{};
         Rect scrollbar{};
@@ -207,6 +212,9 @@ private:
     WidgetId hoveredWidget_ = kNone;
     WidgetId flashWidget_ = kNone;
     std::chrono::steady_clock::time_point flashUntil_{};
+    bool liveNull_ = false;
+    int lastNullDispDb_ = -120;
+    int lastNullFixedCh_ = -1;
     bool dirty_ = true;
 
     std::vector<float> tmpFixed_;

@@ -1,4 +1,5 @@
 #include "pdc_master_ui.h"
+#include "pdc_hub.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,10 +29,11 @@ constexpr UiColor kColRowLom      {0.071f, 0.078f, 0.094f, 1.0f}; // #121418
 constexpr UiColor kColRowLomText  {0.843f, 0.863f, 0.894f, 1.0f};
 constexpr UiColor kColGridLine    {0.130f, 0.140f, 0.170f, 1.0f};
 
-// Fixed left control column coordinates
-constexpr MasterUiController::Rect kRcToggleTracks { 64.f,   7.f,  78.f, 15.f};
-constexpr MasterUiController::Rect kRcToggleDiff   {146.f,   7.f,  60.f, 15.f};
-constexpr MasterUiController::Rect kRcBypass       {210.f,   7.f,  66.f, 15.f};
+// Fixed left control column coordinates (logical design space; scaled by uiScale() when window grows)
+constexpr MasterUiController::Rect kRcToggleTracks { 60.f,   7.f,  68.f, 15.f};
+constexpr MasterUiController::Rect kRcToggleDiff   {131.f,   7.f,  48.f, 15.f};
+constexpr MasterUiController::Rect kRcNull         {182.f,   7.f,  43.f, 15.f};
+constexpr MasterUiController::Rect kRcBypass       {228.f,   7.f,  48.f, 15.f};
 constexpr MasterUiController::Rect kRcPlayhead     { 12.f,  33.f, 129.f, 20.f};
 constexpr MasterUiController::Rect kRcSnapBar      {147.f,  33.f, 129.f, 20.f};
 constexpr MasterUiController::Rect kRcAutoAdd      { 12.f,  57.f, 129.f, 17.f};
@@ -87,6 +89,10 @@ void MasterUiController::stop() {
 
 void MasterUiController::shutdown() {
     activeViews_ = 0;
+    if (liveNull_) {
+        PdcHub::instance().setLiveNullEnabled(false);
+        liveNull_ = false;
+    }
     remote_.stop();
 }
 
@@ -99,6 +105,23 @@ int MasterUiController::minWidth() const {
 
 int MasterUiController::minHeight() const {
     return model_.showLog ? kHeight : kMinLogCollapsedHeight;
+}
+
+int MasterUiController::baseWidth() const {
+    int w = kControlsWidth;
+    if (model_.showTracks) w += kTracksDefaultW;
+    if (model_.showDiff) w += kDiffDefaultW;
+    return w;
+}
+
+int MasterUiController::baseHeight() const {
+    return model_.showLog ? kHeight : kMinLogCollapsedHeight;
+}
+
+float MasterUiController::uiScale() const {
+    const float sx = static_cast<float>(std::max(minWidth(), viewW_)) / static_cast<float>(baseWidth());
+    const float sy = static_cast<float>(std::max(minHeight(), viewH_)) / static_cast<float>(baseHeight());
+    return clampF(std::min(sx, sy), 1.0f, 3.0f);
 }
 
 void MasterUiController::setViewSize(int w, int h) {
@@ -123,15 +146,21 @@ void MasterUiController::setModel(const MasterUiModel& m) {
     const bool diffChanged = (m.showDiff != model_.showDiff);
     const bool tracksChanged = (m.showTracks != model_.showTracks);
     const bool logChanged = (m.showLog != model_.showLog);
+    const float prevScale = uiScale();
     model_ = m;
+    if (model_.bypass && liveNull_) {
+        // BYPASS from automation / a preset (not the button): the null monitor needs PDCFixer active
+        liveNull_ = false;
+        PdcHub::instance().setLiveNullEnabled(false);
+    }
     if (diffChanged) {
-        viewW_ += model_.showDiff ? kDiffDefaultW : -kDiffDefaultW;
+        viewW_ += static_cast<int>(std::lround((model_.showDiff ? kDiffDefaultW : -kDiffDefaultW) * prevScale));
     }
     if (tracksChanged) {
-        viewW_ += model_.showTracks ? kTracksDefaultW : -kTracksDefaultW;
+        viewW_ += static_cast<int>(std::lround((model_.showTracks ? kTracksDefaultW : -kTracksDefaultW) * prevScale));
     }
     if (logChanged) {
-        viewH_ += model_.showLog ? kLogBodyHeight : -kLogBodyHeight;
+        viewH_ += static_cast<int>(std::lround((model_.showLog ? kLogBodyHeight : -kLogBodyHeight) * prevScale));
     }
     viewW_ = std::max(minWidth(), viewW_);
     viewH_ = std::max(minHeight(), viewH_);
@@ -144,10 +173,12 @@ void MasterUiController::setModel(const MasterUiModel& m) {
 
 MasterUiController::Layout MasterUiController::computeLayout() const {
     Layout lay;
-    lay.w = static_cast<float>(std::max(minWidth(), viewW_));
-    lay.h = static_cast<float>(std::max(minHeight(), viewH_));
+    const float s = uiScale();
+    lay.w = static_cast<float>(std::max(minWidth(), viewW_)) / s;
+    lay.h = static_cast<float>(std::max(minHeight(), viewH_)) / s;
     lay.toggleTracks = kRcToggleTracks;
     lay.showDiff = kRcToggleDiff;
+    lay.nullBtn = kRcNull;
     lay.bypass = kRcBypass;
     lay.logHeader = kRcLogHeader;
     if (model_.showLog) {
@@ -298,6 +329,18 @@ bool MasterUiController::tick() {
         }
     }
 
+    if (liveNull_) {
+        auto& hub = PdcHub::instance();
+        const int dispDb = static_cast<int>(std::lround(hub.liveNullRmsDb()));
+        int maxU = 0;
+        const int fixedCh = hub.liveNullStats(maxU);
+        if (dispDb != lastNullDispDb_ || fixedCh != lastNullFixedCh_) {
+            lastNullDispDb_ = dispDb;
+            lastNullFixedCh_ = fixedCh;
+            needsRepaint = true;
+        }
+    }
+
     if (model_.showDiff && ring_) {
         const int plotW = std::max(32, static_cast<int>(lay.specBox.w) - 28);
         if (plotW != lastPlotW_) {
@@ -329,6 +372,7 @@ MasterUiController::WidgetId MasterUiController::hitTest(float x, float y, const
     if (lay.logHeader.contains(x, y)) return kBtnToggleLog;
     if (lay.toggleTracks.contains(x, y)) return kBtnToggleTracks;
     if (lay.showDiff.contains(x, y)) return kBtnShowDiff;
+    if (lay.nullBtn.contains(x, y)) return kBtnNull;
     if (lay.bypass.contains(x, y)) return kBtnBypass;
     if (model_.showTracks) {
         if (lay.scrollbar.contains(x, y)) return kScrollbar;
@@ -343,6 +387,9 @@ MasterUiController::WidgetId MasterUiController::hitTest(float x, float y, const
 }
 
 bool MasterUiController::onMouseDown(float x, float y) {
+    const float s = uiScale();
+    x /= s;
+    y /= s;
     const Layout lay = computeLayout();
     const WidgetId w = hitTest(x, y, lay);
     if (w == kNone) return false;
@@ -387,24 +434,49 @@ bool MasterUiController::onMouseDown(float x, float y) {
             flash(kBtnStop);
             remote_.requestStop();
             break;
-        case kBtnToggleLog:
+        case kBtnToggleLog: {
+            const float prevScale = uiScale();
             model_.showLog = !model_.showLog;
-            viewH_ = std::max(minHeight(), viewH_ + (model_.showLog ? kLogBodyHeight : -kLogBodyHeight));
+            viewH_ = std::max(minHeight(),
+                              viewH_ + static_cast<int>(std::lround((model_.showLog ? kLogBodyHeight : -kLogBodyHeight) * prevScale)));
             if (onResize_) onResize_(viewW_, viewH_);
             break;
-        case kBtnToggleTracks:
+        }
+        case kBtnToggleTracks: {
+            const float prevScale = uiScale();
             model_.showTracks = !model_.showTracks;
             draggingScrollbar_ = false;
-            viewW_ = std::max(minWidth(), viewW_ + (model_.showTracks ? kTracksDefaultW : -kTracksDefaultW));
+            viewW_ = std::max(minWidth(),
+                              viewW_ + static_cast<int>(std::lround((model_.showTracks ? kTracksDefaultW : -kTracksDefaultW) * prevScale)));
             if (onResize_) onResize_(viewW_, viewH_);
             break;
-        case kBtnShowDiff:
+        }
+        case kBtnShowDiff: {
+            const float prevScale = uiScale();
             model_.showDiff = model_.showDiff ? 0 : 1;
-            viewW_ = std::max(minWidth(), viewW_ + (model_.showDiff ? kDiffDefaultW : -kDiffDefaultW));
+            viewW_ = std::max(minWidth(),
+                              viewW_ + static_cast<int>(std::lround((model_.showDiff ? kDiffDefaultW : -kDiffDefaultW) * prevScale)));
             if (onParam_) onParam_(kMasterParamShowDiff, model_.showDiff ? 1.0 : 0.0);
             if (onResize_) onResize_(viewW_, viewH_);
             break;
+        }
+        case kBtnNull:
+            liveNull_ = !liveNull_;
+            if (liveNull_ && model_.bypass) {
+                // Live Null requires PDCFixer active (never toggles bypass on its own when exiting)
+                model_.bypass = 0;
+                if (onParam_) onParam_(kMasterParamBypass, 0.0);
+                remote_.requestSetBypass(0, model_.mode);
+            }
+            lastNullDispDb_ = -120;
+            lastNullFixedCh_ = -1;
+            PdcHub::instance().setLiveNullEnabled(liveNull_);
+            break;
         case kBtnBypass:
+            if (liveNull_) {
+                liveNull_ = false;
+                PdcHub::instance().setLiveNullEnabled(false);
+            }
             model_.bypass = model_.bypass ? 0 : 1;
             if (onParam_) onParam_(kMasterParamBypass, model_.bypass ? 1.0 : 0.0);
             remote_.requestSetBypass(model_.bypass, model_.mode);
@@ -464,8 +536,9 @@ bool MasterUiController::onMouseDown(float x, float y) {
 
 bool MasterUiController::onMouseMove(float x, float y) {
     if (draggingScrollbar_) return onMouseDrag(x, y);
+    const float s = uiScale();
     const Layout lay = computeLayout();
-    const WidgetId w = hitTest(x, y, lay);
+    const WidgetId w = hitTest(x / s, y / s, lay);
     if (w != hoveredWidget_) {
         hoveredWidget_ = w;
         dirty_ = true;
@@ -476,17 +549,19 @@ bool MasterUiController::onMouseMove(float x, float y) {
 
 bool MasterUiController::onMouseDrag(float /*x*/, float y) {
     if (!draggingScrollbar_) return false;
+    const float s = uiScale();
     const Layout lay = computeLayout();
     const int before = scrollOffset_;
-    setScrollFromTrackY(lay, y);
+    setScrollFromTrackY(lay, y / s);
     return scrollOffset_ != before;
 }
 
 bool MasterUiController::onMouseUp(float x, float y) {
     if (!draggingScrollbar_) return false;
     draggingScrollbar_ = false;
+    const float s = uiScale();
     const Layout lay = computeLayout();
-    hoveredWidget_ = hitTest(x, y, lay);
+    hoveredWidget_ = hitTest(x / s, y / s, lay);
     dirty_ = true;
     return true;
 }
@@ -677,13 +752,15 @@ void MasterUiController::paint(IDrawContext& ctx) {
     ctx.fillRect(lay.mainPanel.x, lay.mainPanel.y, lay.mainPanel.w, lay.mainPanel.h, kColBgPanel);
     ctx.strokeRect(0.5f, 0.5f, lay.mainPanel.w - 1.0f, lay.mainPanel.h - 1.0f, kColNavyBorder, 1.0f);
 
-    // Core header: brand + collapsible CHANNELS / DIFF toggles + always-reachable BYPASS
-    ctx.drawText("PDCFIX", 12.f, 6.f, 52.f, 16.f, 10.0f, true, kColTextWhite, TextAlign::Left);
+    // Core header: brand + collapsible CHANNELS / DIFF toggles + NULL live diff + BYPASS
+    ctx.drawText("PDCFIX", 12.f, 6.f, 46.f, 16.f, 9.5f, true, kColTextWhite, TextAlign::Left);
     drawCollapseToggle(ctx, lay.toggleTracks, "CHANNELS", model_.showTracks,
-                       hoveredWidget_ == kBtnToggleTracks, false, 6.9f);
+                       hoveredWidget_ == kBtnToggleTracks, false, 6.6f);
     drawCollapseToggle(ctx, lay.showDiff, "DIFF", model_.showDiff != 0,
-                       hoveredWidget_ == kBtnShowDiff, false, 6.9f);
-    drawButton(ctx, lay.bypass, "BYPASS", false, false, hoveredWidget_ == kBtnBypass, model_.bypass != 0, false, 7.2f);
+                       hoveredWidget_ == kBtnShowDiff, false, 6.6f);
+
+    drawButton(ctx, lay.nullBtn, "NULL", liveNull_, false, hoveredWidget_ == kBtnNull, false, false, 7.0f);
+    drawButton(ctx, lay.bypass, "BYPASS", false, false, hoveredWidget_ == kBtnBypass, model_.bypass != 0, false, 6.9f);
 
     ctx.drawText("DELAY MODES", 12.f, 23.f, 264.f, 9.f, 6.8f, false, kColTextDim, TextAlign::Center);
 
@@ -698,21 +775,45 @@ void MasterUiController::paint(IDrawContext& ctx) {
 
     // Collapsible Log / Status section
     drawCollapseToggle(ctx, lay.logHeader, "LOG", model_.showLog, hoveredWidget_ == kBtnToggleLog, true, 6.9f);
-    char statsBuf[96];
-    std::snprintf(statsBuf, sizeof(statsBuf), "On: %d (%dP)  Miss: %d  Max: %s",
-                  cachedSnap_.onCount, cachedSnap_.pingCount, cachedSnap_.missCount,
-                  formatLat(cachedSnap_.maxLat, sampleRate_).c_str());
+    char statsBuf[128];
+    std::string statusLine = cachedSnap_.status;
+    UiColor statusCol = cachedSnap_.connected ? kColTextDim : kColOrange;
+    UiColor statsCol = cachedSnap_.connected ? kColBlue : kColOrange;
+
+    if (liveNull_) {
+        auto& hub = PdcHub::instance();
+        int maxU = 0;
+        const int fixedCh = hub.liveNullStats(maxU);
+        const float rmsDb = hub.liveNullRmsDb();
+        if (fixedCh == 0) {
+            statusLine = "Null monitor active (0 smp unreported - run PING ALL)";
+            std::snprintf(statsBuf, sizeof(statsBuf), "Null: -inf dB  (0 active channels)");
+        } else {
+            statusLine = "Null monitor active (live timing difference)";
+            if (rmsDb <= -115.0f) {
+                std::snprintf(statsBuf, sizeof(statsBuf), "Fixed: %d ch (max %d smp)  Diff: -inf dB", fixedCh, maxU);
+            } else {
+                std::snprintf(statsBuf, sizeof(statsBuf), "Fixed: %d ch (max %d smp)  Diff: %.1f dB", fixedCh, maxU, rmsDb);
+            }
+        }
+        statusCol = kColTextDim;
+        statsCol = kColBlue;
+    } else {
+        std::snprintf(statsBuf, sizeof(statsBuf), "On: %d (%dP)  Miss: %d  Max: %s",
+                      cachedSnap_.onCount, cachedSnap_.pingCount, cachedSnap_.missCount,
+                      formatLat(cachedSnap_.maxLat, sampleRate_).c_str());
+    }
+
     if (!model_.showLog) {
         ctx.drawText(statsBuf, lay.logHeader.x + 56.f, lay.logHeader.y, lay.logHeader.w - 62.f, lay.logHeader.h,
-                     6.8f, false, cachedSnap_.connected ? kColBlue : kColOrange, TextAlign::Right);
+                     6.8f, false, statsCol, TextAlign::Right);
     } else {
         ctx.fillRect(lay.statusBox.x, lay.statusBox.y, lay.statusBox.w, lay.statusBox.h, kColBgInset);
         ctx.strokeRect(lay.statusBox.x + 0.5f, lay.statusBox.y + 0.5f, lay.statusBox.w - 1.0f, lay.statusBox.h - 1.0f, kColNavyBorder, 1.0f);
-        const UiColor statusCol = cachedSnap_.connected ? kColTextDim : kColOrange;
-        ctx.drawText(cachedSnap_.status, lay.statusBox.x + 5.f, lay.statusBox.y + 1.f, lay.statusBox.w - 10.f, 12.f,
+        ctx.drawText(statusLine, lay.statusBox.x + 5.f, lay.statusBox.y + 1.f, lay.statusBox.w - 10.f, 12.f,
                      7.0f, false, statusCol, TextAlign::Left);
         ctx.drawText(statsBuf, lay.statusBox.x + 5.f, lay.statusBox.y + 13.f, lay.statusBox.w - 10.f, 12.f,
-                     7.0f, false, kColBlue, TextAlign::Left);
+                     7.0f, false, statsCol, TextAlign::Left);
     }
 
     // Bottom attribution & vendor tag

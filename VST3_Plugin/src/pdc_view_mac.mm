@@ -191,8 +191,14 @@ private:
     if (!_ui) return;
     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
     if (!cg) return;
+    const float s = _ui->uiScale();
+    CGContextSaveGState(cg);
+    if (s > 1.0001f) {
+        CGContextScaleCTM(cg, s, s);
+    }
     PdcFixer::MacDrawContext ctx(cg);
     _ui->paint(ctx);
+    CGContextRestoreGState(cg);
 }
 
 - (void)mouseDown:(NSEvent*)event {

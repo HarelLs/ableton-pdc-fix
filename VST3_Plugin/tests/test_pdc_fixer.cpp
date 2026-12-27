@@ -1,6 +1,7 @@
 #include "../src/delay_line.h"
 #include "../src/pdc_hub.h"
 #include "../src/sidechain_probe.h"
+#include "../src/ping_pick.h"
 
 #include <cassert>
 #include <cmath>
@@ -198,6 +199,28 @@ int main() {
         assert(!SidechainProbe::reacted(1e-3, 0.5e-3, 2e-3, 0.4e-3, 2.2e-3));     // noisy chain: threshold widens
         assert(!SidechainProbe::reacted(1e-3, 0.95e-3, 1.05e-3, 0.9e-3, 4e-3));   // +6 dB: a ducker's release
         assert(SidechainProbe::reacted(1e-4, 0.95e-4, 1.05e-4, 0.9e-4, 2e-3));    // +13 dB: a gate opened
+    }
+
+    // Ping pick: first sample reaching half of the strongest arrival
+    {
+        using PdcFixer::PingPick;
+        PingPick pp;
+        auto run = [&](const std::vector<std::pair<int, float>>& ev) {
+            pp.reset();
+            for (const auto& e : ev) pp.add(e.first, e.second);
+            return pp.pick();
+        };
+        assert(run({}) == -1);
+        assert(run({{100, 1.0f}}) == 100);                                        // plain impulse
+        assert(run({{7508, 0.4f}, {8000, 0.45f}, {9555, 1.0f}, {9556, 0.6f}}) == 9555);  // linear-phase pre-ring
+        assert(run({{1000, 0.6f}, {1500, 0.7f}}) == 1000);                        // dry hit, slightly louder echo
+        assert(run({{50, 0.06f}, {51, 0.2f}, {52, 0.45f}, {53, 0.5f}, {54, 0.3f}}) == 52);  // filtered onset
+        // Slow rise of thousands of records: bounded storage, still the first sample over half the peak
+        pp.reset();
+        for (int i = 0; i < 5000; ++i) pp.add(i, 0.05f + 0.0002f * static_cast<float>(i));
+        const float half = 0.5f * pp.peak();
+        const int exact = static_cast<int>(std::ceil((half - 0.05f) / 0.0002f));
+        assert(std::abs(pp.pick() - exact) <= 30);  // within the 1 % record spacing
     }
 
     std::cout << "ALL PDCFIXER VST3 CORE TESTS PASSED!" << std::endl;

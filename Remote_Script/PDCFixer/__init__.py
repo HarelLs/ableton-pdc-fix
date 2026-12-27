@@ -63,6 +63,7 @@ MAX_MANUAL_LAT = 240000
 MAX_DELAY_SAMPLES = 262143
 MAX_PING_UNREPORTED = 2048  # mirrors kMaxPingUnreported in pdc_ids.h
 AUTO_SOLVE_INTERVAL_S = 2.0
+MAX_NULL_DELAY = 49152      # mirrors PdcHub::kMaxNullDelay (live NULL timeline: 65536 - 16384 samples)
 MAX_PROBE_ROUNDS = 16       # mirrors kMaxProbeRounds in pdc_ids.h (incl. the silent warm-up and control rounds)
 MAX_PROBE_MASK = 65535
 MAX_LISTENER_ID = 65535
@@ -159,7 +160,7 @@ def _is_instrument_device(dev):
         t = getattr(dev, "type", 0)
         if isinstance(t, (list, tuple)) and t:
             t = t[0]
-        if int(t) == 1 or _safe_str(t).lower() == "instrument":
+        if int(t) == 1 or _safe_str(t).lower() == "instrument":  # pyright: ignore[reportArgumentType]
             return True
     except Exception:
         pass
@@ -226,6 +227,70 @@ def _sum_devices_latency(devices):
         total += _device_latency(dev)
     return total
 
+
+
+def _track_linear_gain(track):
+    """Best-effort linear mixer gain for a track (0.0 if muted/un-soloed, else volume fader gain)."""
+    try:
+        if bool(getattr(track, "mute", False)) or bool(getattr(track, "muted_via_solo", False)):
+            return 0.0
+        md = getattr(track, "mixer_device", None)
+        vol = getattr(md, "volume", None) if md is not None else None
+        if vol is None:
+            return 1.0
+        val = float(getattr(vol, "value", 0.85))
+        if val <= 0.0001:
+            return 0.0
+        if hasattr(vol, "str_for_value"):
+            s = _safe_str(vol.str_for_value(val)).lower().replace("db", "").strip()
+            if "inf" in s:
+                return 0.0
+            try:
+                db = float(s)
+                return max(0.0, min(2.0, 10.0 ** (db / 20.0)))
+            except Exception:
+                pass
+        # Live's default fader puts 0 dB at 0.85 and +6 dB at 1.0
+        if val >= 0.85:
+            db = (val - 0.85) / 0.15 * 6.0
+            return max(0.0, min(2.0, 10.0 ** (db / 20.0)))
+        return max(0.0, min(1.0, (val / 0.85) ** 3.0))
+    except Exception:
+        return 1.0
+
+
+def _effective_mix_gain(node):
+    """Linear gain of a track's signal at the Master: its own and every enclosing group's mute / solo /
+    fader; 0 when the output never reaches the Master (Ext. Out, Sends Only)."""
+    if node.entry["isMaster"]:
+        return 0.0
+    g = 1.0
+    cur = node.track
+    seen = set()
+    while cur is not None and g > 0.0:
+        k = _obj_key(cur)
+        if not k or k in seen:
+            break
+        seen.add(k)
+        out_name = _safe_str(getattr(getattr(cur, "output_routing_type", None), "display_name", "")).strip().lower()
+        if _routes_out_of_live(cur) or out_name == "sends only":
+            return 0.0
+        g *= _track_linear_gain(cur)
+        cur = getattr(cur, "group_track", None)
+    return max(0.0, min(2.0, g))
+
+
+def _null_delays(model):
+    """Per track: samples Live's PDC delays its Chain End's INPUT before the Master, relative to the latest
+    track (the constant cancels). At the End input a track carries out(node) minus the End's own pad: the
+    unreported latency the End reports is real latency inside the chain, so it stays. Whatever the End adds
+    itself (pad, bar wrap) is delayed on its output and reported to Live, so it cancels for its own residual."""
+    ends_in = {}
+    for node in model.nodes:
+        if not node.entry["isMaster"]:
+            ends_in[node.key] = model.out(node) - model.p.get(node.key, 0)
+    latest = max(ends_in.values()) if ends_in else 0
+    return dict((k, max(0, min(MAX_NULL_DELAY, latest - v))) for k, v in ends_in.items())
 
 
 def _param_map(dev):
@@ -800,7 +865,7 @@ class _Node(object):
         self.key = _obj_key(self.track)
         self.channel = channel
         self.devs = list(getattr(self.track, "devices", []) or [])
-        self.plan = None
+        self.plan = {}  # _plan_track() result, set right after construction in _build_model
         self.children = []
         self.senders = []
         self.input_src = None
@@ -819,7 +884,7 @@ class LatencyModel(object):
         self.sr = sample_rate
         self.sig_num = sig_num
         self.sig_den = sig_den
-        self.p = dict((n.key, 0) for n in nodes)   # Chain End (key-side) pads
+        self.p = dict((n.key, int(0)) for n in nodes)   # Chain End (key-side) pads
         self.q = {}                                  # (track_key, tc_index) -> Sync Point delay
         self.listener_params = {}
         self.warnings = []
@@ -1053,7 +1118,7 @@ class LatencyModel(object):
         return self._out(node, memo, set())
 
 
-class PDCFixerControlSurface(ControlSurface):
+class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTypeIssues]
     def __init__(self, c_instance):
         super(PDCFixerControlSurface, self).__init__(c_instance)
         self._ipc_dir = get_ipc_dir()
@@ -1236,7 +1301,7 @@ class PDCFixerControlSurface(ControlSurface):
     def _handle_request(self, req):
         cmd = _safe_str(req.get("cmd", ""))
         if cmd == "ping_bridge":
-            return {"ok": True, "version": "0.3.0", "status": self._status,
+            return {"ok": True, "version": "0.3.1", "status": self._status,
                     "busy": bool(self._is_inserting or self._is_pinging)}
         if cmd == "stop":
             return self._cmd_stop()
@@ -1577,6 +1642,7 @@ class PDCFixerControlSurface(ControlSurface):
         ping_count = 0
         miss_count = 0
         scan_max_lat = 0
+        null_delays = _null_delays(model)
         for node in model.nodes:
             e = node.entry
             if e["isReturn"] and not with_returns:
@@ -1604,7 +1670,9 @@ class PDCFixerControlSurface(ControlSurface):
                 status = "NONE"
                 miss_count += 1
             own = _sum_devices_latency(node.devs) + node.unreported
-            rows.append({"trackId": node.key, "name": t_name, "type": status, "samples": own})
+            gain_q = int(round(_effective_mix_gain(node) * 10000.0))
+            rows.append({"trackId": node.key, "name": t_name, "type": status, "samples": own,
+                         "ch": int(node.channel), "gainQ": gain_q, "nullDelay": null_delays.get(node.key, 0)})
             if not e["isMaster"] and not e["isGroup"]:
                 scan_max_lat = max(scan_max_lat, model.out(node))
 
@@ -1855,7 +1923,10 @@ class PDCFixerControlSurface(ControlSurface):
         self._status = "Pinging %d channel(s)..." % len(ping_steps)
         if skipped:
             self._status += " (%d with delay/reverb or returns keep Live's timing)" % skipped
-        self.schedule_message(1, self._run_next_ping_step)
+        # Wait ~1.2s when playback was just stopped so latent plug-ins (linear-phase EQ, limiters)
+        # completely drain their internal buffers before the first ping impulse fires.
+        drain_ticks = 12 if self._resume_playback else 3
+        self.schedule_message(drain_ticks, self._run_next_ping_step)
         return {"ok": True, "busy": True, "status": self._status}
 
     def _run_next_ping_step(self):
@@ -1951,6 +2022,8 @@ class PDCFixerControlSurface(ControlSurface):
 
     def _probe_listeners(self):
         out = []
+        if self._probe is None:
+            return out
         for node in self._probe["model"].nodes:
             cls = node.plan["cls"]
             for d in (cls["start"], cls["end"]):
@@ -2037,6 +2110,8 @@ class PDCFixerControlSurface(ControlSurface):
     def _probe_finish(self):
         pr = self._probe
         self._probe = None
+        if pr is None:
+            return
         notes = []
         for _node, hidden in pr["all_ducked"]:
             for d in hidden:

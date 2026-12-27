@@ -1,0 +1,13 @@
+{
+  // basedpyright / pyright (Zed, VS Code Pylance). The Remote Script runs inside Ableton Live's Python 3.11
+  // against Live's untyped API (_Framework, Live.*), so strict typing only produces noise here.
+  "include": ["Remote_Script", "scripts"],
+  "exclude": ["old ver", "**/build-mac", "**/build-win", "**/__pycache__"],
+  "extraPaths": ["Remote_Script"],
+  "pythonVersion": "3.11",
+  "typeCheckingMode": "basic",
+  // _Framework only exists inside Live; numpy / scipy / soundfile are optional (scripts/verify_ab_export.py
+  // prints how to install them). Both imports are guarded by try/except ImportError.
+  "reportMissingImports": "none",
+  "reportMissingModuleSource": "none"
+}

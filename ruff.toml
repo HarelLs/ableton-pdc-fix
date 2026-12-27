@@ -1,0 +1,8 @@
+# Ruff (Zed's Python linter). The Remote Script runs inside Ableton Live 11 (Python 3.7) and 12 (3.11):
+# any exception that escapes a Live callback disables the control surface, so broad `except Exception`
+# and `try/except/pass` are deliberate, and %-formatting keeps the code Live-11 safe. Lint for bugs only.
+target-version = "py37"
+extend-exclude = ["old ver", "VST3_Plugin/build-mac", "VST3_Plugin/build-win"]
+
+[lint]
+select = ["E4", "E7", "E9", "F"]

@@ -145,11 +145,13 @@ def dip_onsets_ms(x_mono, hits, sr, pre_ms=15.0, post_ms=45.0, res_ms=0.5):
 
 
 def analyze_folders(dir_on, dir_bypass, key_sub="kick", ducked_subs=None, show_bands=True):
-    wavs = lambda d: {
-        f: os.path.join(d, f)
-        for f in os.listdir(d)
-        if f.lower().endswith((".wav", ".aif", ".aiff"))
-    }
+    def wavs(d):
+        return {
+            f: os.path.join(d, f)
+            for f in os.listdir(d)
+            if f.lower().endswith((".wav", ".aif", ".aiff"))
+        }
+
     on_map, by_map = wavs(dir_on), wavs(dir_bypass)
     common = sorted(set(on_map) & set(by_map))
     print("ON: %d stems | BYPASS: %d stems | matched: %d" % (len(on_map), len(by_map), len(common)))

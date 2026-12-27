@@ -12,6 +12,7 @@ namespace PdcFixer {
 
 namespace {
 constexpr int kMaxPingTimeoutSamples = 96000; // ~2.0s @ 48 kHz so muted/broken chains never stall long
+constexpr int kPingPeakHold = 256;            // after arming, listen at least this long for the strongest arrival
 constexpr int kRegisteredSync = 3;            // Sync Point listeners never count as End/Start in the hub
 constexpr float kFadeStep = 1.0f / 64.0f;
 
@@ -78,6 +79,12 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setupProcessing(Steinberg::Vst:
     lastDelayApplied_ = -1;
     wasPlaying_ = false;
     fadeGain_ = 1.0f;
+    unrepHistL_.assign(kUnrepHistSize, 0.0f);
+    unrepHistR_.assign(kUnrepHistSize, 0.0f);
+    unrepWp_ = 0;
+    unrepFilled_ = 0;
+    pingArmAt_ = -1;
+    pingPick_.reset();
     // Non-RT context: eagerly allocate when the restored state already needs a delay.
     const bool mayDelay = role_.load(std::memory_order_relaxed) != static_cast<int>(Role::Start) &&
                           (directDelay_.load(std::memory_order_relaxed) > 0 ||
@@ -102,6 +109,7 @@ void PdcFixerProcessor::unregisterCurrentRole() {
         if (sl.endCount.fetch_sub(1, std::memory_order_relaxed) <= 1) {
             sl.endCount.store(0, std::memory_order_relaxed);
             sl.activeLatency.store(0, std::memory_order_relaxed);
+            sl.unreportedLat.store(0, std::memory_order_relaxed);
         }
     } else if (registeredRole_ == static_cast<int>(Role::Start) && registeredChannel_ >= 1) {
         auto& sl = hub.channel(registeredChannel_);
@@ -269,6 +277,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
     }
 
     const int n = data.numSamples;
+    ++procBlock_;
     const float* inL = data.inputs[0].channelBuffers32[0];
     const float* inR = (data.inputs[0].numChannels > 1) ? data.inputs[0].channelBuffers32[1] : inL;
     float* outL = data.outputs[0].channelBuffers32[0];
@@ -302,6 +311,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
     // -------------------------------------------------------------------------
     if (currentRole == static_cast<int>(Role::Master)) {
         if (reportedPdc_.exchange(0, std::memory_order_relaxed) != 0) notifyLatencyChanged();
+        slot.unreportedLat.store(0, std::memory_order_relaxed);
         lastDelayApplied_ = -1; // Force clean delay-line re-lock when restored from A/B bypass
         copyThrough(inL, outL, n);
         copyThrough(inR, outR, n);
@@ -389,26 +399,52 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         // ROLE: END @ CHAIN END (measures ping if Start is present, applies key-side Align Delay)
         // ---------------------------------------------------------------------
         const bool inFlight = slot.pingInFlight.load(std::memory_order_acquire);
+        int elapsed = inFlight ? slot.pingElapsed.load(std::memory_order_relaxed) : 0;
+        if (!inFlight || elapsed == 0) pingArmAt_ = -1;  // a new ping (the Start rewinds pingElapsed)
         if (inFlight) {
-            int elapsed = slot.pingElapsed.load(std::memory_order_relaxed);
-            bool detected = false;
+            const int declared = std::max(0, manualLatency_.load(std::memory_order_relaxed) -
+                                                 preLatency_.load(std::memory_order_relaxed));
+            const int minExpected = std::max(0, declared - 128);
+            bool done = false;
             for (int i = 0; i < n; ++i) {
                 const float peak = std::max(std::fabs(inL[i]), std::fabs(inR[i]));
-                if (peak > 0.05f) {
-                    slot.measuredLatency.store(elapsed, std::memory_order_relaxed);
-                    slot.manualAtPing.store(manualLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-                    slot.preAtPing.store(preLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-                    slot.pingInFlight.store(false, std::memory_order_release);
-                    detected = true;
-                    break;
+                if (pingArmAt_ < 0) {
+                    // Before the chain's declared LOM latency only a strong spike (> 0.35) arms the ping.
+                    const float thr = (elapsed < minExpected) ? 0.35f : 0.05f;
+                    if (peak > thr) {
+                        pingArmAt_ = elapsed;
+                        pingPick_.reset();
+                    }
+                }
+                if (pingArmAt_ >= 0) {
+                    // Keep listening: linear-phase pre-ringing or a dying tail can arm the ping before the real
+                    // impulse, so report the first sample reaching half of the strongest arrival (ping_pick.h).
+                    // Arrivals before the declared latency count half, so pre-ringing or a pre-ping tail only
+                    // wins when it is at least as loud as the impulse (a plug-in that over-reports its latency
+                    // still measures: nothing louder follows). Past declared + kMaxPingUnreported a ping is
+                    // rejected as implausible anyway.
+                    pingPick_.add(elapsed, elapsed < minExpected ? 0.5f * peak : peak);
+                    const int searchEnd = std::min(kMaxPingTimeoutSamples,
+                                                   std::max(pingArmAt_ + kPingPeakHold, declared + kMaxPingUnreported));
+                    if (elapsed >= searchEnd) {
+                        slot.measuredLatency.store(pingPick_.pick(), std::memory_order_relaxed);
+                        slot.manualAtPing.store(manualLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                        slot.preAtPing.store(preLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                        slot.pingInFlight.store(false, std::memory_order_release);
+                        pingArmAt_ = -1;
+                        done = true;
+                        break;
+                    }
                 }
                 ++elapsed;
                 if (elapsed > kMaxPingTimeoutSamples) {
                     slot.pingInFlight.store(false, std::memory_order_release);
+                    pingArmAt_ = -1;
+                    done = true;
                     break;
                 }
             }
-            if (!detected) {
+            if (!done) {
                 slot.pingElapsed.store(elapsed, std::memory_order_relaxed);
             }
         }
@@ -442,6 +478,53 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         // Unreported latency that Ableton's LOM didn't know about (measured ping minus LOM sum).
         // Reported (never applied) so Live's PDC compensates it like any well-behaved plug-in.
         const int unreportedLat = (pingTotal > manualLat) ? (pingTotal - manualLat) : 0;
+        slot.unreportedLat.store(unreportedLat, std::memory_order_relaxed);
+
+        // Same-pass live Null bus: keep the small input history warm whenever unreportedLat > 0, and
+        // when Master's NULL button is engaged emit (in(t) - in(t - unreportedLat)) * mixGain into the
+        // current callback's block accumulator — zero bypass, zero loop capture, LFO/synth safe.
+        if (unreportedLat > 0 && unreportedLat < static_cast<int>(kUnrepHistSize) &&
+            probeRoundsSeen_ == 0 && !inFlight && !hub.isAnyPingInFlight() &&
+            unrepHistL_.size() == kUnrepHistSize) {
+            if (lastHistBlock_ + 1 != procBlock_) unrepFilled_ = 0;  // a block skipped the history
+            lastHistBlock_ = procBlock_;
+            // Write on the null timeline (pdc_hub.h) at Master's next block start + i + nullDelay, and only
+            // while Master Control keeps consuming (it advanced masterFreePos since our last block).
+            const uint64_t masterPos = hub.masterFreePos();
+            const bool masterAlive = masterPos != lastMasterPos_;
+            lastMasterPos_ = masterPos;
+            const float gain = slot.mixGain.load(std::memory_order_relaxed);
+            const int nullDelay = std::clamp(slot.nullDelay.load(std::memory_order_relaxed), 0, PdcHub::kMaxNullDelay);
+            bool emitNull = hub.liveNullEnabled() && gain > 0.0f;
+            if (emitNull && !masterAlive) {
+                // Master skipped a block (off, removed, or a split block): what we wrote last time won't be read
+                // in order, so have Master clear the timeline first and write nothing until it runs again.
+                hub.markNullStale();
+                emitNull = false;
+            }
+            if (nullDelay != lastNullDelay_) {
+                if (emitNull && lastNullDelay_ >= 0) {  // residuals already ahead on the timeline used the old delay
+                    hub.markNullStale();
+                    emitNull = false;
+                }
+                lastNullDelay_ = nullDelay;
+            }
+            constexpr uint32_t kMask = kUnrepHistSize - 1;
+            for (int i = 0; i < n; ++i) {
+                unrepHistL_[unrepWp_ & kMask] = inL[i];
+                unrepHistR_[unrepWp_ & kMask] = inR[i];
+                // in(t - unreportedLat) must come from this unbroken run, not from before a gap (ping, probe)
+                const bool histValid = unrepFilled_ >= static_cast<uint32_t>(unreportedLat);
+                if (unrepFilled_ < kUnrepHistSize) ++unrepFilled_;
+                if (emitNull && histValid && i < PdcHub::kMaxNullBlock) {
+                    const uint32_t rp = (unrepWp_ - static_cast<uint32_t>(unreportedLat)) & kMask;
+                    const float dL = (inL[i] - unrepHistL_[rp]) * gain;
+                    const float dR = (inR[i] - unrepHistR_[rp]) * gain;
+                    hub.addLiveNullSample(masterPos + static_cast<uint64_t>(i) + static_cast<uint64_t>(nullDelay), dL, dR);
+                }
+                ++unrepWp_;
+            }
+        }
 
         delayToApply = align;
         if (barWrap) {

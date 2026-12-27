@@ -1,11 +1,11 @@
-# PDCFIX (`v0.3.0`) — HL-Plugins
+# PDCFIX (`v0.3.1`) — HL-Plugins
 
 Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live 11 & 12** (Intro, Standard & Suite on **macOS & Windows**) — combining a dual-plugin zero-JUCE C++17 VST3 bundle (`HL-Plugins`: **`PDCFixer Listener`** + resizable **`PDCFixer Control`**) with an in-process **Ableton Python MIDI Remote Script** (`Remote_Script/PDCFixer`). Zero Max for Live dependency, zero admin privileges, zero open ports, and zero OS Accessibility prompts.
 
 ## Architecture (`HL-Plugins`)
 1. **`PDCFixer.vst3`** (Universal macOS `arm64 + x86_64` & Windows `x64`, vendor tag **`HL-Plugins`**):
    - **`PDCFixer Listener`**: Headless track listener (`createView() -> nullptr`) with a persisted `Position` (`Chain Start` / `Sync Point` / `Chain End`). It pings true black-box latency (stale pings are invalidated when devices change), reports missing latency to Ableton's PDC engine, and applies the exact sidechain alignment pads the Remote Script computes. Pads are real-time-safe delays whose buffers are allocated off the audio thread. With no pad, audio passes bit-exact (`0.0f` null, `0.0 rad` phase shift).
-   - **`PDCFixer Control`**: Drop onto your **Master** track for the freely resizable Matte Obsidian / Midnight Navy UI (`LOCK TO PLAYHEAD` / `SNAP TO BAR`, `AUTO ADD LISTENERS`, `ADD PRE-FX LISTENERS`, `PING ALL LISTENERS`, `SCAN`, `REMOVE ALL LISTENERS`, `STOP`, `BYPASS`, collapsible **`LOG`**, **`CHANNELS`**, and **`DIFF`** sections with triangle toggle headers, draggable scrollbar + smooth mouse/trackpad scrolling on the `Track | Type | Latency` sidebar, and expandable 4096-pt variable-resolution `ORIG / FIXED / DIFF` spectrum analyzer, `"fixed by HL"`). Zero audio latency, bit-exact passthrough.
+   - **`PDCFixer Control`**: Drop onto your **Master** track for the freely resizable, proportionally scaling Matte Obsidian / Midnight Navy UI (`LOCK TO PLAYHEAD` / `SNAP TO BAR`, `AUTO ADD LISTENERS`, `ADD PRE-FX LISTENERS`, `PING ALL LISTENERS`, `SCAN`, `REMOVE ALL LISTENERS`, `STOP`, **`NULL`** live `FIXED − BYPASS` difference monitor, `BYPASS`, collapsible **`LOG`**, **`CHANNELS`**, and **`DIFF`** sections with triangle toggle headers, draggable scrollbar + smooth mouse/trackpad scrolling on the `Track | Type | Latency` sidebar, and expandable 4096-pt variable-resolution `ORIG / FIXED / DIFF` spectrum analyzer, `"fixed by HL"`). Zero audio latency, bit-exact passthrough when `NULL` is off.
 2. **`Remote_Script/PDCFixer`** (Python 3 Control Surface):
    - Uses `Application.browser.load_item()` + `song.move_device()` directly inside Live over portless per-user local IPC (`0700`) — **no exposed TCP/UDP ports, no firewall prompts, no admin/sudo, no macOS Accessibility prompts, no Track 1 seed listener, and no `Cmd+C`/`Cmd+V` clipboard pasting**.
 
@@ -37,8 +37,10 @@ The Remote Script models the whole set as a latency graph (groups, returns via s
   - Row 1: `AUTO ADD LISTENERS` | `ADD PRE-FX LISTENERS`
   - Row 2: `PING ALL LISTENERS` | `SCAN`
   - Row 3: `REMOVE ALL LISTENERS` (crimson hover glow) | `STOP` (crimson hover glow)
-- **Collapsible Panels, Channels Scrollbar & Spectrum Diff** *(drag any edge/corner to resize)*:
-  - **`▶ LOG` / `LOG ◀`**, **`▶ CHANNELS` / `CHANNELS ◀`**, and **`▶ DIFF` / `DIFF ◀`** — each panel collapses cleanly (forward triangle + title when closed; title + backwards triangle when open) and automatically resizes the window (`288×148` ultra-compact controls-only strip up to `736×172` full workstation view). `BYPASS` stays reachable in every state.
+- **Collapsible Panels, Proportional Scaling, Live `NULL` & Spectrum Diff** *(drag any edge/corner to resize & zoom up to 3×)*:
+  - **Proportional UI zoom** — dragging the window larger smoothly scales every button, font, triangle, row, scrollbar, and spectrum plot up to `3×` vector-sharp on macOS and Windows; extra width/height beyond uniform scaling expands the Channels list and Spectrum plot.
+  - **`▶ LOG` / `LOG ◀`**, **`▶ CHANNELS` / `CHANNELS ◀`**, and **`▶ DIFF` / `DIFF ◀`** — each panel collapses cleanly (forward triangle + title when closed; title + backwards triangle when open) and automatically resizes the window at your current zoom scale (`288×148` ultra-compact controls-only strip up to `736×172` full workstation view at `1×`). `NULL` and `BYPASS` stay reachable in every state.
+  - **`NULL`** — true **same-pass, zero-bypass live null monitor** directly on Master (no loop capture, no replay, no bypass switching). Every `Chain End` listener with unreported latency fixed by `PING ALL` streams its exact live timing difference `g_k · (x_k(t) − x_k(t − unreportedLat_k))` (weighted by Live's real track/group faders and mute/solo state) into `PdcHub`'s lock-free timeline (addressed by Master Control's own sample counter), delayed by exactly the PDC Live adds between that End and the Master, so residuals of tracks with different latencies line up like the mix does; Master consumes it on the **exact same audio pass**. Tracks that never reach the Master (`Ext. Out`, `Sends Only`) are left out. Because both waves come from the same live pass, free-running synths, randomized oscillators, and LFOs cancel to **exact `0.0f` (`-inf dB`)**, letting you audition only the real live PDC timing difference immediately (64-sample click-free fade in/out).
   - **`Track | Type | Latency` sidebar** — full labels (`PING`, `LOM`, `NONE`); click `Latency` to toggle `smp` ↔ `ms`, click `Track`/`Type` to jump straight to that channel, and scroll via either the **draggable scrollbar** (click track to jump, drag thumb to scrub) or **mouse wheel / trackpad**.
   - **`DIFF`** — shows the 4096-pt variable-resolution log-frequency analyzer (`0Hz`–`20k`, `0` to `-80 dBFS` scale, `+4.5 dB/oct` tilt) with 3 toggleable checkmark traces: `✓ ORIG` (White), `✓ FIXED` (Blue), and `✓ DIFF` (Orange).
   - **`BYPASS`** — true 0-PDC A/B bypass (Signal Orange when active).
@@ -63,7 +65,8 @@ Installed paths:
 - Remote Script: `<Documents>\Ableton\User Library\Remote Scripts\PDCFixer`
 
 > **VST3-only build**: Run `./VST3_Plugin/scripts/build_mac.sh` (macOS) or `.\VST3_Plugin\scripts\build_win.ps1` (Windows).  
-> **UI Font**: `JetBrainsMono-Medium.ttf` (SIL OFL 1.1) is installed automatically into your user Fonts folder by the build scripts.
+> **UI Font**: `JetBrainsMono-Medium.ttf` (SIL OFL 1.1) is installed automatically into your user Fonts folder by the build scripts.  
+> **Editor (Zed / VS Code clangd / Pylance)**: configure the build once (`cmake -S VST3_Plugin -B VST3_Plugin/build-mac`) so `.clangd` finds `compile_commands.json` and the Steinberg SDK headers. `pdc_view_win.cpp` is checked against Homebrew's `mingw-w64`; `pyrightconfig.json` and `ruff.toml` keep Live's untyped API from flooding the Problems panel.
 
 ## Proof: What Ableton Live's PDC Misses (and Measured A/B Verification)
 
@@ -98,7 +101,7 @@ clang++ -std=c++17 -O2 -Wall -Wextra -IVST3_Plugin/src \
 ```
 
 ### 2. Full VST3 Null-Audio, Phase-Shift, FFT & State Tests (`pdc_null_test`)
-- **What it checks:** Instantiates the compiled VST3 processors and controllers directly via the Steinberg SDK host (`16` tests): `0.0f` bit-exact null and `0.0 rad` phase shift across passthrough / BYPASS / Master Control, exact sample-delayed impulse alignment, Sync Point bar-wrap live tempo tracking, UI-thread `restartComponent(kLatencyChanged)` notification (never from the audio thread), v1–v5 state migration, probe audio burst/muting behavior, FFT analyzer accuracy, and `MasterUiController` collapsible panels, scrollbar dragging, and mouse-wheel scrolling.
+- **What it checks:** Instantiates the compiled VST3 processors and controllers directly via the Steinberg SDK host (`20` tests): `0.0f` bit-exact null and `0.0 rad` phase shift across passthrough / BYPASS / Master Control, exact sample-delayed impulse alignment, Sync Point bar-wrap live tempo tracking, UI-thread `restartComponent(kLatencyChanged)` notification (never from the audio thread), v1–v5 state migration, probe audio burst/muting behavior, FFT analyzer accuracy, `MasterUiController` collapsible panels, proportional `uiScale()` zoom, scrollbar dragging, mouse-wheel scrolling, the sample-locked live **`NULL`** (`FIXED − BYPASS`) monitor (residuals of tracks with different PDC meeting at the Master, `NaN` / clamp guards, no pile-up without Master, history gaps), and the ping pick (linear-phase pre-ringing, echoes, pre-ping tails).
 - **Run:**
 ```bash
 cmake --build VST3_Plugin/build-mac --target pdc_null_test && ./VST3_Plugin/build-mac/pdc_null_test
@@ -112,7 +115,7 @@ cmake --build VST3_Plugin/build-mac --target pdc_null_test && ./VST3_Plugin/buil
 ```
 
 ### 4. Ableton Remote Script, Latency-Graph Solver & Probe Tests (`test_remote_script.py`)
-- **What it checks (`26` unit tests):** Exact integer pad solver across tracks, groups, nested racks, returns/sends, monitored inputs, `Audio To` routes, feedback-loop rejection, `SNAP TO BAR` scoping (Master pinned to Playhead Sync), constant-weight parallel probe coding/decoding, single-candidate re-testing, unstable/LFO chain rejection, Ext. Out & Cue-solo safety skips, v0.2.4 listener upgrades, Live 12 fresh-plugin reset regression, and portless IPC.
+- **What it checks (`28` unit tests):** Exact integer pad solver across tracks, groups, nested racks, returns/sends, monitored inputs, `Audio To` routes, feedback-loop rejection, `SNAP TO BAR` scoping (Master pinned to Playhead Sync), constant-weight parallel probe coding/decoding, single-candidate re-testing, unstable/LFO chain rejection, Ext. Out & Cue-solo safety skips, v0.2.4 listener upgrades, Live 12 fresh-plugin reset regression, and portless IPC.
 - **Run:**
 ```bash
 python3 -B Remote_Script/tests/test_remote_script.py

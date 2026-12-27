@@ -12,9 +12,42 @@
 
 namespace PdcFixer {
 
+PdcHub::PdcHub() {
+    for (auto& v : nullAccL_) v.store(0, std::memory_order_relaxed);
+    for (auto& v : nullAccR_) v.store(0, std::memory_order_relaxed);
+}
+
 PdcHub& PdcHub::instance() {
     static PdcHub hub;
     return hub;
+}
+
+void PdcHub::setLiveNullEnabled(bool enabled) {
+    if (!enabled) {
+        liveNullEnabled_.store(false, std::memory_order_release);
+        liveNullRmsDb_.store(-120.0f, std::memory_order_relaxed);
+        return;
+    }
+    // No clearing here: tracks may be writing on the audio threads right now. Master drains its block on
+    // every callback, so the accumulator never holds more than the current callback.
+    liveNullRmsDb_.store(-120.0f, std::memory_order_relaxed);
+    liveNullEnabled_.store(true, std::memory_order_release);
+}
+
+int PdcHub::liveNullStats(int& outMaxUnreported) const {
+    int count = 0;
+    int maxU = 0;
+    for (const auto& ch : channels_) {
+        if (!ch.hasEnd()) continue;
+        const int u = ch.unreportedLat.load(std::memory_order_relaxed);
+        const float g = ch.mixGain.load(std::memory_order_relaxed);
+        if (u > 0 && g > 0.0f) {
+            ++count;
+            if (u > maxU) maxU = u;
+        }
+    }
+    outMaxUnreported = maxU;
+    return count;
 }
 
 ChannelSlot& PdcHub::channel(int ch1Based) {
@@ -65,6 +98,12 @@ void PdcHub::resetAll() {
     globalMode.store(0, std::memory_order_relaxed);
     globalGrid.store(2, std::memory_order_relaxed);
     masterCount.store(0, std::memory_order_relaxed);
+    liveNullEnabled_.store(false, std::memory_order_release);
+    masterFreePos_.store(0, std::memory_order_relaxed);
+    nullStale_.store(false, std::memory_order_relaxed);
+    liveNullRmsDb_.store(-120.0f, std::memory_order_relaxed);
+    for (auto& v : nullAccL_) v.store(0, std::memory_order_relaxed);
+    for (auto& v : nullAccR_) v.store(0, std::memory_order_relaxed);
     for (auto& ch : channels_) {
         ch.endCount.store(0, std::memory_order_relaxed);
         ch.startCount.store(0, std::memory_order_relaxed);
@@ -75,6 +114,9 @@ void PdcHub::resetAll() {
         ch.manualAtPing.store(-1, std::memory_order_relaxed);
         ch.preAtPing.store(-1, std::memory_order_relaxed);
         ch.activeLatency.store(0, std::memory_order_relaxed);
+        ch.unreportedLat.store(0, std::memory_order_relaxed);
+        ch.mixGain.store(1.0f, std::memory_order_relaxed);
+        ch.nullDelay.store(0, std::memory_order_relaxed);
     }
 }
 
