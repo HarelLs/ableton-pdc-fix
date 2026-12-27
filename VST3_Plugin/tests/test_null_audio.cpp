@@ -2,6 +2,7 @@
 #include "../src/pdc_hub.h"
 #include "../src/pdc_ids.h"
 #include "../src/pdc_master_processor.h"
+#include "../src/pdc_master_ui.h"
 #include "../src/pdc_processor.h"
 #include "../src/pdc_controller.h"
 
@@ -844,6 +845,84 @@ int main() {
         ctrl->release();
         CHECK(start.terminate() == Steinberg::kResultOk);
         CHECK(end.terminate() == Steinberg::kResultOk);
+    }
+
+    // 16. Master UI (v0.3.0): collapsible LOG / CHANNELS / DIFF panels with triangle headers,
+    //     interactive scrollbar drag & track click, and discrete + fractional mouse wheel scrolling.
+    {
+        struct MockDrawCtx final : public PdcFixer::IDrawContext {
+            int polygons = 0;
+            void fillRect(float, float, float, float, PdcFixer::UiColor) override {}
+            void strokeRect(float, float, float, float, PdcFixer::UiColor, float) override {}
+            void drawLine(float, float, float, float, PdcFixer::UiColor, float) override {}
+            void fillPolygon(const PdcFixer::UiPoint*, size_t n, PdcFixer::UiColor) override {
+                if (n == 3) ++polygons;
+            }
+            void strokePolyline(const PdcFixer::UiPoint*, size_t, PdcFixer::UiColor, float) override {}
+            void drawText(const std::string&, float, float, float, float, float, bool,
+                          PdcFixer::UiColor, PdcFixer::TextAlign) override {}
+            float measureTextWidth(const std::string& t, float fs, bool) override {
+                return static_cast<float>(t.size()) * fs * 0.6f;
+            }
+        };
+
+        auto ring = std::make_shared<PdcFixer::MasterSpectrumRing>();
+        PdcFixer::MasterUiController ui(ring);
+        int lastW = 0, lastH = 0, resizes = 0;
+        ui.setResizeCallback([&](int w, int h) { lastW = w; lastH = h; ++resizes; }, &ui);
+
+        std::vector<PdcFixer::TrackLatencyRow> rows;
+        for (int i = 0; i < 30; ++i) {
+            rows.push_back({static_cast<int64_t>(i + 1), "Track " + std::to_string(i + 1), "PING", i * 10});
+        }
+        ui.setRowsForTest(rows);
+        CHECK(ui.currentWidth() == 528 && ui.currentHeight() == 172);
+        CHECK(ui.model().showTracks && ui.model().showLog && !ui.model().showDiff);
+
+        // Mouse wheel: discrete down (+1 row), fractional trackpad accumulation (4 x -0.25 = +1 row), up (-1)
+        CHECK(ui.onMouseWheel(-1.0f) && ui.scrollOffset() == 1);
+        CHECK(!ui.onMouseWheel(-0.25f) && !ui.onMouseWheel(-0.25f) && !ui.onMouseWheel(-0.25f));
+        CHECK(ui.onMouseWheel(-0.25f) && ui.scrollOffset() == 2);
+        CHECK(ui.onMouseWheel(1.0f) && ui.scrollOffset() == 1);
+
+        // Scrollbar click + drag on right edge of channels table (table right = 516, scrollbar x = 504..515)
+        CHECK(ui.onMouseDown(510.0f, 150.0f));
+        CHECK(ui.isDraggingScrollbar());
+        CHECK(ui.scrollOffset() > 10);
+        CHECK(ui.onMouseDrag(510.0f, 15.0f));
+        CHECK(ui.scrollOffset() == 0);
+        CHECK(ui.onMouseDrag(510.0f, 160.0f));
+        CHECK(ui.scrollOffset() >= 20);
+        CHECK(ui.onMouseUp(510.0f, 160.0f));
+        CHECK(!ui.isDraggingScrollbar());
+
+        // Collapse LOG (bar at x=12..276, y=120..133) -> height shrinks 172 -> 148
+        CHECK(ui.onMouseDown(40.0f, 126.0f));
+        CHECK(!ui.model().showLog);
+        CHECK(ui.currentHeight() == 148 && lastH == 148);
+        // Re-expand LOG -> 172
+        CHECK(ui.onMouseDown(40.0f, 126.0f));
+        CHECK(ui.model().showLog && ui.currentHeight() == 172);
+
+        // Collapse CHANNELS (button at x=64..142, y=7..22) -> width shrinks 528 -> 288
+        CHECK(ui.onMouseDown(100.0f, 14.0f));
+        CHECK(!ui.model().showTracks);
+        CHECK(ui.currentWidth() == 288 && lastW == 288);
+        CHECK(!ui.onMouseWheel(-1.0f)); // no invisible scroll while Channels collapsed
+
+        // Expand DIFF while CHANNELS stays collapsed -> 288 + 208 = 496
+        CHECK(ui.onMouseDown(170.0f, 14.0f));
+        CHECK(ui.model().showDiff == 1 && ui.currentWidth() == 496);
+
+        // Re-expand CHANNELS while DIFF is open -> 496 + 240 = 736
+        CHECK(ui.onMouseDown(100.0f, 14.0f));
+        CHECK(ui.model().showTracks && ui.currentWidth() == 736);
+        CHECK(resizes >= 5);
+
+        // Paint draws all 3 collapse toggle triangles cleanly
+        MockDrawCtx ctx;
+        ui.paint(ctx);
+        CHECK(ctx.polygons == 3);
     }
 
     std::cout << "ALL PDCFIXER VST3 NULL AUDIO & PHASE-SHIFT TESTS PASSED (0.0f BIT-EXACT, 0.0 rad)!" << std::endl;

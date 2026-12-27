@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(PDCFixer VERSION 0.2.2 LANGUAGES C CXX)
+project(PDCFixer VERSION 0.3.0 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -81,6 +81,7 @@ if(PDCFIXER_BUILD_TESTS)
         src/pdc_master_processor.cpp
         src/pdc_remote_client.cpp
         src/pdc_controller.cpp
+        src/pdc_master_ui.cpp
     )
     target_include_directories(pdc_null_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src

@@ -56,6 +56,8 @@ struct MasterUiModel {
     int showFixed = 1;      // 0/1
     int showDiffTrace = 1;  // 0/1
     bool unitMs = false;
+    bool showTracks = true; // collapsible Channels sidebar (UI-only)
+    bool showLog = true;    // collapsible Log/Status box (UI-only)
 };
 
 // Platform-independent, dynamically resizable controller & renderer for the PDCFixer Control VST3 editor.
@@ -68,12 +70,19 @@ public:
         }
     };
 
-    static constexpr int kCollapsedWidth = 528;
-    static constexpr int kExpandedWidth = 736;
+    static constexpr int kControlsWidth = 288;
+    static constexpr int kTracksDefaultW = 240;
+    static constexpr int kTracksMinW = 212;
+    static constexpr int kDiffDefaultW = 208;
+    static constexpr int kDiffMinW = 180;
+    static constexpr int kCollapsedWidth = kControlsWidth + kTracksDefaultW;                // 528
+    static constexpr int kExpandedWidth = kControlsWidth + kTracksDefaultW + kDiffDefaultW; // 736
     static constexpr int kHeight = 172;
-    static constexpr int kMinCollapsedWidth = 500;
-    static constexpr int kMinExpandedWidth = 680;
-    static constexpr int kMinHeight = 172;
+    static constexpr int kLogBodyHeight = 24;
+    static constexpr int kMinLogCollapsedHeight = kHeight - kLogBodyHeight;                 // 148
+    static constexpr int kMinCollapsedWidth = kControlsWidth + kTracksMinW;                 // 500
+    static constexpr int kMinExpandedWidth = kControlsWidth + kTracksMinW + kDiffMinW;      // 680
+    static constexpr int kMinHeight = kHeight;
 
     using ResizeCallback = std::function<void(int newWidth, int newHeight)>;
     using ParamCallback = std::function<void(Steinberg::Vst::ParamID id, double normValue)>;
@@ -97,11 +106,14 @@ public:
     void setModel(const MasterUiModel& m);
     MasterUiModel model() const { return model_; }
 
-    int minWidth() const { return model_.showDiff ? kMinExpandedWidth : kMinCollapsedWidth; }
-    int minHeight() const { return kMinHeight; }
+    int minWidth() const;
+    int minHeight() const;
     int currentWidth() const { return viewW_; }
     int currentHeight() const { return viewH_; }
+    int scrollOffset() const { return scrollOffset_; }
+    bool isDraggingScrollbar() const { return draggingScrollbar_; }
     void setViewSize(int w, int h);
+    void setRowsForTest(std::vector<TrackLatencyRow> rows);
 
     // start()/stop() are reference counted per attached view; the IPC bridge runs while any view is open.
     void start();
@@ -114,8 +126,10 @@ public:
 
     bool onMouseDown(float x, float y);
     bool onMouseMove(float x, float y);
+    bool onMouseDrag(float x, float y);
+    bool onMouseUp(float x, float y);
     bool onMouseLeave();
-    bool onMouseWheel(float deltaY);
+    bool onMouseWheel(float deltaRows);
 
 private:
     enum WidgetId {
@@ -128,11 +142,14 @@ private:
         kBtnScan,
         kBtnRemoveAll,
         kBtnStop,
+        kBtnToggleLog,
+        kBtnToggleTracks,
         kBtnShowDiff,
         kBtnBypass,
         kChkOrig,
         kChkFixed,
         kChkDiff,
+        kScrollbar,
         kTableArea
     };
 
@@ -141,26 +158,33 @@ private:
         float h = 172.f;
         Rect mainPanel{};
         Rect diffPanel{};
+        Rect logHeader{};
         Rect statusBox{};
+        Rect toggleTracks{};
         Rect showDiff{};
         Rect bypass{};
         Rect table{};
+        Rect scrollbar{};
         Rect specBox{};
         Rect chkOrig{};
         Rect chkFixed{};
         Rect chkDiff{};
-        int visibleRows = 7;
+        int visibleRows = 8;
         float colTrackW = 106.f;
         float colTypeW = 42.f;
-        float colLatW = 72.f;
+        float colLatW = 70.f;
     };
 
     Layout computeLayout() const;
+    bool scrollbarThumb(const Layout& lay, float& outY, float& outH) const;
+    void setScrollFromTrackY(const Layout& lay, float y);
     WidgetId hitTest(float x, float y, const Layout& lay) const;
     std::string formatLat(int samples, double sr) const;
     void drawButton(IDrawContext& ctx, Rect r, const std::string& label, bool active,
                     bool isCrimsonHover, bool hovered, bool orangeActive, bool flashActive,
                     float fontSize = 7.8f) const;
+    void drawCollapseToggle(IDrawContext& ctx, Rect r, const std::string& title,
+                            bool expanded, bool hovered, bool leftAligned, float fontSize = 7.1f) const;
     void drawCheckbox(IDrawContext& ctx, Rect r, const std::string& label, bool checked,
                       UiColor accentCol, UiColor fillOnCol) const;
     void drawSpectrum(IDrawContext& ctx, const Layout& lay) const;
@@ -177,6 +201,9 @@ private:
     int viewW_ = kCollapsedWidth;
     int viewH_ = kHeight;
     int scrollOffset_ = 0;
+    float wheelAccum_ = 0.0f;
+    bool draggingScrollbar_ = false;
+    float scrollDragGrabY_ = 0.0f;
     WidgetId hoveredWidget_ = kNone;
     WidgetId flashWidget_ = kNone;
     std::chrono::steady_clock::time_point flashUntil_{};

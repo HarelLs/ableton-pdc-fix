@@ -1236,7 +1236,7 @@ class PDCFixerControlSurface(ControlSurface):
     def _handle_request(self, req):
         cmd = _safe_str(req.get("cmd", ""))
         if cmd == "ping_bridge":
-            return {"ok": True, "version": "0.2.4", "status": self._status,
+            return {"ok": True, "version": "0.3.0", "status": self._status,
                     "busy": bool(self._is_inserting or self._is_pinging)}
         if cmd == "stop":
             return self._cmd_stop()
@@ -1930,7 +1930,7 @@ class PDCFixerControlSurface(ControlSurface):
                                     "(AUTO ADD) so the test bursts never reach the speakers."]
             return False
         if any(_param_map(d).get("probeRounds") is None for n in model.nodes for d in n.plan["cls"]["all"]):
-            self._probe_warnings = ["Sidechain probe needs v0.2.4 listeners: click AUTO ADD LISTENERS once to "
+            self._probe_warnings = ["Sidechain probe needs v0.3.0 listeners: click AUTO ADD LISTENERS once to "
                                     "upgrade the older ones."]
             return False
         song = self.song()

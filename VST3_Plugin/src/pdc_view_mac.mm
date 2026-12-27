@@ -203,6 +203,22 @@ private:
     }
 }
 
+- (void)mouseDragged:(NSEvent*)event {
+    if (!_ui) return;
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (_ui->onMouseDrag(static_cast<float>(pt.x), static_cast<float>(pt.y))) {
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)mouseUp:(NSEvent*)event {
+    if (!_ui) return;
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (_ui->onMouseUp(static_cast<float>(pt.x), static_cast<float>(pt.y))) {
+        [self setNeedsDisplay:YES];
+    }
+}
+
 - (void)mouseMoved:(NSEvent*)event {
     if (!_ui) return;
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
@@ -220,7 +236,14 @@ private:
 
 - (void)scrollWheel:(NSEvent*)event {
     if (!_ui) return;
-    if (_ui->onMouseWheel(static_cast<float>([event scrollingDeltaY]))) {
+    const float raw = static_cast<float>([event scrollingDeltaY]);
+    float deltaRows = 0.0f;
+    if ([event hasPreciseScrollingDeltas]) {
+        deltaRows = raw / 14.0f;
+    } else if (raw != 0.0f) {
+        deltaRows = (raw > 0.0f) ? std::max(1.0f, raw) : std::min(-1.0f, raw);
+    }
+    if (_ui->onMouseWheel(deltaRows)) {
         [self setNeedsDisplay:YES];
     }
 }

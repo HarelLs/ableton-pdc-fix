@@ -71,7 +71,10 @@ void PdcMasterController::applyToModel(Steinberg::Vst::ParamID tag, Steinberg::V
 
 void PdcMasterController::syncUiFromModel() {
     if (!ui_) return;
-    model_.unitMs = ui_->model().unitMs; // UI-only toggle, not a parameter
+    const auto cur = ui_->model();
+    model_.unitMs = cur.unitMs;         // UI-only toggles, not host parameters
+    model_.showTracks = cur.showTracks;
+    model_.showLog = cur.showLog;
     ui_->setModel(model_);
 }
 

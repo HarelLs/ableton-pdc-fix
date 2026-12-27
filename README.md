@@ -1,11 +1,11 @@
-# PDCFIX (`v0.2.4`) — HL-Plugins
+# PDCFIX (`v0.3.0`) — HL-Plugins
 
 Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live 11 & 12** (Intro, Standard & Suite on **macOS & Windows**) — combining a dual-plugin zero-JUCE C++17 VST3 bundle (`HL-Plugins`: **`PDCFixer Listener`** + resizable **`PDCFixer Control`**) with an in-process **Ableton Python MIDI Remote Script** (`Remote_Script/PDCFixer`). Zero Max for Live dependency, zero admin privileges, zero open ports, and zero OS Accessibility prompts.
 
 ## Architecture (`HL-Plugins`)
 1. **`PDCFixer.vst3`** (Universal macOS `arm64 + x86_64` & Windows `x64`, vendor tag **`HL-Plugins`**):
    - **`PDCFixer Listener`**: Headless track listener (`createView() -> nullptr`) with a persisted `Position` (`Chain Start` / `Sync Point` / `Chain End`). It pings true black-box latency (stale pings are invalidated when devices change), reports missing latency to Ableton's PDC engine, and applies the exact sidechain alignment pads the Remote Script computes. Pads are real-time-safe delays whose buffers are allocated off the audio thread. With no pad, audio passes bit-exact (`0.0f` null, `0.0 rad` phase shift).
-   - **`PDCFixer Control`**: Drop onto your **Master** track for the freely resizable Matte Obsidian / Midnight Navy UI (`LOCK TO PLAYHEAD` / `SNAP TO BAR`, `AUTO ADD LISTENERS`, `ADD PRE-FX LISTENERS`, `PING ALL LISTENERS`, `SCAN`, `REMOVE ALL LISTENERS`, `STOP`, `BYPASS`, scrollable `Track | Type | Latency` table, and expandable `SHOW DIFF >` 4096-pt variable-resolution `ORIG / FIXED / DIFF` spectrum analyzer, `"fixed by HL"`). Zero audio latency, bit-exact passthrough.
+   - **`PDCFixer Control`**: Drop onto your **Master** track for the freely resizable Matte Obsidian / Midnight Navy UI (`LOCK TO PLAYHEAD` / `SNAP TO BAR`, `AUTO ADD LISTENERS`, `ADD PRE-FX LISTENERS`, `PING ALL LISTENERS`, `SCAN`, `REMOVE ALL LISTENERS`, `STOP`, `BYPASS`, collapsible **`LOG`**, **`CHANNELS`**, and **`DIFF`** sections with triangle toggle headers, draggable scrollbar + smooth mouse/trackpad scrolling on the `Track | Type | Latency` sidebar, and expandable 4096-pt variable-resolution `ORIG / FIXED / DIFF` spectrum analyzer, `"fixed by HL"`). Zero audio latency, bit-exact passthrough.
 2. **`Remote_Script/PDCFixer`** (Python 3 Control Surface):
    - Uses `Application.browser.load_item()` + `song.move_device()` directly inside Live over portless per-user local IPC (`0700`) — **no exposed TCP/UDP ports, no firewall prompts, no admin/sudo, no macOS Accessibility prompts, no Track 1 seed listener, and no `Cmd+C`/`Cmd+V` clipboard pasting**.
 
@@ -37,10 +37,11 @@ The Remote Script models the whole set as a latency graph (groups, returns via s
   - Row 1: `AUTO ADD LISTENERS` | `ADD PRE-FX LISTENERS`
   - Row 2: `PING ALL LISTENERS` | `SCAN`
   - Row 3: `REMOVE ALL LISTENERS` (crimson hover glow) | `STOP` (crimson hover glow)
-- **Table & Spectrum Diff Analyzer** *(drag any edge/corner to resize)*:
-  - `SHOW DIFF >` / `< HIDE DIFF` — expands the window (`528 px` ↔ `736 px`) to show a 4096-pt variable-resolution log-frequency analyzer (`0Hz`–`20k`, `0` to `-80 dBFS` scale, `+4.5 dB/oct` tilt) with 3 toggleable checkmark traces: `✓ ORIG` (White), `✓ FIXED` (Blue), and `✓ DIFF` (Orange).
-  - `BYPASS` — true 0-PDC A/B bypass (Signal Orange when active).
-  - `Track | Type | Latency` table — full labels (`PING`, `LOM`, `NONE`); click `Latency` to toggle `smp` ↔ `ms`, or click `Track`/`Type` to jump straight to that channel.
+- **Collapsible Panels, Channels Scrollbar & Spectrum Diff** *(drag any edge/corner to resize)*:
+  - **`▶ LOG` / `LOG ◀`**, **`▶ CHANNELS` / `CHANNELS ◀`**, and **`▶ DIFF` / `DIFF ◀`** — each panel collapses cleanly (forward triangle + title when closed; title + backwards triangle when open) and automatically resizes the window (`288×148` ultra-compact controls-only strip up to `736×172` full workstation view). `BYPASS` stays reachable in every state.
+  - **`Track | Type | Latency` sidebar** — full labels (`PING`, `LOM`, `NONE`); click `Latency` to toggle `smp` ↔ `ms`, click `Track`/`Type` to jump straight to that channel, and scroll via either the **draggable scrollbar** (click track to jump, drag thumb to scrub) or **mouse wheel / trackpad**.
+  - **`DIFF`** — shows the 4096-pt variable-resolution log-frequency analyzer (`0Hz`–`20k`, `0` to `-80 dBFS` scale, `+4.5 dB/oct` tilt) with 3 toggleable checkmark traces: `✓ ORIG` (White), `✓ FIXED` (Blue), and `✓ DIFF` (Orange).
+  - **`BYPASS`** — true 0-PDC A/B bypass (Signal Orange when active).
 
 ## Quick Install (Per-User, No Admin Required)
 Builds `PDCFixer.vst3` (`PDCFixer Listener` + `PDCFixer Control`), ad-hoc signs/clears quarantine on macOS, installs the VST3 and `JetBrainsMono-Medium.ttf` font into user-only directories, installs the Python Control Surface (`User Library/Remote Scripts/PDCFixer`), and cleans up any legacy M4L files.
@@ -97,7 +98,7 @@ clang++ -std=c++17 -O2 -Wall -Wextra -IVST3_Plugin/src \
 ```
 
 ### 2. Full VST3 Null-Audio, Phase-Shift, FFT & State Tests (`pdc_null_test`)
-- **What it checks:** Instantiates the compiled VST3 processors and controllers directly via the Steinberg SDK host (`15` tests): `0.0f` bit-exact null and `0.0 rad` phase shift across passthrough / BYPASS / Master Control, exact sample-delayed impulse alignment, Sync Point bar-wrap live tempo tracking, UI-thread `restartComponent(kLatencyChanged)` notification (never from the audio thread), v1–v5 state migration, probe audio burst/muting behavior, and FFT analyzer accuracy.
+- **What it checks:** Instantiates the compiled VST3 processors and controllers directly via the Steinberg SDK host (`16` tests): `0.0f` bit-exact null and `0.0 rad` phase shift across passthrough / BYPASS / Master Control, exact sample-delayed impulse alignment, Sync Point bar-wrap live tempo tracking, UI-thread `restartComponent(kLatencyChanged)` notification (never from the audio thread), v1–v5 state migration, probe audio burst/muting behavior, FFT analyzer accuracy, and `MasterUiController` collapsible panels, scrollbar dragging, and mouse-wheel scrolling.
 - **Run:**
 ```bash
 cmake --build VST3_Plugin/build-mac --target pdc_null_test && ./VST3_Plugin/build-mac/pdc_null_test

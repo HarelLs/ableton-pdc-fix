@@ -182,8 +182,24 @@ LRESULT CALLBACK MasterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 const float x = static_cast<float>(GET_X_LPARAM(lParam)) / st->scale;
                 const float y = static_cast<float>(GET_Y_LPARAM(lParam)) / st->scale;
                 if (st->ui->onMouseDown(x, y)) {
+                    if (st->ui->isDraggingScrollbar()) SetCapture(hwnd);
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (st && st->ui) {
+                if (GetCapture() == hwnd) ReleaseCapture();
+                const float x = static_cast<float>(GET_X_LPARAM(lParam)) / st->scale;
+                const float y = static_cast<float>(GET_Y_LPARAM(lParam)) / st->scale;
+                if (st->ui->onMouseUp(x, y)) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (st && st->ui && st->ui->onMouseUp(-1.0f, -1.0f)) {
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         case WM_MOUSEMOVE:
@@ -195,7 +211,10 @@ LRESULT CALLBACK MasterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 }
                 const float x = static_cast<float>(GET_X_LPARAM(lParam)) / st->scale;
                 const float y = static_cast<float>(GET_Y_LPARAM(lParam)) / st->scale;
-                if (st->ui->onMouseMove(x, y)) {
+                const bool changed = ((wParam & MK_LBUTTON) && st->ui->isDraggingScrollbar())
+                                         ? st->ui->onMouseDrag(x, y)
+                                         : st->ui->onMouseMove(x, y);
+                if (changed) {
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
             }

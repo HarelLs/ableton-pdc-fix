@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.0 (2026-12-27)
+- **Collapsible UI panels (`pdc_master_ui.*`, `pdc_master_controller.cpp`)**:
+  - Added collapsible **`LOG`**, **`CHANNELS`**, and **`DIFF`** panels with geometric triangle toggles (`▶ TITLE` when collapsed, `TITLE ◀` when open) that dynamically resize the plugin window (`288×148` controls-only strip up to `736×172` full view) while keeping `BYPASS` and all toggles accessible in every state.
+  - Collapsed `LOG` bar keeps a compact at-a-glance `On / Miss / Max` readout on the right.
+- **Interactive Channels Scrollbar & Smooth Mouse/Trackpad Scroll (`pdc_master_ui.*`, `pdc_view_mac.mm`, `pdc_view_win.cpp`)**:
+  - Upgraded the `Track | Type | Latency` sidebar scrollbar (`12 px` wide with hover/drag highlights) to support click-to-jump and click-and-drag thumb scrubbing across macOS (`mouseDragged:`/`mouseUp:`) and Windows (`WM_LBUTTONUP`/`SetCapture`/`ReleaseCapture`).
+  - Added smooth fractional accumulation in `onMouseWheel` so macOS trackpads (`hasPreciseScrollingDeltas`) and Windows precision touchpads scroll smoothly while discrete mouse wheels step cleanly per notch.
+- **Version bump to `0.3.0`** across VST3 factory (`pdc_entry.cpp`), `CMakeLists.txt`, Remote Script bridge, and docs, plus automated UI unit test (#16 in `test_null_audio.cpp`).
+
 ## v0.2.4 (2026-12-27)
 - **Sidechain probe: finds keys picked in Live's plug-in sidechain panel** (any VST/AU, e.g. Pro-C 3, kHs Compactor, Trackspacer). Live's API hides those keys and Live doesn't line them up (checked in v0.2.3), so PING ALL now finds them by listening:
   - **Listener (`sidechain_probe.h`, `pdc_processor.*`, `pdc_controller.cpp`, `pdc_ids.h`)**: new `Probe Rounds` / `Probe Code` / `Probe Result` / `Listener ID` / `Probe Key` parameters (state v5; v1–v4 sets load unchanged). During a probe a Chain Start replaces its input with −18 dBFS noise. A Chain End sends an 80 ms broadband burst (+6 dBFS RMS, so it crosses even a 0 dB threshold and gets through sidechain EQ/HPF) in its coded rounds, is silent otherwise (so the Master's End keeps the speakers quiet), and reports in which rounds its input level dipped by ≥ 3 dB (ducker) or rose by ≥ 10 dB (gate; a ducker's release recovery stays below that). Both thresholds widen on chains whose level wobbles. Rounds are 0.7 s, every listener runs them on its own sample clock, and the measuring windows tolerate start jitter of a few blocks. Real-time safe: no allocation, locks or I/O.
