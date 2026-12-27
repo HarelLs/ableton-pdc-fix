@@ -19,7 +19,7 @@ BEGIN_FACTORY_DEF("HL-Plugins",
                stringPluginName,
                Vst::kDistributable,
                Vst::PlugType::kFxTools,
-               "0.2.3",
+               "0.2.4",
                kVstVersionString,
                PdcFixer::PdcFixerProcessor::createInstance)
 
@@ -29,7 +29,7 @@ BEGIN_FACTORY_DEF("HL-Plugins",
                stringPluginName "Controller",
                0,
                "",
-               "0.2.3",
+               "0.2.4",
                kVstVersionString,
                PdcFixer::PdcFixerController::createInstance)
 
@@ -40,7 +40,7 @@ BEGIN_FACTORY_DEF("HL-Plugins",
                stringMasterName,
                Vst::kDistributable,
                Vst::PlugType::kFxTools,
-               "0.2.3",
+               "0.2.4",
                kVstVersionString,
                PdcFixer::PdcMasterProcessor::createInstance)
 
@@ -50,7 +50,7 @@ BEGIN_FACTORY_DEF("HL-Plugins",
                stringMasterName "Controller",
                0,
                "",
-               "0.2.3",
+               "0.2.4",
                kVstVersionString,
                PdcFixer::PdcMasterController::createInstance)
 

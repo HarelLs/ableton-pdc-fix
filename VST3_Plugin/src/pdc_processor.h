@@ -3,6 +3,7 @@
 #include "delay_line.h"
 #include "pdc_hub.h"
 #include "pdc_ids.h"
+#include "sidechain_probe.h"
 #include "public.sdk/source/vst/vstaudioeffect.h"
 
 #include <atomic>
@@ -47,6 +48,10 @@ private:
     std::atomic<bool> hasDirectDelay_{false};
     std::atomic<int> position_{0};      // Position (ChainEnd / ChainStart / SyncPoint)
     std::atomic<int> reportedPdc_{0};   // latency reported to DAW via getLatencySamples()
+    std::atomic<int> probeRounds_{0};   // sidechain probe: rounds requested by the Remote Script (0 = idle)
+    std::atomic<int> probeCode_{0};     // Chain End: bit r = send a burst in round r
+    std::atomic<int> listenerId_{0};    // stable ID assigned by the Remote Script (persisted)
+    std::atomic<int> probeKey_{0};      // Sync Point: Listener ID of its key track's Chain End (persisted)
 
     int registeredRole_ = -1;
     int registeredChannel_ = -1;
@@ -56,6 +61,9 @@ private:
     float fadeGain_ = 1.0f;
     double sampleRate_ = 48000.0;
     StereoDelayLine delayLine_;
+    SidechainProbe probe_;              // audio thread only
+    int probeRoundsSeen_ = 0;
+    int lastPublishedProbe_ = -1;
     std::shared_ptr<LatencyMailbox> mailbox_;
     int64_t mailboxToken_ = 0;
 };

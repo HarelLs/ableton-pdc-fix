@@ -781,6 +781,71 @@ int main() {
         }
     }
 
+    // 15. Sidechain probe: a Chain Start plays steady noise, a Chain End bursts only in its coded rounds and is
+    //     silent otherwise (until the probe ends), then passes audio bit-exactly again. Listener ID and Probe
+    //     Key survive the v5 state round trip into the controller.
+    {
+        hub.resetAll();
+        const int n = 512;
+        const int period = PdcFixer::SidechainProbe::timing(48000.0, 0).period;
+        const int rounds = 2;
+        std::vector<float> zL(n, 0.0f), zR(n, 0.0f), sigL(n), sigR(n), oL(n), oR(n);
+        fillTestAudio(sigL, sigR, n, 0);
+
+        PdcFixer::PdcFixerProcessor start;
+        setupProc(start);
+        SimpleParamChanges sp;
+        sp.add(PdcFixer::kParamRole, 0.5);
+        sp.add(PdcFixer::kParamPosition, 0.5);
+        sp.add(PdcFixer::kParamProbeRounds, static_cast<double>(rounds) / PdcFixer::kMaxProbeRounds);
+        runBlock(start, sigL.data(), sigR.data(), oL.data(), oR.data(), n, &sp, false);
+        double startEnergy = 0.0;
+        for (int i = 0; i < n; ++i) startEnergy += oL[i] * oL[i];
+        CHECK(startEnergy > 0.5 && oL[0] != sigL[0]);  // noise replaces the input
+        CHECK(start.getLatencySamples() == 0);
+
+        PdcFixer::PdcFixerProcessor end;
+        setupProc(end);
+        SimpleParamChanges ep;
+        ep.add(PdcFixer::kParamRole, 0.0);
+        ep.add(PdcFixer::kParamPosition, 0.0);
+        ep.add(PdcFixer::kParamListenerId, 4242.0 / PdcFixer::kMaxListenerId);
+        ep.add(PdcFixer::kParamProbeKey, 77.0 / PdcFixer::kMaxListenerId);
+        ep.add(PdcFixer::kParamProbeCode, 1.0 / PdcFixer::kMaxProbeMask);  // burst in round 0 only
+        ep.add(PdcFixer::kParamProbeRounds, static_cast<double>(rounds) / PdcFixer::kMaxProbeRounds);
+        double roundEnergy[3] = {0, 0, 0};
+        const int blocks = (rounds * period) / n + 4;
+        for (int b = 0; b < blocks; ++b) {
+            runBlock(end, sigL.data(), sigR.data(), oL.data(), oR.data(), n, (b == 0) ? &ep : nullptr, false);
+            for (int i = 0; i < n; ++i) {
+                const int r = std::min(2, (b * n + i) / period);
+                roundEnergy[r] += static_cast<double>(oL[i]) * oL[i];
+            }
+        }
+        CHECK(roundEnergy[0] > 1.0);   // the burst
+        CHECK(roundEnergy[1] == 0.0);  // silent: not this key's round, and the input is never passed through
+        CHECK(roundEnergy[2] == 0.0);  // schedule over, probe still requested: stays silent
+
+        SimpleParamChanges stop;
+        stop.add(PdcFixer::kParamProbeRounds, 0.0);
+        runBlock(end, sigL.data(), sigR.data(), oL.data(), oR.data(), n, &stop, false);
+        for (int i = 0; i < n; ++i) CHECK(oL[i] == sigL[i] && oR[i] == sigR[i]);
+
+        VecStream v5;
+        CHECK(end.getState(&v5) == Steinberg::kResultOk);
+        v5.rewind();
+        Steinberg::IPtr<Steinberg::Vst::HostApplication> host = Steinberg::owned(new Steinberg::Vst::HostApplication());
+        auto* ctrl = new PdcFixer::PdcFixerController();
+        CHECK(ctrl->initialize(host.get()) == Steinberg::kResultOk);
+        CHECK(ctrl->setComponentState(&v5) == Steinberg::kResultOk);
+        CHECK(std::llround(ctrl->getParamNormalized(PdcFixer::kParamListenerId) * PdcFixer::kMaxListenerId) == 4242);
+        CHECK(std::llround(ctrl->getParamNormalized(PdcFixer::kParamProbeKey) * PdcFixer::kMaxListenerId) == 77);
+        CHECK(ctrl->terminate() == Steinberg::kResultOk);
+        ctrl->release();
+        CHECK(start.terminate() == Steinberg::kResultOk);
+        CHECK(end.terminate() == Steinberg::kResultOk);
+    }
+
     std::cout << "ALL PDCFIXER VST3 NULL AUDIO & PHASE-SHIFT TESTS PASSED (0.0f BIT-EXACT, 0.0 rad)!" << std::endl;
     return 0;
 }

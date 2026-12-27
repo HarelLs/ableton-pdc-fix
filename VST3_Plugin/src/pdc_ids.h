@@ -25,7 +25,13 @@ enum ParamIds : Steinberg::Vst::ParamID {
     kParamMeasuredLatency = 106,  // Read-only output (0..240000 samples)
     kParamPreLatency = 107,       // 0..240000 samples (End: pre-Start LOM latency; Sync Point: upstream offset)
     kParamDirectDelay = 108,      // 0..262143 samples — exact Align Delay pushed by the Remote Script
-    kParamPosition = 109          // 0 = Chain End, 1 = Chain Start, 2 = Sync Point (before a sidechain/synced device)
+    kParamPosition = 109,         // 0 = Chain End, 1 = Chain Start, 2 = Sync Point (before a sidechain/synced device)
+    // Sidechain probe (finds keys picked in Live's plug-in sidechain panel, which the API hides)
+    kParamProbeRounds = 110,      // 0 = idle, N = run N rounds (the last one is a silent control round)
+    kParamProbeCode = 111,        // Chain End: bit r set = send a burst in round r
+    kParamProbeResult = 112,      // Chain End output: bit r set = its input level reacted in round r
+    kParamListenerId = 113,       // stable ID assigned by the Remote Script (persisted)
+    kParamProbeKey = 114          // Sync Point: Listener ID of the key track's Chain End (persisted)
 };
 
 enum MasterParamIds : Steinberg::Vst::ParamID {
@@ -44,8 +50,11 @@ constexpr int kMaxManualLatency = 240000;
 // A ping can't tell latency from a 100%-wet delay echo or reverb pre-delay (measured in Live: a Delay return
 // "measured" 11025 smp). Pings claiming more unreported latency than this are ignored (LOM is used instead).
 constexpr int kMaxPingUnreported = 2048;
+constexpr int kMaxProbeRounds = 16;     // mirrors MAX_PROBE_ROUNDS in the Remote Script
+constexpr int kMaxProbeMask = 65535;    // one bit per round
+constexpr int kMaxListenerId = 65535;
 constexpr uint32_t kStateMagic = 0x50444346;       // 'PDCF'
-constexpr uint32_t kStateVersion = 4;              // v4: Position + Align Delay is an applied delay
+constexpr uint32_t kStateVersion = 5;              // v4: Position + Align Delay is an applied delay; v5: Listener ID + Probe Key
 constexpr uint32_t kMasterStateMagic = 0x50444D53; // 'PDMS'
 constexpr uint32_t kMasterStateVersion = 1;
 

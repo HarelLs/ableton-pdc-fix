@@ -1,5 +1,6 @@
 #include "../src/delay_line.h"
 #include "../src/pdc_hub.h"
+#include "../src/sidechain_probe.h"
 
 #include <cassert>
 #include <cmath>
@@ -153,6 +154,50 @@ int main() {
             assert(valid == (i >= 3));
             if (valid) assert(oL == static_cast<float>(i - 2));
         }
+    }
+
+    // Sidechain probe: two keys fire coded bursts in the same rounds; a ducker keyed by key B reacts only in
+    // B's rounds, so the End's result spells B's code. Round 3 is the silent control round.
+    {
+        using PdcFixer::SidechainProbe;
+        const double sr = 48000.0;
+        const int rounds = 4;
+        const int codeA = 0b011, codeB = 0b110, n = 256;
+        SidechainProbe startT, endT, keyA, keyB;
+        startT.start(rounds, sr, 0);
+        endT.start(rounds, sr, 0);
+        keyA.start(rounds, sr, 0);
+        keyB.start(rounds, sr, 0);
+        const int period = endT.timingInfo().period;
+        std::vector<float> nL(n), nR(n), aL(n), aR(n), bL(n), bR(n), zero(n, 0.0f), dL(n), dR(n);
+        double env = 0.0, energyB[4] = {0, 0, 0, 0};
+        long long pos = 0;
+        while (endT.active()) {
+            startT.renderNoise(nL.data(), nR.data(), n);
+            keyA.processEnd(zero.data(), zero.data(), aL.data(), aR.data(), n, codeA);
+            keyB.processEnd(zero.data(), zero.data(), bL.data(), bR.data(), n, codeB);
+            for (int i = 0; i < n; ++i, ++pos) {
+                const int r = static_cast<int>(pos / period);
+                if (r < 4) energyB[r] += static_cast<double>(bL[i]) * bL[i];
+                env = std::max(static_cast<double>(std::fabs(bL[i])), env * 0.9995);  // fast attack, ~80 ms hold
+                const float gain = env > 0.1 ? 0.25f : 1.0f;                          // -12 dB while keyed
+                dL[i] = nL[i] * gain;
+                dR[i] = nR[i] * gain;
+            }
+            endT.processEnd(dL.data(), dR.data(), dL.data(), dR.data(), n, 0);  // in-place, like Live
+            for (int i = 0; i < n; ++i) assert(dL[i] == 0.0f && dR[i] == 0.0f);   // a non-key End stays silent
+        }
+        assert(energyB[0] == 0.0 && energyB[1] > 1.0 && energyB[2] > 1.0 && energyB[3] == 0.0);
+        assert(endT.result() == codeB);
+        assert(keyA.result() == 0);  // no chain noise reached the key Ends: nothing to react to
+
+        // Decision rule: dips and gate openings count; ordinary level wobble does not
+        assert(SidechainProbe::reacted(1e-3, 0.9e-3, 1.1e-3, 0.2e-3, 1.0e-3));    // -7 dB dip
+        assert(!SidechainProbe::reacted(1e-3, 0.9e-3, 1.1e-3, 0.8e-3, 1.2e-3));   // within the wobble
+        assert(SidechainProbe::reacted(0.0, 0.0, 0.0, 0.0, 1e-3));                // closed gate opened
+        assert(!SidechainProbe::reacted(1e-3, 0.5e-3, 2e-3, 0.4e-3, 2.2e-3));     // noisy chain: threshold widens
+        assert(!SidechainProbe::reacted(1e-3, 0.95e-3, 1.05e-3, 0.9e-3, 4e-3));   // +6 dB: a ducker's release
+        assert(SidechainProbe::reacted(1e-4, 0.95e-4, 1.05e-4, 0.9e-4, 2e-3));    // +13 dB: a gate opened
     }
 
     std::cout << "ALL PDCFIXER VST3 CORE TESTS PASSED!" << std::endl;

@@ -23,7 +23,10 @@
 from __future__ import absolute_import, division, unicode_literals
 
 import json
+import math
+import itertools
 import os
+import random
 import time
 
 try:
@@ -60,6 +63,11 @@ MAX_MANUAL_LAT = 240000
 MAX_DELAY_SAMPLES = 262143
 MAX_PING_UNREPORTED = 2048  # mirrors kMaxPingUnreported in pdc_ids.h
 AUTO_SOLVE_INTERVAL_S = 2.0
+MAX_PROBE_ROUNDS = 16       # mirrors kMaxProbeRounds in pdc_ids.h (incl. the silent warm-up and control rounds)
+MAX_PROBE_MASK = 65535
+MAX_LISTENER_ID = 65535
+PROBE_ROUND_S = 0.7         # mirrors SidechainProbe::kRoundSec in sidechain_probe.h
+TICK_S = 0.1                # Live's schedule_message tick
 
 LISTENER_NAME = "PDCFixer Listener"
 CONTROL_NAME = "PDCFixer Control"
@@ -235,6 +243,16 @@ def _param_map(dev):
                 out["grid"] = p
             elif pn == "position":
                 out["position"] = p
+            elif pn == "probe rounds":
+                out["probeRounds"] = p
+            elif pn == "probe code":
+                out["probeCode"] = p
+            elif pn == "probe result":
+                out["probeResult"] = p
+            elif pn == "listener id":
+                out["listenerId"] = p
+            elif pn == "probe key":
+                out["probeKey"] = p
             elif "manual" in pn:
                 out["manualLat"] = p
             elif "ping" in pn:
@@ -464,6 +482,106 @@ def _is_time_critical(dev, info):
     if _is_instrument_device(dev):
         return False  # a listener can never sit in front of an instrument
     return bool(info["sc"]) or info["synced"] is not None
+
+
+# -----------------------------------------------------------------------------
+# Sidechain probe (keys picked in Live's plug-in sidechain panel are hidden from the API)
+# -----------------------------------------------------------------------------
+
+def _comb(n, k):
+    if k < 0 or k > n:
+        return 0
+    r = 1
+    for i in range(1, k + 1):
+        r = r * (n - k + i) // i
+    return r
+
+
+def _probe_codes(n):
+    """(rounds, weight, codes) for n key tracks. All keys burst at once; key i bursts in the rounds of
+    codes[i]. One-hot when that needs no more rounds, else every w-of-L pattern (w = L // 2): equal weight
+    makes a chain that reacts to two keys (or to noise) stand out instead of decoding to a wrong key."""
+    if n <= 0:
+        return 0, 1, []
+    rounds = 1
+    while _comb(rounds, rounds // 2) < n:
+        rounds += 1
+    if n <= rounds:
+        return n, 1, [1 << i for i in range(n)]
+    weight = rounds // 2
+    codes = []
+    for combo in itertools.combinations(range(rounds), weight):
+        codes.append(sum(1 << b for b in combo))
+        if len(codes) == n:
+            break
+    return rounds, weight, codes
+
+
+def _probe_decode(obs, rounds, weight, codes, exclude=()):
+    """(key indices, problem) from the rounds a chain reacted in. problem: None (clean), 'unstable' (it also
+    reacted in the silent control round) or 'ambiguous' (not exactly one code: several keys, or a missed /
+    extra reaction - the candidates are then re-tested one at a time)."""
+    if obs & (1 << rounds):
+        return [], "unstable"
+    obs &= (1 << rounds) - 1
+    if obs == 0:
+        return [], None
+    inside = [i for i, c in enumerate(codes) if i not in exclude and (c & ~obs) == 0]
+    if weight == 1:
+        return inside, None
+    exact = [i for i in inside if codes[i] == obs]
+    if bin(obs).count("1") == weight and len(exact) == 1:
+        return exact, None
+    covering = [i for i, c in enumerate(codes) if i not in exclude and (obs & ~c) == 0]
+    return sorted(set(inside) | set(covering)), "ambiguous"
+
+
+def _routes_out_of_live(track):
+    """True when a track's output leaves Live directly (Ext. Out), so a probe burst there would be heard."""
+    try:
+        ort = getattr(track, "output_routing_type", None)
+        if ort is None:
+            return False
+        if "external" in _safe_str(getattr(ort, "category", "")).lower():
+            return True
+        return _safe_str(getattr(ort, "display_name", "")).strip().lower().startswith("ext")
+    except Exception:
+        return True
+
+
+def _is_instrument_like(dev):
+    try:
+        return int(getattr(dev, "type", 2)) == 1
+    except Exception:
+        return False
+
+
+def _probe_hidden_devices(devs, cls, ext_keys):
+    """Devices between the Start and End whose sidechain key Live's API can't show: plug-ins (and Glue /
+    Gate / Multiband / Auto Filter with S/C on) with no LOM routing and no Audio To key."""
+    out = []
+    started = False
+    for d in devs:
+        if _is_pdc_listener(d):
+            if _same(d, cls["end"]):
+                break
+            if _same(d, cls["start"]):
+                started = True
+            continue
+        if not started or _is_pdc_master(d) or _is_instrument_like(d):
+            continue
+        if _sidechain_sources(d) or _obj_key(d) in ext_keys:
+            continue
+        is_plugin = "plugin" in _safe_str(getattr(d, "class_name", "")).lower()
+        if is_plugin or _tc_info(d, {})["hidden"]:
+            out.append(d)
+    return out
+
+
+def _probe_pick_device(devs):
+    """The probe tells which track keys a chain, not which device: prefer a known sidechain plug-in."""
+    named = [d for d in devs if _is_hidden_key_sidechain(d)]
+    return (named or devs)[0], len(devs) > 1
 
 
 def _collect_ext_keys(tracks):
@@ -709,6 +827,7 @@ class LatencyModel(object):
         self.drifting = 0
         self.pad_by_track = {}
         self._upstream_cache = {}
+        self.probe_ids = {}   # device key -> Listener ID of its probed key's Chain End (saved on the Sync Point)
 
     # ---- graph helpers ---------------------------------------------------------
     def _bar(self, latency):
@@ -855,7 +974,8 @@ class LatencyModel(object):
                 t = node.sync_tc.get(lk)
                 if t is None:
                     if record:
-                        self.listener_params[lk] = {"pos": POS_SYNC, "manual": seg_lom, "pre": 0, "align": 0, "mode": 0}
+                        self.listener_params[lk] = {"pos": POS_SYNC, "manual": seg_lom, "pre": 0, "align": 0, "mode": 0,
+                                                    "probeKey": 0}
                     continue
                 tc_dev, info = node.plan["tcs"][t]
                 need = 0
@@ -908,6 +1028,7 @@ class LatencyModel(object):
                         "pos": POS_SYNC, "manual": seg_lom,
                         "pre": max(0, run - seg_lom) + (info["synced"] or 0) if bar_wrap else 0,
                         "align": q, "mode": 1 if bar_wrap else 0,
+                        "probeKey": self.probe_ids.get(_obj_key(tc_dev), 0),
                     }
                 pads += delay
                 run += delay
@@ -947,6 +1068,14 @@ class PDCFixerControlSurface(ControlSurface):
         self._last_solve_ts = 0.0
         # listener key -> POS_* decided by this script (see _classify_listeners)
         self._intended = {}
+        # Chain End key -> Listener ID, re-asserted if Live resets a fresh plug-in (see _ensure_listener_ids)
+        self._listener_ids = {}
+        # Sidechain probe results: device key -> (key track, key End Listener ID); _probe_done holds every
+        # device this session's probe tested (its result, even "no key", wins over a Probe Key saved earlier)
+        self._probed = {}
+        self._probe_done = set()
+        self._probe_warnings = []
+        self._probe = None
 
         self._pdc_browser_item = None
         self._insert_steps = []
@@ -1107,7 +1236,7 @@ class PDCFixerControlSurface(ControlSurface):
     def _handle_request(self, req):
         cmd = _safe_str(req.get("cmd", ""))
         if cmd == "ping_bridge":
-            return {"ok": True, "version": "0.2.3", "status": self._status,
+            return {"ok": True, "version": "0.2.4", "status": self._status,
                     "busy": bool(self._is_inserting or self._is_pinging)}
         if cmd == "stop":
             return self._cmd_stop()
@@ -1174,6 +1303,8 @@ class PDCFixerControlSurface(ControlSurface):
         return {"ok": True, "tracks": tracks, "status": self._status}
 
     def _cmd_stop(self):
+        self._probe_stop_params()
+        self._probe = None
         self._is_inserting = False
         self._is_pinging = False
         self._insert_steps = []
@@ -1219,6 +1350,10 @@ class PDCFixerControlSurface(ControlSurface):
         for entry in self._get_target_tracks(True, True, False):
             delete_from_container(entry["track"])
         self._intended = {}
+        self._listener_ids = {}
+        self._probed = {}
+        self._probe_done = set()
+        self._probe_warnings = []
 
         self._status = "Removed %d PDCFixer Listener VST3(s)." % removed[0]
         res = self._cmd_scan(mode=mode, bypass=bypass)
@@ -1257,11 +1392,82 @@ class PDCFixerControlSurface(ControlSurface):
                     pass
         return 48000.0
 
+    def _ensure_listener_ids(self, entries):
+        """Every Chain End gets a stable, unique Listener ID: a Sync Point saves its probed key as that ID."""
+        ends = []
+        for e in entries:
+            cls = _classify_listeners(list(getattr(e["track"], "devices", []) or []), self._intended)
+            if cls["end"] is not None:
+                ends.append(cls["end"])
+        used = set()
+        pending = []
+        for d in ends:
+            p = _param_map(d).get("listenerId")
+            if p is None:
+                continue
+            k = _obj_key(d)
+            cur = _param_samples(p, MAX_LISTENER_ID)
+            want = self._listener_ids.get(k)
+            if want and want not in used:
+                if cur != want:
+                    _set_samples(p, want, MAX_LISTENER_ID)  # Live reset a fresh listener: re-assert
+                used.add(want)
+            elif cur > 0 and cur not in used:
+                self._listener_ids[k] = cur
+                used.add(cur)
+            else:
+                pending.append((k, p))  # new, or a duplicated track's copy
+        for k, p in pending:
+            lid = random.randint(1, MAX_LISTENER_ID)
+            while lid in used:
+                lid = random.randint(1, MAX_LISTENER_ID)
+            used.add(lid)
+            self._listener_ids[k] = lid
+            _set_samples(p, lid, MAX_LISTENER_ID)
+
+    def _sidechain_keys(self, entries):
+        """Keys the LOM can't show: Audio To routing plus keys found by the sidechain probe (this session's
+        results, else the Probe Key saved on the Sync Point in front of the plug-in). Returns
+        (device key -> [(key track, tap)], device key -> key End Listener ID)."""
+        ext = _collect_ext_keys([e["track"] for e in entries])
+        by_id = {}
+        for e in entries:
+            for d in list(getattr(e["track"], "devices", []) or []):
+                if _is_pdc_listener(d):
+                    lid = _param_samples(_param_map(d).get("listenerId"), MAX_LISTENER_ID)
+                    if lid > 0 and lid not in by_id:
+                        by_id[lid] = e["track"]
+        ids = {}
+        for e in entries:
+            devs = list(getattr(e["track"], "devices", []) or [])
+            for i, d in enumerate(devs):
+                if not _is_pdc_listener(d):
+                    continue
+                pk = _param_samples(_param_map(d).get("probeKey"), MAX_LISTENER_ID)
+                if pk <= 0 or pk not in by_id:
+                    continue
+                nxt = next((x for x in devs[i + 1:] if not _is_pdc_listener(x)), None)
+                if nxt is None:
+                    continue
+                dk = _obj_key(nxt)
+                if dk in self._probe_done or dk in ext:
+                    continue
+                ext[dk] = [(by_id[pk], "Post FX")]
+                ids[dk] = pk
+        live = set(_obj_key(e["track"]) for e in entries)
+        for dk, (trk, lid) in self._probed.items():
+            if dk not in ext or dk in ids:
+                if _obj_key(trk) in live:
+                    ext[dk] = [(trk, "Post FX")]
+                    ids[dk] = lid
+        return ext, ids
+
     def _build_model(self, mode, relayout):
         song = self.song()
         entries = self._all_entries()
-        tracks = [e["track"] for e in entries]
-        ext_keys = _collect_ext_keys(tracks)
+        if not self._is_inserting:
+            self._ensure_listener_ids(entries)
+        ext_keys, probe_ids = self._sidechain_keys(entries)
 
         nodes = []
         for i, entry in enumerate(entries):
@@ -1325,6 +1531,7 @@ class PDCFixerControlSurface(ControlSurface):
 
         tempo, num, den = self._song_timing()
         model = LatencyModel(nodes, mode, tempo, self._sample_rate_guess(nodes), num, den)
+        model.probe_ids = probe_ids
         model.solve()
         # Remember every listener's identity (also prunes deleted devices); _push_listener_params then
         # re-asserts any parameter Live has reset.
@@ -1355,6 +1562,8 @@ class PDCFixerControlSurface(ControlSurface):
                     _set_samples(pm.get("manualLat"), lp["manual"], MAX_MANUAL_LAT)
                     _set_samples(pm.get("preLat"), lp["pre"], MAX_MANUAL_LAT)
                     _set_samples(pm.get("alignDelay"), lp["align"], MAX_DELAY_SAMPLES)
+                if "probeKey" in lp:
+                    _set_samples(pm.get("probeKey"), lp["probeKey"], MAX_LISTENER_ID)
                 _set_param_norm(pm.get("role"), role)
 
     def _cmd_scan(self, mode=0, bypass=0, with_returns=True, with_master=True, skip_groups=False):
@@ -1400,7 +1609,7 @@ class PDCFixerControlSurface(ControlSurface):
                 scan_max_lat = max(scan_max_lat, model.out(node))
 
         ordered = [r for r in rows if r["type"] != "NONE"] + [r for r in rows if r["type"] == "NONE"]
-        warnings = list(model.warnings)
+        warnings = list(model.warnings) + list(self._probe_warnings)
         for node in model.nodes:
             if node.ping_rejected:
                 warnings.append("Ping on '%s' measured %d smp more than Live reports - ignored (echo/reverb tail?)." % (
@@ -1479,13 +1688,13 @@ class PDCFixerControlSurface(ControlSurface):
             self._status = "PDCFixer Listener VST3 not found in Live Browser (rescan plugins in Preferences)."
             return {"ok": False, "error": self._status, "status": self._status}
 
-        all_tracks = [e["track"] for e in self._all_entries()]
-        ext_keys = _collect_ext_keys(all_tracks)
+        ext_keys = self._sidechain_keys(self._all_entries())[0]
         entries = self._get_target_tracks(with_returns, with_master, skip_groups)
         steps = []
         end_total = 0
         start_total = 0
         sync_total = 0
+        upgrade_total = 0
 
         for entry in entries:
             tr = entry["track"]
@@ -1509,6 +1718,14 @@ class PDCFixerControlSurface(ControlSurface):
             for _d in plan["missing"]:
                 steps.append({"track": tr, "role": "sync"})
                 sync_total += 1
+            # Live restores a saved plug-in with the parameters it had when the set was saved, so listeners from
+            # before v0.2.4 never show the probe parameters: replace them (same role; the layout re-places them).
+            for d in cls["all"]:
+                if _param_map(d).get("probeRounds") is None:
+                    pos = self._intended.get(_obj_key(d), _listener_position(d))
+                    steps.append({"track": tr, "role": {POS_START: "start", POS_SYNC: "sync"}.get(pos, "end"),
+                                  "replace": d})
+                    upgrade_total += 1
 
         if not steps:
             self._status = "All audio tracks already have PDCFixer Listener VST3!"
@@ -1520,6 +1737,7 @@ class PDCFixerControlSurface(ControlSurface):
         self._insert_end_total = end_total
         self._insert_start_total = start_total
         self._insert_sync_total = sync_total
+        self._insert_upgrade_total = upgrade_total
         self._insert_mode = mode
         self._insert_bypass = bypass
         self._is_inserting = True
@@ -1567,8 +1785,14 @@ class PDCFixerControlSurface(ControlSurface):
                 pm = _param_map(added[-1])
                 _set_param_norm(pm.get("position"), _POS_NORM[pos], force=True)
                 _set_param_norm(pm.get("role"), ROLE_START if pos == POS_START else ROLE_END)
-            all_tracks = [e["track"] for e in self._all_entries()]
-            _layout_track(song, tr, _collect_ext_keys(all_tracks), self._intended)
+                old = step.get("replace")
+                if old is not None:
+                    for i, x in enumerate(list(getattr(tr, "devices", []))):
+                        if _same(x, old):
+                            tr.delete_device(i)
+                            break
+                    self._intended.pop(_obj_key(old), None)
+            _layout_track(song, tr, self._sidechain_keys(self._all_entries())[0], self._intended)
             self._status = "Inserting listeners (%d left)..." % len(self._insert_steps)
         except Exception as exc:
             self._status = "Insert error: %s" % _safe_str(exc)
@@ -1586,6 +1810,8 @@ class PDCFixerControlSurface(ControlSurface):
         status = "Inserted %d End + %d Start + %d Sync Point VST3(s)." % (
             getattr(self, "_insert_end_total", 0), getattr(self, "_insert_start_total", 0),
             getattr(self, "_insert_sync_total", 0))
+        if getattr(self, "_insert_upgrade_total", 0):
+            status += " Upgraded %d older listener(s)." % self._insert_upgrade_total
         res = self._cmd_scan(mode=getattr(self, "_insert_mode", 0), bypass=getattr(self, "_insert_bypass", 0))
         self._status = status
         res["status"] = status
@@ -1636,10 +1862,9 @@ class PDCFixerControlSurface(ControlSurface):
         if not self._is_pinging:
             return
         if not self._ping_devices:
-            self._is_pinging = False
-            res = self._cmd_scan(mode=getattr(self, "_ping_mode", 0), bypass=getattr(self, "_ping_bypass", 0))
-            self._write_response(seq=max(0, self._last_seq), payload=res)
-            self._resume_playback_if_held()
+            if self._probe is None and self._probe_begin():
+                return  # the sidechain probe runs next and finishes the ping
+            self._finish_ping()
             return
 
         dev, wait_ticks = self._ping_devices[0]
@@ -1653,6 +1878,198 @@ class PDCFixerControlSurface(ControlSurface):
             self._ping_devices.pop(0)
             self._ping_stage = 0
             self.schedule_message(2, self._run_next_ping_step)
+
+
+    def _finish_ping(self, notes=None):
+        self._is_pinging = False
+        mode = getattr(self, "_ping_mode", 0)
+        bypass = getattr(self, "_ping_bypass", 0)
+        if self._probed:
+            # A probed plug-in needs a Sync Point in front of it: add it right away
+            model = self._build_model(mode, relayout=False)
+            if any(_obj_key(d) in self._probed for n in model.nodes for d in n.plan["missing"]):
+                res = self._cmd_auto_insert(with_start=False, mode=mode, bypass=bypass)
+                if res.get("busy"):
+                    self._write_response(seq=max(0, self._last_seq), payload=res)
+                    return
+        res = self._cmd_scan(mode=mode, bypass=bypass)
+        if notes:
+            self._status = "Sidechain probe: %s." % "; ".join(notes)
+            res["status"] = self._status
+        self._write_response(seq=max(0, self._last_seq), payload=res)
+        self._resume_playback_if_held()
+
+    # ---- sidechain probe (runs at the end of PING ALL) ------------------------------
+    def _probe_begin(self):
+        """Plans the probe. False when there's nothing to test (no plug-in with a hidden key) or the
+        listeners are too old to probe."""
+        self._probe = None
+        model = self._build_model(getattr(self, "_ping_mode", 0), relayout=False)
+        ext_keys = self._sidechain_keys(self._all_entries())[0]
+        master_end = None
+        keys = []    # (node, Chain End, Listener ID): every track that could key something
+        ducked = []  # (node, devices with a hidden key)
+        for node in model.nodes:
+            cls = node.plan["cls"]
+            if node.entry["isMaster"]:
+                master_end = cls["end"]
+                continue
+            if cls["end"] is None:
+                continue
+            if not _routes_out_of_live(node.track):  # an Ext. Out track never bursts (it would be heard)
+                keys.append((node, cls["end"],
+                             _param_samples(_param_map(cls["end"]).get("listenerId"), MAX_LISTENER_ID)))
+            if cls["start"] is not None:
+                hidden = _probe_hidden_devices(node.devs, cls, ext_keys)
+                if hidden:
+                    ducked.append((node, hidden))
+        if not ducked or not keys:
+            return False
+        if master_end is None or _param_map(master_end).get("probeRounds") is None:
+            self._probe_warnings = ["Sidechain probe skipped: Master needs an up-to-date End listener "
+                                    "(AUTO ADD) so the test bursts never reach the speakers."]
+            return False
+        if any(_param_map(d).get("probeRounds") is None for n in model.nodes for d in n.plan["cls"]["all"]):
+            self._probe_warnings = ["Sidechain probe needs v0.2.4 listeners: click AUTO ADD LISTENERS once to "
+                                    "upgrade the older ones."]
+            return False
+        song = self.song()
+        if not getattr(song, "solo_in_place", True) and any(
+                getattr(t, "solo", False) for t in list(song.tracks) + list(song.return_tracks)):
+            self._probe_warnings = ["Sidechain probe skipped: a track is soloed in Cue mode, so the test bursts "
+                                    "could reach the headphones. Unsolo and PING ALL again."]
+            return False
+        rounds, weight, codes = _probe_codes(len(keys))
+        if rounds + 2 > MAX_PROBE_ROUNDS:
+            self._probe_warnings = ["Sidechain probe skipped: too many tracks (%d)." % len(keys)]
+            return False
+        self._probe_warnings = []
+        self._probe = {"model": model, "keys": keys, "ducked": ducked, "all_ducked": list(ducked),
+                       "phase": 1, "found": {}, "pending": {}, "warn": []}
+        self._probe_run(list(range(len(keys))), rounds, weight, codes)
+        return True
+
+    def _probe_listeners(self):
+        out = []
+        for node in self._probe["model"].nodes:
+            cls = node.plan["cls"]
+            for d in (cls["start"], cls["end"]):
+                if d is not None:
+                    out.append(d)
+        return out
+
+    def _probe_run(self, key_idx, rounds, weight, codes):
+        pr = self._probe
+        if pr is None or not self._is_pinging:
+            return
+        pr.update({"idx": key_idx, "rounds": rounds, "weight": weight, "codes": codes})
+        # Round 0 is a silent warm-up (chains settle on the test noise, reverbs fill up), so code bit b plays in
+        # round b + 1; the last round is the silent control round.
+        code_of = dict((_obj_key(pr["keys"][i][1]), codes[j] << 1) for j, i in enumerate(key_idx))
+        listeners = self._probe_listeners()
+        for d in listeners:
+            _set_samples(_param_map(d).get("probeCode"), code_of.get(_obj_key(d), 0), MAX_PROBE_MASK)
+        for d in listeners:  # codes first, then the start trigger
+            _set_samples(_param_map(d).get("probeRounds"), rounds + 2, MAX_PROBE_ROUNDS)
+        secs = (rounds + 2) * PROBE_ROUND_S
+        pr["ready_at"] = self._probe_clock() + secs + 0.4  # Live's ticks aren't exactly TICK_S
+        self._status = "Probing sidechains: %d track(s) at once in %d round(s) (~%.0f s)..." % (
+            len(key_idx), rounds + 2, secs)
+        self.schedule_message(int(math.ceil(secs / TICK_S)) + 4, self._probe_collect)
+
+    def _probe_clock(self):
+        return time.time()
+
+    def _probe_stop_params(self):
+        if self._probe is not None:
+            for d in self._probe_listeners():
+                _set_samples(_param_map(d).get("probeRounds"), 0, MAX_PROBE_ROUNDS)
+
+    def _probe_collect(self):
+        pr = self._probe
+        if pr is None:
+            return
+        if not self._is_pinging:  # STOP
+            self._probe_stop_params()
+            self._probe = None
+            return
+        if self._probe_clock() < pr.get("ready_at", 0):
+            self.schedule_message(2, self._probe_collect)
+            return
+        results = dict((n.key, _param_samples(_param_map(n.plan["cls"]["end"]).get("probeResult"), MAX_PROBE_MASK))
+                       for n, _h in pr["ducked"])
+        self._probe_stop_params()
+        self._log("sidechain probe phase %d: %d round(s), codes %s, results %s" % (
+            pr["phase"], pr["rounds"],
+            dict((_safe_str(getattr(pr["keys"][i][0].track, "name", "")), pr["codes"][j])
+                 for j, i in enumerate(pr["idx"])),
+            dict((_safe_str(getattr(n.track, "name", "")), results[n.key] >> 1 if results[n.key] >= 0 else -1)
+                 for n, _h in pr["ducked"])))
+        retest = set()
+        for node, _hidden in pr["ducked"]:
+            obs = results[node.key]
+            if obs < 0:
+                continue
+            obs >>= 1  # drop the warm-up round
+            own = [j for j, i in enumerate(pr["idx"]) if pr["keys"][i][0].key == node.key]
+            found, problem = _probe_decode(obs, pr["rounds"], pr["weight"], pr["codes"], own)
+            keys = [pr["idx"][j] for j in found]
+            tname = _safe_str(getattr(node.track, "name", ""))
+            if problem == "unstable":
+                pr["warn"].append("Sidechain probe: '%s' changes level by itself (LFO / modulation?) - not tested."
+                                  % tname)
+            elif problem == "ambiguous" and pr["phase"] == 1 and keys:
+                pr["pending"][node.key] = keys
+                retest.update(keys)
+            elif problem == "ambiguous":
+                pr["warn"].append("Sidechain probe: '%s' gave an unclear result - run PING ALL again." % tname)
+            elif keys:
+                pr["found"][node.key] = keys
+        if retest and len(retest) + 2 <= MAX_PROBE_ROUNDS:
+            # Re-test only the candidates, one per round (still all chains at once)
+            idx = sorted(retest)
+            pr["phase"] = 2
+            pr["ducked"] = [(n, h) for n, h in pr["ducked"] if n.key in pr["pending"]]
+            self.schedule_message(3, lambda: self._probe_run(idx, len(idx), 1, [1 << j for j in range(len(idx))]))
+            return
+        self._probe_finish()
+
+    def _probe_finish(self):
+        pr = self._probe
+        self._probe = None
+        notes = []
+        for _node, hidden in pr["all_ducked"]:
+            for d in hidden:
+                self._probe_done.add(_obj_key(d))
+                self._probed.pop(_obj_key(d), None)
+        ext_keys = self._sidechain_keys(self._all_entries())[0]
+        for node, hidden in pr["all_ducked"]:
+            keys = pr["found"].get(node.key)
+            if not keys:
+                continue
+            tname = _safe_str(getattr(node.track, "name", ""))
+            # A dip from a key this track already uses (Live's Compressor, Audio To) is that device's doing
+            known = set()
+            for d in node.devs:
+                for src, _tap in _sidechain_sources(d) + list(ext_keys.get(_obj_key(d), [])):
+                    known.add(_obj_key(src))
+            keys = [k for k in keys if pr["keys"][k][0].key not in known]
+            if not keys:
+                continue
+            if len(keys) > 1:
+                pr["warn"].append("Sidechain probe: %d tracks key '%s' - can't tell which plug-in each one drives."
+                                  % (len(keys), tname))
+                continue
+            key_node, _key_end, lid = pr["keys"][keys[0]]
+            dev, guessed = _probe_pick_device(hidden)
+            self._probed[_obj_key(dev)] = (key_node.track, lid)
+            notes.append("'%s' on '%s' is keyed from '%s'" % (
+                _dev_name(dev), tname, _safe_str(getattr(key_node.track, "name", ""))))
+            if guessed:
+                pr["warn"].append("Sidechain probe: several plug-ins on '%s' could be keyed - assumed '%s'."
+                                  % (tname, _dev_name(dev)))
+        self._probe_warnings = pr["warn"]
+        self._finish_ping(notes)
 
 
 def create_instance(c_instance):

@@ -233,6 +233,22 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                     hasDirectDelay_.store(true, std::memory_order_relaxed);
                     break;
                 }
+                case kParamProbeRounds:
+                    probeRounds_.store(std::clamp(static_cast<int>(std::llround(val * kMaxProbeRounds)), 0, kMaxProbeRounds),
+                                       std::memory_order_relaxed);
+                    break;
+                case kParamProbeCode:
+                    probeCode_.store(std::clamp(static_cast<int>(std::llround(val * kMaxProbeMask)), 0, kMaxProbeMask),
+                                     std::memory_order_relaxed);
+                    break;
+                case kParamListenerId:
+                    listenerId_.store(std::clamp(static_cast<int>(std::llround(val * kMaxListenerId)), 0, kMaxListenerId),
+                                      std::memory_order_relaxed);
+                    break;
+                case kParamProbeKey:
+                    probeKey_.store(std::clamp(static_cast<int>(std::llround(val * kMaxListenerId)), 0, kMaxListenerId),
+                                    std::memory_order_relaxed);
+                    break;
                 case kParamPing: {
                     if (val >= 0.5) {
                         if (role_.load(std::memory_order_relaxed) == static_cast<int>(Role::Master)) {
@@ -261,6 +277,25 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
     const int currentRole = role_.load(std::memory_order_relaxed);
     const int ch = channel_.load(std::memory_order_relaxed);
     auto& slot = hub.channel(ch);
+
+    // Sidechain probe: (re)start or stop the fixed round schedule when the Remote Script changes the request.
+    const int probeRounds = probeRounds_.load(std::memory_order_relaxed);
+    if (probeRounds != probeRoundsSeen_) {
+        probeRoundsSeen_ = probeRounds;
+        if (probeRounds > 0) {
+            probe_.start(probeRounds, sampleRate_, manualLatency_.load(std::memory_order_relaxed));
+        } else {
+            probe_.stop();
+        }
+        lastDelayApplied_ = -1;  // re-lock (with fade) once the probe ends
+    }
+    const bool isChainStart = position_.load(std::memory_order_relaxed) == static_cast<int>(Position::ChainStart);
+    if (probe_.active() && isChainStart && currentRole != static_cast<int>(Role::End)) {
+        // Any Chain Start (also a passthrough one on a reverb track) feeds its chain the steady test noise.
+        if (reportedPdc_.exchange(0, std::memory_order_relaxed) != 0) notifyLatencyChanged();
+        probe_.renderNoise(outL, outR, n);
+        return Steinberg::kResultOk;
+    }
 
     // -------------------------------------------------------------------------
     // ROLE: MASTER / TRUE A/B BYPASS (0-latency memcpy passthrough + 0 PDC)
@@ -426,6 +461,27 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         notifyLatencyChanged();
     }
 
+    if (!isSync && probeRoundsSeen_ > 0) {
+        // Chain End during a probe: burst in this listener's rounds, otherwise silence (also once the schedule
+        // is over, until the Remote Script has read the result and ends the probe), and measure the input.
+        if (probe_.active()) {
+            probe_.processEnd(inL, inR, outL, outR, n, probeCode_.load(std::memory_order_relaxed));
+        } else {
+            clearOut(outL, outR, n);
+        }
+        delayLine_.reset();
+        lastDelayApplied_ = -1;
+        const int probeResult = probe_.result();
+        if (data.outputParameterChanges && probeResult != lastPublishedProbe_) {
+            Steinberg::int32 idx = 0;
+            if (auto* outQ = data.outputParameterChanges->addParameterData(kParamProbeResult, idx)) {
+                outQ->addPoint(0, static_cast<double>(probeResult) / static_cast<double>(kMaxProbeMask), idx);
+                lastPublishedProbe_ = probeResult;
+            }
+        }
+        return Steinberg::kResultOk;
+    }
+
     // On transport start, O(1)-reset stale pre-stop audio WITHOUT muting Ableton's PDC pre-roll!
     if (isPlaying && !wasPlaying_) {
         delayLine_.reset();
@@ -465,6 +521,8 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::getState(Steinberg::IBStream* s
     const int ch = channel_.load(std::memory_order_relaxed);
     s.writeInt32(PdcHub::instance().channel(ch).measuredLatency.load(std::memory_order_relaxed));
     s.writeInt32(position_.load(std::memory_order_relaxed));
+    s.writeInt32(listenerId_.load(std::memory_order_relaxed));
+    s.writeInt32(probeKey_.load(std::memory_order_relaxed));
     return Steinberg::kResultOk;
 }
 
@@ -510,6 +568,11 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setState(Steinberg::IBStream* s
         directDelay_.store(0, std::memory_order_relaxed);
         hasDirectDelay_.store(false, std::memory_order_relaxed);
         position_.store(static_cast<int>(Position::ChainEnd), std::memory_order_relaxed);
+    }
+    if (ver >= 5) {
+        Steinberg::int32 lid = 0, key = 0;
+        if (s.readInt32(lid)) listenerId_.store(std::clamp<int>(lid, 0, kMaxListenerId), std::memory_order_relaxed);
+        if (s.readInt32(key)) probeKey_.store(std::clamp<int>(key, 0, kMaxListenerId), std::memory_order_relaxed);
     }
 
     registerCurrentRole();

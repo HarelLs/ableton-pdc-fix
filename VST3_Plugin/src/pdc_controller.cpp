@@ -68,6 +68,21 @@ Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown
     positionParam->appendString(STR16("Sync Point"));
     parameters.addParameter(positionParam);
 
+    // Sidechain probe (driven by the Remote Script). None is kIsReadOnly: Live hides those from the LOM.
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Probe Rounds"), kParamProbeRounds, STR16(""), 0.0, static_cast<double>(kMaxProbeRounds), 0.0,
+        kMaxProbeRounds));
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Probe Code"), kParamProbeCode, STR16(""), 0.0, static_cast<double>(kMaxProbeMask), 0.0, kMaxProbeMask));
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Probe Result"), kParamProbeResult, STR16(""), 0.0, static_cast<double>(kMaxProbeMask), 0.0,
+        kMaxProbeMask));  // output-only: the processor ignores host writes
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Listener ID"), kParamListenerId, STR16(""), 0.0, static_cast<double>(kMaxListenerId), 0.0,
+        kMaxListenerId));
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Probe Key"), kParamProbeKey, STR16(""), 0.0, static_cast<double>(kMaxListenerId), 0.0, kMaxListenerId));
+
     return Steinberg::kResultOk;
 }
 
@@ -153,6 +168,13 @@ Steinberg::tresult PLUGIN_API PdcFixerController::setComponentState(Steinberg::I
     }
     setParamNormalized(kParamDirectDelay, static_cast<double>(std::clamp<int>(dd, 0, kMaxDelaySamples)) / static_cast<double>(kMaxDelaySamples));
     setParamNormalized(kParamPosition, static_cast<double>(std::clamp<int>(pos, 0, 2)) / 2.0);
+    Steinberg::int32 lid = 0, key = 0;
+    if (ver >= 5) {
+        (void)s.readInt32(lid);
+        (void)s.readInt32(key);
+    }
+    setParamNormalized(kParamListenerId, static_cast<double>(std::clamp<int>(lid, 0, kMaxListenerId)) / kMaxListenerId);
+    setParamNormalized(kParamProbeKey, static_cast<double>(std::clamp<int>(key, 0, kMaxListenerId)) / kMaxListenerId);
     return Steinberg::kResultOk;
 }
 
