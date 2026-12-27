@@ -24,7 +24,7 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $RemoteSrcDir = Join-Path $RepoRoot "Remote_Script\PDCFixer"
 
-# 1. Build and install Windows x64 VST3 (HL-Plugins: PDCListen + PDCFixer Control) + UI font
+# 1. Build and install Windows x64 VST3 (HL-Plugins: PDCFixer Listener + PDCFixer Control) + UI font
 & (Join-Path $RepoRoot "VST3_Plugin\scripts\build_win.ps1")
 if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

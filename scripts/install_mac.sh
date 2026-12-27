@@ -6,7 +6,7 @@ REMOTE_SRC_DIR="$REPO_ROOT/Remote_Script/PDCFixer"
 REMOTE_DEST_DIR="${REMOTE_DEST_DIR:-$HOME/Music/Ableton/User Library/Remote Scripts}"
 LEGACY_M4L_DIR="${1:-${M4L_DEST_DIR:-$HOME/Music/Ableton/User Library/Presets/Audio Effects/Max Audio Effect}}"
 
-# 1. Build and install Universal VST3 (HL-Plugins: PDCListen + PDCFixer Control) + UI font
+# 1. Build and install Universal VST3 (HL-Plugins: PDCFixer Listener + PDCFixer Control) + UI font
 "$REPO_ROOT/VST3_Plugin/scripts/build_mac.sh"
 
 # 2. Install Ableton Live Python MIDI Remote Script (User Library/Remote Scripts/PDCFixer)

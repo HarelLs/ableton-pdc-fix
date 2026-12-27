@@ -251,10 +251,12 @@ public:
         if (!parent || !type || std::strcmp(type, Steinberg::kPlatformTypeNSView) != 0) {
             return Steinberg::kResultFalse;
         }
+        if (attached_) cleanupView(); // re-attach without removed(): release the previous attachment first
         ui_->setResizeCallback([this](int newW, int newH) {
             requestHostResize(newW, newH);
-        });
+        }, this);
         ui_->start();
+        attached_ = true;
 
         const int w = ui_->currentWidth();
         const int h = ui_->currentHeight();
@@ -311,10 +313,11 @@ private:
     }
 
     void cleanupView() {
-        if (ui_) {
-            ui_->setResizeCallback(nullptr);
+        if (ui_ && attached_) {
+            ui_->clearResizeCallback(this);
             ui_->stop();
         }
+        attached_ = false;
         if (nsView_) {
             [nsView_ stopTimer];
             [nsView_ removeFromSuperview];
@@ -325,6 +328,7 @@ private:
 
     std::shared_ptr<MasterUiController> ui_;
     PDCMasterNSView* nsView_ = nil;
+    bool attached_ = false;
 };
 
 Steinberg::IPlugView* createMasterView(std::shared_ptr<MasterUiController> uiController) {

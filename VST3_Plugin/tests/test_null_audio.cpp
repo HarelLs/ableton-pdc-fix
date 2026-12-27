@@ -3,7 +3,11 @@
 #include "../src/pdc_ids.h"
 #include "../src/pdc_master_processor.h"
 #include "../src/pdc_processor.h"
+#include "../src/pdc_controller.h"
 
+#include "pluginterfaces/base/ibstream.h"
+#include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 
@@ -86,6 +90,68 @@ private:
     std::vector<SimpleParamQueue> queues_;
 };
 
+// Minimal in-memory IBStream for state round-trip tests
+class VecStream final : public Steinberg::IBStream {
+public:
+    Steinberg::tresult PLUGIN_API queryInterface(const Steinberg::TUID, void**) override {
+        return Steinberg::kNoInterface;
+    }
+    Steinberg::uint32 PLUGIN_API addRef() override { return 1; }
+    Steinberg::uint32 PLUGIN_API release() override { return 1; }
+
+    Steinberg::tresult PLUGIN_API read(void* buffer, Steinberg::int32 numBytes, Steinberg::int32* numBytesRead) override {
+        const size_t avail = (pos_ < data_.size()) ? data_.size() - pos_ : 0;
+        const size_t n = std::min(avail, static_cast<size_t>(std::max<Steinberg::int32>(0, numBytes)));
+        if (n) std::memcpy(buffer, data_.data() + pos_, n);
+        pos_ += n;
+        if (numBytesRead) *numBytesRead = static_cast<Steinberg::int32>(n);
+        return (n == static_cast<size_t>(numBytes)) ? Steinberg::kResultOk : Steinberg::kResultFalse;
+    }
+    Steinberg::tresult PLUGIN_API write(void* buffer, Steinberg::int32 numBytes, Steinberg::int32* numBytesWritten) override {
+        const auto* p = static_cast<const uint8_t*>(buffer);
+        if (pos_ + static_cast<size_t>(numBytes) > data_.size()) data_.resize(pos_ + static_cast<size_t>(numBytes));
+        std::memcpy(data_.data() + pos_, p, static_cast<size_t>(numBytes));
+        pos_ += static_cast<size_t>(numBytes);
+        if (numBytesWritten) *numBytesWritten = numBytes;
+        return Steinberg::kResultOk;
+    }
+    Steinberg::tresult PLUGIN_API seek(Steinberg::int64 pos, Steinberg::int32 mode, Steinberg::int64* result) override {
+        if (mode == kIBSeekSet) pos_ = static_cast<size_t>(pos);
+        else if (mode == kIBSeekCur) pos_ = static_cast<size_t>(static_cast<Steinberg::int64>(pos_) + pos);
+        else pos_ = static_cast<size_t>(static_cast<Steinberg::int64>(data_.size()) + pos);
+        if (result) *result = static_cast<Steinberg::int64>(pos_);
+        return Steinberg::kResultOk;
+    }
+    Steinberg::tresult PLUGIN_API tell(Steinberg::int64* pos) override {
+        if (pos) *pos = static_cast<Steinberg::int64>(pos_);
+        return Steinberg::kResultOk;
+    }
+    void writeI32(int32_t v) { write(&v, 4, nullptr); }
+    void rewind() { pos_ = 0; }
+
+private:
+    std::vector<uint8_t> data_;
+    size_t pos_ = 0;
+};
+
+void runBlock(PdcFixer::PdcFixerProcessor& proc, float* inL, float* inR, float* outL, float* outR,
+              int n, SimpleParamChanges* params, bool playing);
+
+// Runs `total` samples through `proc` in `block`-sized chunks; params are applied on the first block.
+void runSignal(PdcFixer::PdcFixerProcessor& proc, const std::vector<float>& inL, const std::vector<float>& inR,
+               std::vector<float>& outL, std::vector<float>& outR, int block, SimpleParamChanges* params) {
+    const int total = static_cast<int>(inL.size());
+    outL.assign(static_cast<size_t>(total), -99.0f);
+    outR.assign(static_cast<size_t>(total), -99.0f);
+    std::vector<float> bL(static_cast<size_t>(block)), bR(static_cast<size_t>(block));
+    for (int pos = 0; pos < total; pos += block) {
+        const int n = std::min(block, total - pos);
+        std::copy(inL.begin() + pos, inL.begin() + pos + n, bL.begin());
+        std::copy(inR.begin() + pos, inR.begin() + pos + n, bR.begin());
+        runBlock(proc, bL.data(), bR.data(), outL.data() + pos, outR.data() + pos, n, (pos == 0) ? params : nullptr, true);
+    }
+}
+
 void fillTestAudio(std::vector<float>& L, std::vector<float>& R, int n, int sampleOffset) {
     L.resize(static_cast<size_t>(n));
     R.resize(static_cast<size_t>(n));
@@ -153,6 +219,28 @@ void assertExactNull(const std::vector<float>& a, const std::vector<float>& b, c
     }
     CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
 }
+
+class RecordingComponentHandler final : public Steinberg::Vst::IComponentHandler {
+public:
+    int restarts = 0;
+    Steinberg::int32 lastFlags = 0;
+    Steinberg::tresult PLUGIN_API beginEdit(Steinberg::Vst::ParamID) override { return Steinberg::kResultOk; }
+    Steinberg::tresult PLUGIN_API performEdit(Steinberg::Vst::ParamID, Steinberg::Vst::ParamValue) override {
+        return Steinberg::kResultOk;
+    }
+    Steinberg::tresult PLUGIN_API endEdit(Steinberg::Vst::ParamID) override { return Steinberg::kResultOk; }
+    Steinberg::tresult PLUGIN_API restartComponent(Steinberg::int32 flags) override {
+        ++restarts;
+        lastFlags = flags;
+        return Steinberg::kResultOk;
+    }
+    Steinberg::tresult PLUGIN_API queryInterface(const Steinberg::TUID, void** obj) override {
+        *obj = nullptr;
+        return Steinberg::kNoInterface;
+    }
+    Steinberg::uint32 PLUGIN_API addRef() override { return 1; }
+    Steinberg::uint32 PLUGIN_API release() override { return 1; }
+};
 
 void setupProc(PdcFixer::PdcFixerProcessor& proc) {
     CHECK(proc.initialize(nullptr) == Steinberg::kResultOk);
@@ -272,6 +360,15 @@ int main() {
         params.add(PdcFixer::kParamRole, 0.0); // Role::End
         params.add(PdcFixer::kParamMode, 1.0); // Mode 1 = Snap to Bar
         params.add(PdcFixer::kParamManualLatency, 2048.0 / PdcFixer::kMaxManualLatency);
+
+        // Priming block: the delay buffer is allocated off the audio thread (RT-safe), so the first
+        // block passes audio through and reports 0 until the DelayBufferService has run.
+        {
+            std::vector<float> pL(512, 0.0f), pR(512, 0.0f), poL(512, 0.0f), poR(512, 0.0f);
+            runBlock(proc, pL.data(), pR.data(), poL.data(), poR.data(), 512, &params);
+            CHECK(proc.getLatencySamples() == 0);
+            PdcFixer::DelayBufferService::instance().serviceNow();
+        }
 
         const int expectedDelay = 93952;
         const int totalSamples = expectedDelay + 2048;
@@ -415,6 +512,273 @@ int main() {
         }
         CHECK(maxDiffDb > -60.0f);
         CHECK(mproc.terminate() == Steinberg::kResultOk);
+    }
+
+    // 7. Sidechain & stale-ping safety: attenuated ping (0.10f) detects accurately, and
+    //    changing manualLatency afterward invalidates stale unreported delta instead of shifting tracks!
+    {
+        hub.resetAll();
+        PdcFixer::PdcFixerProcessor startProc;
+        PdcFixer::PdcFixerProcessor endProc;
+        setupProc(startProc);
+        setupProc(endProc);
+
+        SimpleParamChanges sParams;
+        sParams.add(PdcFixer::kParamRole, 0.5); // Start
+        sParams.add(PdcFixer::kParamChannel, 0.0);
+
+        SimpleParamChanges eParams;
+        eParams.add(PdcFixer::kParamRole, 0.0); // End
+        eParams.add(PdcFixer::kParamChannel, 0.0);
+        eParams.add(PdcFixer::kParamMode, 0.0); // Mode 0
+        eParams.add(PdcFixer::kParamManualLatency, 480.0 / PdcFixer::kMaxManualLatency);
+
+        std::vector<float> zL(512, 0.0f), zR(512, 0.0f), outL(512, 0.0f), outR(512, 0.0f);
+        runBlock(startProc, zL.data(), zR.data(), outL.data(), outR.data(), 512, &sParams);
+        runBlock(endProc, zL.data(), zR.data(), outL.data(), outR.data(), 512, &eParams);
+
+        SimpleParamChanges pingTrig;
+        pingTrig.add(PdcFixer::kParamPing, 1.0);
+        runBlock(endProc, zL.data(), zR.data(), outL.data(), outR.data(), 512, &pingTrig);
+        runBlock(startProc, zL.data(), zR.data(), outL.data(), outR.data(), 512, nullptr);
+        // Simulate 1.0f impulse attenuated to 0.10f and delayed by 1024 samples (e.g. EQ/trim + 544 unrep)
+        std::vector<float> silL(512, 0.0f), silR(512, 0.0f);
+        runBlock(endProc, silL.data(), silR.data(), outL.data(), outR.data(), 512, nullptr);
+        runBlock(endProc, silL.data(), silR.data(), outL.data(), outR.data(), 512, nullptr);
+        std::vector<float> impL(512, 0.0f), impR(512, 0.0f);
+        impL[0] = 0.10f;
+        impR[0] = 0.10f;
+        runBlock(endProc, impL.data(), impR.data(), outL.data(), outR.data(), 512, nullptr);
+        CHECK(hub.channel(1).measuredLatency.load() == 1024);
+        CHECK(endProc.getLatencySamples() == 544); // 1024 - 480 unreported reported cleanly
+
+        // Now user changes plugin lookahead/chain so LOM drops to 0: stale ping MUST NOT inject 1024 phantom PDC!
+        SimpleParamChanges lomChanged;
+        lomChanged.add(PdcFixer::kParamManualLatency, 0.0);
+        runBlock(endProc, silL.data(), silR.data(), outL.data(), outR.data(), 512, &lomChanged);
+        CHECK(endProc.getLatencySamples() == 0);
+
+        CHECK(startProc.terminate() == Steinberg::kResultOk);
+        CHECK(endProc.terminate() == Steinberg::kResultOk);
+    }
+
+    // 8. Sync Point (listener right before a sidechained Compressor): exact Align Delay is applied as
+    //    an integer-sample delay, reported 1:1 as latency, and never registers as a ping End.
+    {
+        hub.resetAll();
+        PdcFixer::PdcFixerProcessor sync;
+        setupProc(sync);
+
+        SimpleParamChanges p;
+        p.add(PdcFixer::kParamRole, 0.0);     // End role ...
+        p.add(PdcFixer::kParamPosition, 1.0); // ... at a Sync Point
+        p.add(PdcFixer::kParamChannel, 0.0);
+        p.add(PdcFixer::kParamMode, 0.0);
+        p.add(PdcFixer::kParamDirectDelay, 300.0 / PdcFixer::kMaxDelaySamples);
+        std::vector<float> zL(256, 0.0f), zR(256, 0.0f), oL(256, 0.0f), oR(256, 0.0f);
+        runBlock(sync, zL.data(), zR.data(), oL.data(), oR.data(), 256, &p);
+        CHECK(sync.getLatencySamples() == 0); // buffer not ready yet -> honest 0 PDC, pass-through
+        CHECK(hub.channel(1).endCount.load() == 0);
+        PdcFixer::DelayBufferService::instance().serviceNow();
+
+        std::vector<float> inL, inR, outL, outR;
+        fillTestAudio(inL, inR, 4096, 0);
+        runSignal(sync, inL, inR, outL, outR, 256, nullptr);
+        CHECK(sync.getLatencySamples() == 300);
+        for (int i = 0; i < 300; ++i) CHECK(outL[static_cast<size_t>(i)] == 0.0f);
+        for (int i = 300 + 64; i < 4096; ++i) {
+            CHECK(outL[static_cast<size_t>(i)] == inL[static_cast<size_t>(i - 300)]);
+            CHECK(outR[static_cast<size_t>(i)] == inR[static_cast<size_t>(i - 300)]);
+        }
+
+        // 9. While its channel is being pinged the Sync Point passes audio through bit-exact
+        //    (End measures the raw chain) but keeps reporting its latency.
+        hub.channel(1).startCount.store(1);
+        hub.channel(1).pingInFlight.store(true);
+        std::vector<float> pingOutL, pingOutR;
+        runSignal(sync, inL, inR, pingOutL, pingOutR, 512, nullptr);
+        assertExactNull(inL, pingOutL, "SyncPoint ping pass-through L");
+        assertExactNull(inR, pingOutR, "SyncPoint ping pass-through R");
+        CHECK(sync.getLatencySamples() == 300);
+        hub.channel(1).pingInFlight.store(false);
+        hub.channel(1).startCount.store(0);
+        CHECK(sync.terminate() == Steinberg::kResultOk);
+    }
+
+    // 10. Chain End with key-side Align Delay + ping-measured unreported latency:
+    //     applies exactly the Align Delay, reports Align Delay + unreported latency.
+    {
+        hub.resetAll();
+        PdcFixer::PdcFixerProcessor endProc;
+        setupProc(endProc);
+        hub.channel(1).startCount.store(1);
+        hub.channel(1).measuredLatency.store(1024); // ping says 1024, LOM says 480 -> 544 unreported
+
+        SimpleParamChanges p;
+        p.add(PdcFixer::kParamRole, 0.0);
+        p.add(PdcFixer::kParamPosition, 0.0);
+        p.add(PdcFixer::kParamChannel, 0.0);
+        p.add(PdcFixer::kParamMode, 0.0);
+        p.add(PdcFixer::kParamManualLatency, 480.0 / PdcFixer::kMaxManualLatency);
+        p.add(PdcFixer::kParamDirectDelay, 200.0 / PdcFixer::kMaxDelaySamples);
+        std::vector<float> zL(256, 0.0f), zR(256, 0.0f), oL(256, 0.0f), oR(256, 0.0f);
+        runBlock(endProc, zL.data(), zR.data(), oL.data(), oR.data(), 256, &p);
+        CHECK(endProc.getLatencySamples() == 544); // only the unreported part until the buffer exists
+        PdcFixer::DelayBufferService::instance().serviceNow();
+
+        std::vector<float> inL, inR, outL, outR;
+        fillTestAudio(inL, inR, 4096, 0);
+        runSignal(endProc, inL, inR, outL, outR, 512, nullptr);
+        CHECK(endProc.getLatencySamples() == 744);
+        for (int i = 200 + 64; i < 4096; ++i) {
+            CHECK(outL[static_cast<size_t>(i)] == inL[static_cast<size_t>(i - 200)]);
+        }
+        hub.channel(1).startCount.store(0);
+        CHECK(endProc.terminate() == Steinberg::kResultOk);
+    }
+
+    // 11. State compatibility: a v3 state with a stale M4L-era Align Delay must NOT start delaying audio,
+    //     while a v4 state round-trips Position + Align Delay and allocates eagerly (non-RT) on setup.
+    {
+        hub.resetAll();
+        VecStream v3;
+        v3.writeI32(static_cast<int32_t>(PdcFixer::kStateMagic));
+        v3.writeI32(3);
+        v3.writeI32(0);    // role End
+        v3.writeI32(1);    // channel
+        v3.writeI32(0);    // mode
+        v3.writeI32(2);    // grid
+        v3.writeI32(0);    // manual
+        v3.writeI32(0);    // pre
+        v3.writeI32(5000); // stale align delay
+        v3.writeI32(1);    // hasDirectDelay
+        v3.writeI32(-1);   // measured
+        v3.rewind();
+
+        PdcFixer::PdcFixerProcessor oldSet;
+        CHECK(oldSet.initialize(nullptr) == Steinberg::kResultOk);
+        CHECK(oldSet.setState(&v3) == Steinberg::kResultOk);
+        Steinberg::Vst::ProcessSetup setup{};
+        setup.processMode = Steinberg::Vst::kRealtime;
+        setup.symbolicSampleSize = Steinberg::Vst::kSample32;
+        setup.maxSamplesPerBlock = 2048;
+        setup.sampleRate = 48000.0;
+        CHECK(oldSet.setupProcessing(setup) == Steinberg::kResultOk);
+        CHECK(oldSet.setActive(true) == Steinberg::kResultOk);
+        std::vector<float> inL, inR, outL, outR;
+        fillTestAudio(inL, inR, 1024, 0);
+        runSignal(oldSet, inL, inR, outL, outR, 512, nullptr);
+        assertExactNull(inL, outL, "v3 state stale Align Delay ignored");
+        CHECK(oldSet.getLatencySamples() == 0);
+        CHECK(oldSet.terminate() == Steinberg::kResultOk);
+
+        PdcFixer::PdcFixerProcessor src;
+        setupProc(src);
+        SimpleParamChanges p;
+        p.add(PdcFixer::kParamPosition, 1.0);
+        p.add(PdcFixer::kParamDirectDelay, 123.0 / PdcFixer::kMaxDelaySamples);
+        std::vector<float> zL(64, 0.0f), zR(64, 0.0f), oL(64, 0.0f), oR(64, 0.0f);
+        runBlock(src, zL.data(), zR.data(), oL.data(), oR.data(), 64, &p);
+        VecStream v4;
+        CHECK(src.getState(&v4) == Steinberg::kResultOk);
+        v4.rewind();
+        CHECK(src.terminate() == Steinberg::kResultOk);
+
+        PdcFixer::PdcFixerProcessor dst;
+        CHECK(dst.initialize(nullptr) == Steinberg::kResultOk);
+        CHECK(dst.setState(&v4) == Steinberg::kResultOk);
+        CHECK(dst.setupProcessing(setup) == Steinberg::kResultOk); // eager allocation (non-RT)
+        CHECK(dst.setActive(true) == Steinberg::kResultOk);
+        runBlock(dst, zL.data(), zR.data(), oL.data(), oR.data(), 64, nullptr);
+        CHECK(dst.getLatencySamples() == 123);
+        CHECK(dst.terminate() == Steinberg::kResultOk);
+    }
+
+    // 12. Sync Point in bar-wrap mode wraps (Manual + upstream offset + Align) to the closest whole bar
+    //     so tempo-synced duckers (LFOTool / ShaperBox / Kickstart) see a whole-bar song-position offset.
+    {
+        hub.resetAll();
+        PdcFixer::PdcFixerProcessor sync;
+        setupProc(sync);
+        SimpleParamChanges p;
+        p.add(PdcFixer::kParamPosition, 1.0);
+        p.add(PdcFixer::kParamMode, 1.0);
+        p.add(PdcFixer::kParamManualLatency, 1000.0 / PdcFixer::kMaxManualLatency);
+        p.add(PdcFixer::kParamPreLatency, 1048.0 / PdcFixer::kMaxManualLatency);
+        std::vector<float> zL(256, 0.0f), zR(256, 0.0f), oL(256, 0.0f), oR(256, 0.0f);
+        runBlock(sync, zL.data(), zR.data(), oL.data(), oR.data(), 256, &p);
+        PdcFixer::DelayBufferService::instance().serviceNow();
+        runBlock(sync, zL.data(), zR.data(), oL.data(), oR.data(), 256, nullptr);
+        CHECK(sync.getLatencySamples() == 93952); // 2048 upstream + 93952 = 96000 = 1 bar @ 120 BPM 4/4
+        CHECK(sync.terminate() == Steinberg::kResultOk);
+    }
+
+    // 13. Latency changes reach the host from the UI thread only: process() just flags the processor's
+    //     mailbox (no allocation, no host call); the controller's UI-thread poll calls restartComponent.
+    {
+        hub.resetAll();
+        Steinberg::IPtr<Steinberg::Vst::HostApplication> host = Steinberg::owned(new Steinberg::Vst::HostApplication());
+        auto* proc = new PdcFixer::PdcFixerProcessor();
+        auto* ctrl = new PdcFixer::PdcFixerController();
+        CHECK(proc->initialize(host.get()) == Steinberg::kResultOk);
+        CHECK(ctrl->initialize(host.get()) == Steinberg::kResultOk);
+        RecordingComponentHandler handler;
+        CHECK(ctrl->setComponentHandler(&handler) == Steinberg::kResultOk);
+        CHECK(proc->connect(ctrl) == Steinberg::kResultOk); // hands the mailbox token to the controller
+        CHECK(ctrl->connect(proc) == Steinberg::kResultOk);
+        Steinberg::Vst::ProcessSetup setup{};
+        setup.processMode = Steinberg::Vst::kRealtime;
+        setup.symbolicSampleSize = Steinberg::Vst::kSample32;
+        setup.maxSamplesPerBlock = 2048;
+        setup.sampleRate = 48000.0;
+        CHECK(proc->setupProcessing(setup) == Steinberg::kResultOk);
+        CHECK(proc->setActive(true) == Steinberg::kResultOk);
+
+        SimpleParamChanges p;
+        p.add(PdcFixer::kParamPosition, 1.0);
+        p.add(PdcFixer::kParamDirectDelay, 300.0 / PdcFixer::kMaxDelaySamples);
+        std::vector<float> zL(256, 0.0f), zR(256, 0.0f), oL(256, 0.0f), oR(256, 0.0f);
+        runBlock(*proc, zL.data(), zR.data(), oL.data(), oR.data(), 256, &p);
+        PdcFixer::DelayBufferService::instance().serviceNow();
+        runBlock(*proc, zL.data(), zR.data(), oL.data(), oR.data(), 256, nullptr);
+        CHECK(proc->getLatencySamples() == 300);
+        CHECK(proc->latencyChangePending());
+        CHECK(handler.restarts == 0); // nothing called into the host from the audio thread
+        ctrl->pollLatency();          // what the controller's 20 ms UI-thread timer does
+        CHECK(handler.restarts == 1);
+        CHECK((handler.lastFlags & Steinberg::Vst::kLatencyChanged) != 0);
+        CHECK(!proc->latencyChangePending());
+        runBlock(*proc, zL.data(), zR.data(), oL.data(), oR.data(), 256, nullptr);
+        ctrl->pollLatency();
+        CHECK(handler.restarts == 1); // unchanged latency -> no further restarts
+
+        CHECK(proc->disconnect(ctrl) == Steinberg::kResultOk);
+        CHECK(ctrl->disconnect(proc) == Steinberg::kResultOk);
+        CHECK(ctrl->terminate() == Steinberg::kResultOk);
+        CHECK(proc->terminate() == Steinberg::kResultOk);
+        ctrl->release();
+        proc->release();
+    }
+
+    // 14. Ping plausibility: a 100%-wet delay's first echo "measures" like latency (Live: 11025 smp on a
+    //     Delay return). Pings claiming more than kMaxPingUnreported of unreported latency are ignored.
+    {
+        for (int meas : {11025, 40}) {
+            hub.resetAll();
+            PdcFixer::PdcFixerProcessor endProc;
+            setupProc(endProc);
+            hub.channel(1).startCount.store(1);
+            hub.channel(1).measuredLatency.store(meas);
+            SimpleParamChanges p;
+            p.add(PdcFixer::kParamRole, 0.0);
+            p.add(PdcFixer::kParamPosition, 0.0);
+            p.add(PdcFixer::kParamChannel, 0.0);
+            std::vector<float> zL(256, 0.0f), zR(256, 0.0f), oL(256, 0.0f), oR(256, 0.0f);
+            runBlock(endProc, zL.data(), zR.data(), oL.data(), oR.data(), 256, &p);
+            CHECK(endProc.getLatencySamples() == static_cast<Steinberg::uint32>(meas == 40 ? 40 : 0));
+            hub.channel(1).startCount.store(0);
+            CHECK(endProc.terminate() == Steinberg::kResultOk);
+        }
     }
 
     std::cout << "ALL PDCFIXER VST3 NULL AUDIO & PHASE-SHIFT TESTS PASSED (0.0f BIT-EXACT, 0.0 rad)!" << std::endl;

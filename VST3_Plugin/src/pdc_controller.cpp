@@ -50,8 +50,9 @@ Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown
 
     parameters.addParameter(new Steinberg::Vst::RangeParameter(
         STR16("Measured Latency"), kParamMeasuredLatency, STR16("smp"),
-        0.0, static_cast<double>(kMaxManualLatency), 0.0, kMaxManualLatency,
-        Steinberg::Vst::ParameterInfo::kIsReadOnly));
+        0.0, static_cast<double>(kMaxManualLatency), 0.0, kMaxManualLatency));
+    // Not kIsReadOnly: Live hides read-only plug-in parameters from the LOM, and the Remote Script must read
+    // this to account for unreported latency. The processor ignores host writes to it (output-only).
 
     parameters.addParameter(new Steinberg::Vst::RangeParameter(
         STR16("Pre-Start Latency"), kParamPreLatency, STR16("smp"),
@@ -60,6 +61,12 @@ Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown
     parameters.addParameter(new Steinberg::Vst::RangeParameter(
         STR16("Align Delay"), kParamDirectDelay, STR16("smp"),
         0.0, static_cast<double>(kMaxDelaySamples), 0.0, kMaxDelaySamples));
+
+    auto* positionParam = new Steinberg::Vst::StringListParameter(STR16("Position"), kParamPosition);
+    positionParam->appendString(STR16("Chain End"));
+    positionParam->appendString(STR16("Chain Start"));
+    positionParam->appendString(STR16("Sync Point"));
+    parameters.addParameter(positionParam);
 
     return Steinberg::kResultOk;
 }
@@ -71,6 +78,31 @@ Steinberg::tresult PLUGIN_API PdcFixerController::setParamNormalized(
         roleDisplay_->store(r, std::memory_order_relaxed);
     }
     return EditControllerEx1::setParamNormalized(tag, value);
+}
+
+void PdcFixerController::pollLatency() {
+    if (mailbox_ && componentHandler && mailbox_->dirty.exchange(false, std::memory_order_acq_rel)) {
+        componentHandler->restartComponent(Steinberg::Vst::kLatencyChanged);
+    }
+}
+
+void PdcFixerController::stopLatencyTimer() {
+    if (latencyTimer_) {
+        latencyTimer_->stop();
+        latencyTimer_->release();
+        latencyTimer_ = nullptr;
+    }
+    timerTarget_.owner = nullptr;
+}
+
+Steinberg::tresult PLUGIN_API PdcFixerController::terminate() {
+    stopLatencyTimer();
+    mailbox_.reset();
+    return EditControllerEx1::terminate();
+}
+
+PdcFixerController::~PdcFixerController() {
+    stopLatencyTimer();
 }
 
 Steinberg::IPlugView* PLUGIN_API PdcFixerController::createView(Steinberg::FIDString /*name*/) {
@@ -100,24 +132,40 @@ Steinberg::tresult PLUGIN_API PdcFixerController::setComponentState(Steinberg::I
     setParamNormalized(kParamMode, m ? 1.0 : 0.0);
     setParamNormalized(kParamGrid, static_cast<double>(g) / 4.0);
     setParamNormalized(kParamManualLatency, static_cast<double>(lat) / static_cast<double>(kMaxManualLatency));
+    Steinberg::int32 dd = 0;
     if (ver >= 2) {
-        Steinberg::int32 pre = 0, dd = 0, hasDd = 0;
+        Steinberg::int32 pre = 0, hasDd = 0;
         if (s.readInt32(pre)) {
             setParamNormalized(kParamPreLatency, static_cast<double>(std::clamp<int>(pre, 0, kMaxManualLatency)) / static_cast<double>(kMaxManualLatency));
         }
-        if (s.readInt32(dd)) {
-            setParamNormalized(kParamDirectDelay, static_cast<double>(std::clamp<int>(dd, 0, kMaxDelaySamples)) / static_cast<double>(kMaxDelaySamples));
-        }
+        (void)s.readInt32(dd);
         (void)s.readInt32(hasDd);
     }
+    if (ver >= 3) {
+        Steinberg::int32 meas = -1;
+        (void)s.readInt32(meas);
+    }
+    Steinberg::int32 pos = 0;
+    if (ver >= 4) {
+        (void)s.readInt32(pos);
+    } else {
+        dd = 0; // mirrors PdcFixerProcessor::setState: pre-v4 Align Delay values are never applied
+    }
+    setParamNormalized(kParamDirectDelay, static_cast<double>(std::clamp<int>(dd, 0, kMaxDelaySamples)) / static_cast<double>(kMaxDelaySamples));
+    setParamNormalized(kParamPosition, static_cast<double>(std::clamp<int>(pos, 0, 2)) / 2.0);
     return Steinberg::kResultOk;
 }
 
 Steinberg::tresult PLUGIN_API PdcFixerController::notify(Steinberg::Vst::IMessage* message) {
-    if (message && std::strcmp(message->getMessageID(), "LatencyChanged") == 0) {
-        if (componentHandler) {
-            componentHandler->restartComponent(Steinberg::Vst::kLatencyChanged);
+    if (message && message->getMessageID() && std::strcmp(message->getMessageID(), kLatencyMailboxMsgId) == 0) {
+        Steinberg::int64 token = 0;
+        if (auto* attrs = message->getAttributes()) attrs->getInt("token", token);
+        mailbox_ = LatencyMailboxRegistry::instance().find(static_cast<int64_t>(token));
+        if (mailbox_ && !latencyTimer_) {
+            timerTarget_.owner = this;
+            latencyTimer_ = Steinberg::Timer::create(&timerTarget_, 20); // fires on the UI/main run loop
         }
+        pollLatency();
         return Steinberg::kResultOk;
     }
     return EditControllerEx1::notify(message);

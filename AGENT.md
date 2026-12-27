@@ -3,14 +3,15 @@
 Rules and platform constraints for any coding agent working in `ableton-pdc-fix`.
 
 ## 1. Repository Layout
-- `VST3_Plugin/` — MIT C++17 zero-JUCE VST3 (`PDCFixer.vst3`, vendor tag **`HL-Plugins`**) exporting **`PDCListen`** (headless track listener, `PdcHub` + `StereoDelayLine`) and **`PDCFixer Control`** (resizable native Cocoa/GDI+ UI + lock-free `MasterSpectrumRing` + `SpectrumDiffAnalyzer` + portless `RemoteBridgeClient` + `"fixed by HL"` / `"HL-Plugins"` footer).
+- `VST3_Plugin/` — MIT C++17 zero-JUCE VST3 (`PDCFixer.vst3`, vendor tag **`HL-Plugins`**) exporting **`PDCFixer Listener`** (headless track listener, `PdcHub` + `StereoDelayLine`) and **`PDCFixer Control`** (resizable native Cocoa/GDI+ UI + lock-free `MasterSpectrumRing` + `SpectrumDiffAnalyzer` + portless `RemoteBridgeClient` + `"fixed by HL"` / `"HL-Plugins"` footer).
 - `Remote_Script/PDCFixer/` — Ableton Live 11/12 Python 3 Control Surface using portless per-user `0700` file IPC (`~/Library/Caches/PDCFixer/ipc` or `%LOCALAPPDATA%\PDCFixer\ipc`) and `Application.browser.load_item()` + `song.move_device()` for permission-free LOM automation.
 - `VST3_Plugin/fonts/` — `JetBrainsMono-Medium.ttf` (`JetBrainsMono-OFL.txt`) auto-installed into per-user OS Fonts by build scripts.
 - `scripts/` — One-step build and deploy scripts for macOS (`install_mac.sh`) and Windows (`install_win.ps1`).
 
 ## 2. VST3 UI, Remote Script & Real-Time Rules
-- **Vendor tag & Plugin names**: Keep factory vendor `"HL-Plugins"`, track listener `"PDCListen"`, and Master controller `"PDCFixer Control"`; preserve exact `"PDCListen"` lookup in `Remote_Script/PDCFixer/__init__.py` (`_is_pdc_listener`, `_find_pdc_browser_item`) and `"PDCFixer Control"` exclusion in `_is_pdc_master`.
+- **Vendor tag & Plugin names**: Keep factory vendor `"HL-Plugins"`, track listener `"PDCFixer Listener"`, and Master controller `"PDCFixer Control"`; preserve exact `"PDCFixer Listener"` lookup in `Remote_Script/PDCFixer/__init__.py` (`_is_pdc_listener`, `_find_pdc_browser_item`) and `"PDCFixer Control"` exclusion in `_is_pdc_master`.
 - **Master Bus Mode**: Keep the Master track listener pinned to `mode = 0` (`Playhead Sync`) even when `SNAP TO BAR` is active so Master audio and the analyzer never lag 1 bar behind the playhead.
+- **Sidechain alignment model**: Pads are computed only by the Remote Script's `LatencyModel` and written to each listener's `Align Delay` / `Mode` / `Position`. Only Sync Points in front of tempo-synced duckers may run `mode = 1`. Keep `closest_bar_delay` (Python) and `computeClosestBarDelay` (C++) in sync.
 - **Resizable Native Views**: Preserve shared layout geometry in `VST3_Plugin/src/pdc_master_ui.*`, `checkSizeConstraint` minimum bounds (`500×172` / `680×172`), `IPlugViewContentScaleSupport` HiDPI handling on Windows (`pdc_view_win.cpp`), and `NSView` resizing on macOS (`pdc_view_mac.mm`).
 - **Zero special permissions or exposed ports**: Never open listening TCP/UDP network sockets (`AF_INET`), never invoke `osascript`/System Events/Accessibility prompts or Windows `SendKeys`, and always install into user-writable directories only (`~/Library/...`, `%LOCALAPPDATA%\...`, User Library) with macOS ad-hoc `codesign` + `xattr -cr`.
 - **Real-time audio safety in `VST3_Plugin/`**: Never allocate, lock, or perform I/O on the audio processing thread.

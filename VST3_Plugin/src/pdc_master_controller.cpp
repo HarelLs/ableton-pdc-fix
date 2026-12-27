@@ -37,18 +37,25 @@ Steinberg::tresult PLUGIN_API PdcMasterController::initialize(Steinberg::FUnknow
         beginEdit(id);
         performEdit(id, normValue);
         endEdit(id);
+        // Keep model_ in step with UI edits, otherwise the next host-driven sync reverts them.
+        applyToModel(id, normValue);
         EditControllerEx1::setParamNormalized(id, normValue);
     });
     syncUiFromModel();
     return Steinberg::kResultOk;
 }
 
-void PdcMasterController::syncUiFromModel() {
-    if (ui_) ui_->setModel(model_);
+Steinberg::tresult PLUGIN_API PdcMasterController::terminate() {
+    if (ui_) {
+        // Open views may still hold ui_: drop the callback that captures `this` before we go away.
+        ui_->setParamCallback(nullptr);
+        ui_->shutdown();
+        ui_.reset();
+    }
+    return EditControllerEx1::terminate();
 }
 
-Steinberg::tresult PLUGIN_API PdcMasterController::setParamNormalized(
-    Steinberg::Vst::ParamID tag, Steinberg::Vst::ParamValue value) {
+void PdcMasterController::applyToModel(Steinberg::Vst::ParamID tag, Steinberg::Vst::ParamValue value) {
     const int flag = (value >= 0.5) ? 1 : 0;
     switch (tag) {
         case kMasterParamMode: model_.mode = flag; break;
@@ -60,6 +67,17 @@ Steinberg::tresult PLUGIN_API PdcMasterController::setParamNormalized(
         case kMasterParamShowDiffTrace: model_.showDiffTrace = flag; break;
         default: break;
     }
+}
+
+void PdcMasterController::syncUiFromModel() {
+    if (!ui_) return;
+    model_.unitMs = ui_->model().unitMs; // UI-only toggle, not a parameter
+    ui_->setModel(model_);
+}
+
+Steinberg::tresult PLUGIN_API PdcMasterController::setParamNormalized(
+    Steinberg::Vst::ParamID tag, Steinberg::Vst::ParamValue value) {
+    applyToModel(tag, value);
     syncUiFromModel();
     return EditControllerEx1::setParamNormalized(tag, value);
 }

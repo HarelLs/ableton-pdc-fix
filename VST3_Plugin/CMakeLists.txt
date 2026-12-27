@@ -80,12 +80,13 @@ if(PDCFIXER_BUILD_TESTS)
         src/pdc_hub.cpp
         src/pdc_master_processor.cpp
         src/pdc_remote_client.cpp
+        src/pdc_controller.cpp
     )
     target_include_directories(pdc_null_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${vst3sdk_SOURCE_DIR}
     )
-    target_link_libraries(pdc_null_test PRIVATE sdk)
+    target_link_libraries(pdc_null_test PRIVATE sdk sdk_hosting)
     if(APPLE)
         target_link_libraries(pdc_null_test PRIVATE "-framework CoreFoundation")
     elseif(WIN32)

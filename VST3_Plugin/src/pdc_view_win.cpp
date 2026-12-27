@@ -24,20 +24,34 @@ namespace {
 constexpr UINT_PTR kTickTimerId = 1;
 const wchar_t* kWndClassName = L"PDCFixerMasterWnd";
 
-struct GdiplusRuntime {
-    ULONG_PTR token = 0;
-    bool ok = false;
-    GdiplusRuntime() {
-        Gdiplus::GdiplusStartupInput input;
-        ok = (Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok);
-    }
-    ~GdiplusRuntime() {
-        if (ok) Gdiplus::GdiplusShutdown(token);
-    }
-};
+// GDI+ is started/stopped by the views on the UI thread. A function-static runtime would call
+// GdiplusShutdown from DllMain (loader lock), which Microsoft explicitly forbids.
+int g_gdipRefs = 0;
+ULONG_PTR g_gdipToken = 0;
+bool g_gdipOk = false;
 
-void ensureGdiplus() {
-    static GdiplusRuntime s_gdip;
+void acquireGdiplus() {
+    if (g_gdipRefs++ == 0) {
+        Gdiplus::GdiplusStartupInput input;
+        g_gdipOk = (Gdiplus::GdiplusStartup(&g_gdipToken, &input, nullptr) == Gdiplus::Ok);
+    }
+}
+
+void releaseGdiplus() {
+    if (g_gdipRefs > 0 && --g_gdipRefs == 0 && g_gdipOk) {
+        Gdiplus::GdiplusShutdown(g_gdipToken);
+        g_gdipOk = false;
+        g_gdipToken = 0;
+    }
+}
+
+// The window procedure lives in this DLL, so the class must be registered with the DLL's module
+// handle (not the host EXE's), otherwise a reloaded plug-in can inherit a dangling WndProc.
+HINSTANCE moduleInstance() {
+    HMODULE mod = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&moduleInstance), &mod);
+    return mod ? static_cast<HINSTANCE>(mod) : GetModuleHandleW(nullptr);
 }
 
 std::wstring toWide(const std::string& s) {
@@ -242,12 +256,13 @@ class WinMasterPlugView final : public Steinberg::CPluginView,
 public:
     explicit WinMasterPlugView(std::shared_ptr<MasterUiController> ui)
         : CPluginView(), state_{std::move(ui), 1.0f, false} {
-        ensureGdiplus();
+        acquireGdiplus();
         rect = Steinberg::ViewRect(0, 0, state_.ui->currentWidth(), state_.ui->currentHeight());
     }
 
     ~WinMasterPlugView() override {
         cleanup();
+        releaseGdiplus();
     }
 
     OBJ_METHODS(WinMasterPlugView, CPluginView)
@@ -276,16 +291,18 @@ public:
         if (!parent || !type || std::strcmp(type, Steinberg::kPlatformTypeHWND) != 0) {
             return Steinberg::kResultFalse;
         }
+        if (attached_) cleanup(); // re-attach without removed(): release the previous attachment first
         state_.ui->setResizeCallback([this](int newW, int newH) {
             requestHostResize(newW, newH);
-        });
+        }, this);
         state_.ui->start();
+        attached_ = true;
 
         const int pw = static_cast<int>(std::lround(state_.ui->currentWidth() * state_.scale));
         const int ph = static_cast<int>(std::lround(state_.ui->currentHeight() * state_.scale));
         rect = Steinberg::ViewRect(0, 0, pw, ph);
 
-        HINSTANCE hInst = GetModuleHandleW(nullptr);
+        HINSTANCE hInst = moduleInstance();
         WNDCLASSW wc{};
         if (!GetClassInfoW(hInst, kWndClassName, &wc)) {
             wc.lpfnWndProc = MasterWndProc;
@@ -351,19 +368,24 @@ private:
     }
 
     void cleanup() {
-        if (state_.ui) {
-            state_.ui->setResizeCallback(nullptr);
+        if (state_.ui && attached_) {
+            state_.ui->clearResizeCallback(this);
             state_.ui->stop();
         }
+        attached_ = false;
         if (hwnd_) {
             KillTimer(hwnd_, kTickTimerId);
+            SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
             DestroyWindow(hwnd_);
             hwnd_ = nullptr;
+            // Fails harmlessly (ERROR_CLASS_HAS_WINDOWS) while another editor window is open.
+            UnregisterClassW(kWndClassName, moduleInstance());
         }
     }
 
     WinViewState state_;
     HWND hwnd_ = nullptr;
+    bool attached_ = false;
 };
 
 Steinberg::IPlugView* createMasterView(std::shared_ptr<MasterUiController> uiController) {

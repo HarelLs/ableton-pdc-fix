@@ -19,7 +19,12 @@ fi
 
 cmake --build "$BUILD_DIR" --target PDCFixer -j"$(sysctl -n hw.ncpu)"
 
-VST3_BUNDLE="$(find "$BUILD_DIR/VST3" -maxdepth 2 -name 'PDCFixer.vst3' -type d | head -n 1)"
+# -print -quit instead of `| head`: with pipefail, find's SIGPIPE could abort the script.
+VST3_BUNDLE="$(find "$BUILD_DIR/VST3" -maxdepth 2 -name 'PDCFixer.vst3' -type d -print -quit 2>/dev/null || true)"
+if [ -z "$VST3_BUNDLE" ] || [ ! -d "$VST3_BUNDLE" ]; then
+    echo "ERROR: PDCFixer.vst3 bundle not found under $BUILD_DIR/VST3 (build failed?)" >&2
+    exit 1
+fi
 DEST_DIR="$HOME/Library/Audio/Plug-Ins/VST3"
 mkdir -p "$DEST_DIR"
 rm -rf "$DEST_DIR/PDCFixer.vst3"

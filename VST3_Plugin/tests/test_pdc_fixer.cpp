@@ -10,6 +10,7 @@ int main() {
     // 1. Test exact sample-accurate stereo delay line
     {
         PdcFixer::StereoDelayLine dl(4096);
+        dl.allocate();
         for (int i = 0; i < 100; ++i) {
             float inL = (i == 0) ? 1.0f : 0.0f;
             float outL = 0.0f, outR = 0.0f;
@@ -41,6 +42,7 @@ int main() {
 
         // Simulate a 2048-sample plugin chain between Start and End on Channel 1
         PdcFixer::StereoDelayLine simulatedChain(4096);
+        simulatedChain.allocate();
         hub.requestPing(1);
         assert(hub.channel(1).pingRequested.load());
 
@@ -118,6 +120,40 @@ int main() {
     hub.channel(3).startCount.fetch_sub(1); // bypassed to Master
     hub.channel(3).startCount.fetch_add(1); // restored to Start
     assert(hub.channel(3).measuredLatency.load() == 3072);
+
+    // Regression test: requestPing clears stale snapshot fields before re-measuring
+    hub.channel(3).manualAtPing.store(2048);
+    hub.channel(3).preAtPing.store(64);
+    hub.requestPing(3);
+    assert(hub.channel(3).measuredLatency.load() == -1);
+    assert(hub.channel(3).manualAtPing.load() == -1);
+    assert(hub.channel(3).preAtPing.load() == -1);
+
+    // RT-safety: an unallocated delay line never allocates on the audio path, reports "not valid",
+    // and the background DelayBufferService fulfils requestAllocation() off the audio thread.
+    {
+        PdcFixer::StereoDelayLine lazy;
+        float oL = 1.0f, oR = 1.0f;
+        assert(!lazy.isReady());
+        assert(!lazy.processSample(0.5f, 0.5f, 10, oL, oR));
+        assert(oL == 0.0f && oR == 0.0f);
+        // 0-sample delay is always a bit-exact pass-through, even without a buffer
+        assert(lazy.processSample(0.25f, -0.25f, 0, oL, oR));
+        assert(oL == 0.25f && oR == -0.25f);
+
+        lazy.requestAllocation();
+        assert(lazy.allocationRequested());
+        PdcFixer::DelayBufferService::instance().serviceNow();
+        assert(lazy.isReady());
+        assert(!lazy.allocationRequested());
+
+        // Warm-up reports invalid until `delay` samples have been written, then returns exact audio
+        for (int i = 0; i < 5; ++i) {
+            const bool valid = lazy.processSample(static_cast<float>(i + 1), 0.0f, 3, oL, oR);
+            assert(valid == (i >= 3));
+            if (valid) assert(oL == static_cast<float>(i - 2));
+        }
+    }
 
     std::cout << "ALL PDCFIXER VST3 CORE TESTS PASSED!" << std::endl;
     return 0;

@@ -81,7 +81,17 @@ public:
     explicit MasterUiController(std::shared_ptr<MasterSpectrumRing> ring);
     ~MasterUiController();
 
-    void setResizeCallback(ResizeCallback cb) { onResize_ = std::move(cb); }
+    // The callback belongs to one view; a stale view must not clear a newer view's callback.
+    void setResizeCallback(ResizeCallback cb, const void* owner = nullptr) {
+        onResize_ = std::move(cb);
+        resizeOwner_ = owner;
+    }
+    void clearResizeCallback(const void* owner) {
+        if (resizeOwner_ == owner) {
+            onResize_ = nullptr;
+            resizeOwner_ = nullptr;
+        }
+    }
     void setParamCallback(ParamCallback cb) { onParam_ = std::move(cb); }
 
     void setModel(const MasterUiModel& m);
@@ -93,8 +103,10 @@ public:
     int currentHeight() const { return viewH_; }
     void setViewSize(int w, int h);
 
+    // start()/stop() are reference counted per attached view; the IPC bridge runs while any view is open.
     void start();
     void stop();
+    void shutdown(); // force-stop regardless of open views (controller terminate / destructor)
 
     // Called at ~30 fps when attached; returns true if visual state changed and repaint is needed.
     bool tick();
@@ -160,6 +172,7 @@ private:
     RemoteSnapshot cachedSnap_;
     double sampleRate_ = 48000.0;
     uint64_t lastRingWp_ = 0;
+    int lastPlotW_ = -1;
 
     int viewW_ = kCollapsedWidth;
     int viewH_ = kHeight;
@@ -173,6 +186,8 @@ private:
     std::vector<float> tmpOrig_;
 
     ResizeCallback onResize_;
+    const void* resizeOwner_ = nullptr;
+    int activeViews_ = 0;
     ParamCallback onParam_;
 };
 

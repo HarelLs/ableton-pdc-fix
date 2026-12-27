@@ -61,10 +61,11 @@ MasterUiController::MasterUiController(std::shared_ptr<MasterSpectrumRing> ring)
 }
 
 MasterUiController::~MasterUiController() {
-    stop();
+    shutdown();
 }
 
 void MasterUiController::start() {
+    ++activeViews_;
     remote_.setDesiredState(model_.mode, model_.bypass);
     remote_.start();
     remote_.requestScan(model_.mode, model_.bypass);
@@ -72,6 +73,15 @@ void MasterUiController::start() {
 }
 
 void MasterUiController::stop() {
+    if (activeViews_ > 1) {
+        --activeViews_;
+        return;
+    }
+    shutdown();
+}
+
+void MasterUiController::shutdown() {
+    activeViews_ = 0;
     remote_.stop();
 }
 
@@ -195,8 +205,22 @@ bool MasterUiController::tick() {
     const int maxScroll = std::max(0, maxRows - lay.visibleRows);
     if (scrollOffset_ > maxScroll) scrollOffset_ = maxScroll;
 
+    if (ring_) {
+        // Always track the real host rate: ms display and the Remote Script's bar math depend on it.
+        const double hostSr = ring_->sampleRate();
+        if (hostSr > 8000.0) {
+            if (hostSr != sampleRate_) needsRepaint = true;
+            sampleRate_ = hostSr;
+            remote_.setSampleRate(hostSr);
+        }
+    }
+
     if (model_.showDiff && ring_) {
         const int plotW = std::max(32, static_cast<int>(lay.specBox.w) - 28);
+        if (plotW != lastPlotW_) {
+            lastPlotW_ = plotW;
+            lastRingWp_ = MasterSpectrumRing::kForceRefresh; // re-analyse at the new width even while paused
+        }
         const int visualDelay = model_.bypass ? 0 : cachedSnap_.maxLat;
         double sr = sampleRate_;
         if (ring_->copyWindow(tmpFixed_.data(), tmpOrig_.data(), SpectrumDiffAnalyzer::kFftN,
@@ -354,6 +378,7 @@ bool MasterUiController::onMouseWheel(float deltaY) {
     const Layout lay = computeLayout();
     const int maxScroll = std::max(0, static_cast<int>(cachedSnap_.rows.size()) - lay.visibleRows);
     if (maxScroll == 0) return false;
+    if (deltaY == 0.0f) return false;
     const int step = (deltaY < 0.0f) ? 1 : -1;
     const int next = std::clamp(scrollOffset_ + step, 0, maxScroll);
     if (next != scrollOffset_) {

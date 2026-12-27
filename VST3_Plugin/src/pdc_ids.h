@@ -6,6 +6,9 @@
 
 namespace PdcFixer {
 
+// Processor -> controller IConnectionPoint message carrying the LatencyMailboxRegistry token.
+constexpr const char* kLatencyMailboxMsgId = "PdcLatencyMailbox";
+
 static const Steinberg::FUID kProcessorUID(0x5B8F32C0, 0x1A2B4C3D, 0x9E8D7C6B, 0x20394857);
 static const Steinberg::FUID kControllerUID(0x5B8F32C1, 0x1A2B4C3D, 0x9E8D7C6B, 0x20394858);
 
@@ -20,8 +23,9 @@ enum ParamIds : Steinberg::Vst::ParamID {
     kParamManualLatency = 104,    // 0..240000 samples (auto-filled by LOM or manual)
     kParamPing = 105,             // Momentary trigger (Ping this channel, or Ping All on Master)
     kParamMeasuredLatency = 106,  // Read-only output (0..240000 samples)
-    kParamPreLatency = 107,       // 0..240000 samples (Instrument / pre-Start LOM latency offset)
-    kParamDirectDelay = 108       // 0..262143 samples
+    kParamPreLatency = 107,       // 0..240000 samples (End: pre-Start LOM latency; Sync Point: upstream offset)
+    kParamDirectDelay = 108,      // 0..262143 samples — exact Align Delay pushed by the Remote Script
+    kParamPosition = 109          // 0 = Chain End, 1 = Chain Start, 2 = Sync Point (before a sidechain/synced device)
 };
 
 enum MasterParamIds : Steinberg::Vst::ParamID {
@@ -37,8 +41,11 @@ enum MasterParamIds : Steinberg::Vst::ParamID {
 constexpr int kMaxChannels = 128;
 constexpr int kMaxDelaySamples = 262143;
 constexpr int kMaxManualLatency = 240000;
+// A ping can't tell latency from a 100%-wet delay echo or reverb pre-delay (measured in Live: a Delay return
+// "measured" 11025 smp). Pings claiming more unreported latency than this are ignored (LOM is used instead).
+constexpr int kMaxPingUnreported = 2048;
 constexpr uint32_t kStateMagic = 0x50444346;       // 'PDCF'
-constexpr uint32_t kStateVersion = 3;
+constexpr uint32_t kStateVersion = 4;              // v4: Position + Align Delay is an applied delay
 constexpr uint32_t kMasterStateMagic = 0x50444D53; // 'PDMS'
 constexpr uint32_t kMasterStateVersion = 1;
 

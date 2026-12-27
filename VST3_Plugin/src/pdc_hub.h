@@ -2,6 +2,8 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
+#include <memory>
 
 namespace PdcFixer {
 
@@ -9,6 +11,16 @@ enum class Role : int {
     End = 0,
     Start = 1,
     Master = 2
+};
+
+// Where the Remote Script placed this listener in the track's device chain.
+// ChainEnd + Role::End  = classic End listener (ping receiver, key-side sidechain pad).
+// SyncPoint + Role::End = listener placed immediately BEFORE a sidechain/tempo-synced device:
+//                         applies the exact Align Delay (+ optional bar wrap), never takes part in pings.
+enum class Position : int {
+    ChainEnd = 0,
+    ChainStart = 1,
+    SyncPoint = 2
 };
 
 enum class CompMode : int {
@@ -24,6 +36,8 @@ struct ChannelSlot {
     std::atomic<bool> pingInFlight{false};
     std::atomic<int> pingElapsed{0};
     std::atomic<int> measuredLatency{-1};  // -1 = not pinged yet
+    std::atomic<int> manualAtPing{-1};     // manualLatency snapshot at last completed ping
+    std::atomic<int> preAtPing{-1};        // preLatency snapshot at last completed ping
     std::atomic<int> activeLatency{0};     // current effective latency (samples)
 
     bool hasEnd() const { return endCount.load(std::memory_order_relaxed) > 0; }
@@ -52,6 +66,28 @@ public:
 private:
     PdcHub() = default;
     std::array<ChannelSlot, kNumChannels> channels_{};
+};
+
+// Audio-thread -> UI-thread latency-change mailbox, one per Listener instance. The processor only sets
+// `dirty` from process() (lock-free, no allocation); the controller polls it on a UI-thread timer and calls
+// IComponentHandler::restartComponent(kLatencyChanged) there, which VST3 requires on the UI thread.
+struct LatencyMailbox {
+    std::atomic<bool> dirty{false};
+};
+
+// Maps the token the processor sends to its controller (IConnectionPoint message) to the mailbox.
+// Non-RT: used only from initialize/terminate/notify.
+class LatencyMailboxRegistry {
+public:
+    static LatencyMailboxRegistry& instance();
+    int64_t add(const std::shared_ptr<LatencyMailbox>& mailbox);
+    void remove(int64_t token);
+    std::shared_ptr<LatencyMailbox> find(int64_t token);
+
+private:
+    LatencyMailboxRegistry() = default;
+    struct Impl;
+    Impl& impl();
 };
 
 // Computes closest-bar Grid Sync delay: smallest non-negative delay making

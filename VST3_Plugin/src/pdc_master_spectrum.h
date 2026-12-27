@@ -35,6 +35,7 @@ public:
         }
         if (sr > 8000.0) {
             sampleRate_.store(sr, std::memory_order_relaxed);
+            rateKnown_.store(true, std::memory_order_relaxed);
         }
         writePos_.store(wp, std::memory_order_release);
     }
@@ -48,13 +49,16 @@ public:
         }
         const uint64_t wp = writePos_.load(std::memory_order_acquire);
         outSampleRate = sampleRate_.load(std::memory_order_relaxed);
-        if (wp == inOutLastWp && inOutLastWp != 0) {
-            return false;
+        if (wp == 0 || wp == inOutLastWp) {
+            return false; // no audio yet, or nothing new (callers force a refresh with kForceRefresh)
         }
         inOutLastWp = wp;
 
-        const int clampedDelay = std::clamp(visualDelaySamples, 0,
-                                            static_cast<int>(kRingSize) - count - 1);
+        // Keep the oldest sample we read well clear of the slot the audio thread writes next,
+        // so a copy that overlaps a few audio blocks never reads half-overwritten data.
+        constexpr int kWriteHeadroom = 32768;
+        const int maxDelay = std::max(0, static_cast<int>(kRingSize) - count - 1 - kWriteHeadroom);
+        const int clampedDelay = std::clamp(visualDelaySamples, 0, maxDelay);
         const uint64_t fixedStart = wp - static_cast<uint64_t>(count);
         const uint64_t origStart = wp - static_cast<uint64_t>(count + clampedDelay);
 
@@ -63,6 +67,13 @@ public:
             origOut[i] = samples_[static_cast<size_t>((origStart + static_cast<uint64_t>(i)) & kRingMask)];
         }
         return true;
+    }
+
+    static constexpr uint64_t kForceRefresh = ~static_cast<uint64_t>(0);
+
+    // Host sample rate seen by the audio thread, or 0 until audio has been processed.
+    double sampleRate() const {
+        return rateKnown_.load(std::memory_order_relaxed) ? sampleRate_.load(std::memory_order_relaxed) : 0.0;
     }
 
     void setVisualDelaySamples(int delaySamples) {
@@ -77,6 +88,7 @@ private:
     std::array<float, kRingSize> samples_{};
     std::atomic<uint64_t> writePos_{0};
     std::atomic<double> sampleRate_{48000.0};
+    std::atomic<bool> rateKnown_{false};
     std::atomic<int> visualDelaySamples_{0};
 };
 

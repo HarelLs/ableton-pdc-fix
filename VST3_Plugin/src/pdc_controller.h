@@ -1,6 +1,8 @@
 #pragma once
 
+#include "pdc_hub.h"
 #include "pdc_ids.h"
+#include "base/source/timer.h"
 #include "public.sdk/source/vst/vsteditcontroller.h"
 
 #include <atomic>
@@ -20,8 +22,24 @@ public:
                                                      Steinberg::Vst::ParamValue value) override;
     Steinberg::IPlugView* PLUGIN_API createView(Steinberg::FIDString name) override;
     Steinberg::tresult PLUGIN_API notify(Steinberg::Vst::IMessage* message) override;
+    Steinberg::tresult PLUGIN_API terminate() override;
+    ~PdcFixerController() override;
+
+    // UI thread: forwards a latency change reported by the processor to the host.
+    void pollLatency();
 
 private:
+    struct LatencyTimerTarget final : Steinberg::ITimerCallback {
+        PdcFixerController* owner = nullptr;
+        void onTimer(Steinberg::Timer*) override {
+            if (owner) owner->pollLatency();
+        }
+    };
+    void stopLatencyTimer();
+
+    std::shared_ptr<LatencyMailbox> mailbox_;
+    Steinberg::Timer* latencyTimer_ = nullptr;
+    LatencyTimerTarget timerTarget_;
     std::shared_ptr<std::atomic<int>> roleDisplay_ = std::make_shared<std::atomic<int>>(0);
 };
 

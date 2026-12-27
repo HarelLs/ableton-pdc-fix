@@ -87,35 +87,91 @@ std::string resolveIpcDir() {
 #endif
 }
 
+std::atomic<unsigned long> gTmpCounter{0};
+
 bool atomicWriteText(const std::string& targetPath, const std::string& content) {
 #ifdef _WIN32
-    const std::string tmpPath = targetPath + ".tmp." + std::to_string(GetCurrentProcessId());
+    // Unique per process AND per write: several Control instances share one host process.
+    const std::string tmpPath = targetPath + ".tmp." + std::to_string(GetCurrentProcessId()) + "." +
+                                std::to_string(gTmpCounter.fetch_add(1, std::memory_order_relaxed));
+    const std::wstring wTmp = utf8ToWide(tmpPath);
     {
-        std::ofstream ofs(utf8ToWide(tmpPath).c_str(), std::ios::binary | std::ios::trunc);
+        std::ofstream ofs(wTmp.c_str(), std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) return false;
         ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
         ofs.flush();
-        if (!ofs.good()) return false;
+        if (!ofs.good()) {
+            ofs.close();
+            DeleteFileW(wTmp.c_str());
+            return false;
+        }
     }
-    return MoveFileExW(utf8ToWide(tmpPath).c_str(), utf8ToWide(targetPath).c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    // The Remote Script may hold the target open for a moment (sharing violation): retry briefly.
+    const std::wstring wTarget = utf8ToWide(targetPath);
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        if (MoveFileExW(wTmp.c_str(), wTarget.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0)
+            return true;
+        Sleep(5);
+    }
+    DeleteFileW(wTmp.c_str());
+    return false;
 #else
-    const std::string tmpPath = targetPath + ".tmp." + std::to_string(static_cast<unsigned long>(::getpid()));
+    const std::string tmpPath = targetPath + ".tmp." + std::to_string(static_cast<unsigned long>(::getpid())) + "." +
+                                std::to_string(gTmpCounter.fetch_add(1, std::memory_order_relaxed));
     {
         std::ofstream ofs(tmpPath.c_str(), std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) return false;
         ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
         ofs.flush();
-        if (!ofs.good()) return false;
+        if (!ofs.good()) {
+            ofs.close();
+            std::remove(tmpPath.c_str());
+            return false;
+        }
     }
     ::chmod(tmpPath.c_str(), 0600);
-    return std::rename(tmpPath.c_str(), targetPath.c_str()) == 0;
+    if (std::rename(tmpPath.c_str(), targetPath.c_str()) == 0) return true;
+    std::remove(tmpPath.c_str());
+    return false;
 #endif
 }
 
 // Minimal, safe JSON helpers tailored to Remote Script flat/rows responses
 void skipWs(const std::string& s, size_t& i) {
     while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
+}
+
+bool parseHex4(const std::string& s, size_t& i, unsigned long& cp) {
+    if (i + 4 > s.size()) return false;
+    cp = 0;
+    for (size_t k = 0; k < 4; ++k) {
+        const char h = s[i + k];
+        cp <<= 4;
+        if (h >= '0' && h <= '9') cp |= static_cast<unsigned long>(h - '0');
+        else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned long>(h - 'a' + 10);
+        else if (h >= 'A' && h <= 'F') cp |= static_cast<unsigned long>(h - 'A' + 10);
+        else return false;
+    }
+    i += 4;
+    return true;
+}
+
+void appendUtf8(std::string& out, unsigned long cp) {
+    if (cp < 0x80) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
 }
 
 bool parseJsonString(const std::string& s, size_t& i, std::string& out) {
@@ -135,20 +191,22 @@ bool parseJsonString(const std::string& s, size_t& i, std::string& out) {
                 case 'n': out.push_back('\n'); break;
                 case 'r': out.push_back('\r'); break;
                 case 't': out.push_back('\t'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
                 case 'u': {
-                    if (i + 4 <= s.size()) {
-                        unsigned long cp = std::strtoul(s.substr(i, 4).c_str(), nullptr, 16);
-                        i += 4;
-                        if (cp < 0x80) out.push_back(static_cast<char>(cp));
-                        else if (cp < 0x800) {
-                            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-                            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                        } else {
-                            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-                            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-                            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                    unsigned long cp = 0;
+                    if (!parseHex4(s, i, cp)) break;
+                    // UTF-16 surrogate pair (Python's json.dump escapes emoji this way)
+                    if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < s.size() && s[i] == '\\' && s[i + 1] == 'u') {
+                        size_t j = i + 2;
+                        unsigned long lo = 0;
+                        if (parseHex4(s, j, lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                            i = j;
                         }
                     }
+                    if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xFFFD; // lone surrogate
+                    appendUtf8(out, cp);
                     break;
                 }
                 default: out.push_back(e); break;
@@ -161,15 +219,52 @@ bool parseJsonString(const std::string& s, size_t& i, std::string& out) {
 }
 
 bool skipJsonValue(const std::string& s, size_t& i);
+bool parseJsonBool(const std::string& s, size_t& i, bool& out);
 
 bool parseJsonInt(const std::string& s, size_t& i, int64_t& out) {
     skipWs(s, i);
-    size_t start = i;
-    if (i < s.size() && s[i] == '-') ++i;
-    while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i;
-    if (i == start) return false;
-    out = std::strtoll(s.substr(start, i - start).c_str(), nullptr, 10);
+    const size_t start = i;
+    size_t j = i;
+    if (j < s.size() && s[j] == '-') ++j;
+    const size_t digits = j;
+    while (j < s.size() && s[j] >= '0' && s[j] <= '9') ++j;
+    if (j == digits) return false; // not a number (or a bare '-'): leave i for skipJsonValue
+    out = std::strtoll(s.substr(start, j - start).c_str(), nullptr, 10);
+    // Tolerate floats / exponents by truncating: consume the rest of the number token
+    if (j < s.size() && s[j] == '.') {
+        ++j;
+        while (j < s.size() && s[j] >= '0' && s[j] <= '9') ++j;
+    }
+    if (j < s.size() && (s[j] == 'e' || s[j] == 'E')) {
+        const double d = std::strtod(s.substr(start).c_str(), nullptr);
+        out = (d >= 9.2e18) ? INT64_MAX : (d <= -9.2e18) ? INT64_MIN : static_cast<int64_t>(d);
+        ++j;
+        if (j < s.size() && (s[j] == '+' || s[j] == '-')) ++j;
+        while (j < s.size() && s[j] >= '0' && s[j] <= '9') ++j;
+    }
+    i = j;
     return true;
+}
+
+// Parse an int field; on a type mismatch skip the value so the object parser stays in sync.
+bool parseIntOrSkip(const std::string& s, size_t& i, int64_t& out) {
+    if (parseJsonInt(s, i, out)) return true;
+    skipJsonValue(s, i);
+    return false;
+}
+
+bool parseStringOrSkip(const std::string& s, size_t& i, std::string& out) {
+    const size_t save = i;
+    if (parseJsonString(s, i, out)) return true;
+    i = save;
+    skipJsonValue(s, i);
+    return false;
+}
+
+bool parseBoolOrSkip(const std::string& s, size_t& i, bool& out) {
+    if (parseJsonBool(s, i, out)) return true;
+    skipJsonValue(s, i);
+    return false;
 }
 
 bool parseJsonBool(const std::string& s, size_t& i, bool& out) {
@@ -247,16 +342,14 @@ bool parseRowObject(const std::string& s, size_t& i, TrackLatencyRow& row) {
         ++i;
         if (key == "trackId") {
             int64_t v = 0;
-            parseJsonInt(s, i, v);
-            row.trackId = v;
+            if (parseIntOrSkip(s, i, v)) row.trackId = v;
         } else if (key == "name") {
-            parseJsonString(s, i, row.name);
+            parseStringOrSkip(s, i, row.name);
         } else if (key == "type") {
-            parseJsonString(s, i, row.type);
+            parseStringOrSkip(s, i, row.type);
         } else if (key == "samples") {
             int64_t v = 0;
-            parseJsonInt(s, i, v);
-            row.samples = static_cast<int>(v);
+            if (parseIntOrSkip(s, i, v)) row.samples = static_cast<int>(v);
         } else {
             skipJsonValue(s, i);
         }
@@ -281,8 +374,7 @@ int64_t extractIntField(const std::string& s, const std::string& targetKey, int6
         ++i;
         if (key == targetKey) {
             int64_t v = fallback;
-            parseJsonInt(s, i, v);
-            return v;
+            return parseJsonInt(s, i, v) ? v : fallback;
         }
         skipJsonValue(s, i);
         skipWs(s, i);
@@ -412,7 +504,12 @@ bool RemoteBridgeClient::sendAndReceive(const std::string& requestJson, std::str
     if (requestJson.size() < 2 || requestJson.front() != '{') return false;
 
     const uint64_t seq = nextSeq_++;
-    const std::string taggedReq = "{\"seq\":" + std::to_string(seq) + "," + requestJson.substr(1);
+    // The host sample rate lets the Remote Script compute exact bar lengths for SNAP TO BAR
+    // (LOM exposes no sample rate). Omitted until the host reported one.
+    const int sr = sampleRate_.load(std::memory_order_relaxed);
+    std::string taggedReq = "{\"seq\":" + std::to_string(seq) + ",";
+    if (sr > 0) taggedReq += "\"sr\":" + std::to_string(sr) + ",";
+    taggedReq += requestJson.substr(1);
     if (!atomicWriteText(reqPath_, taggedReq)) {
         return false;
     }
@@ -466,37 +563,37 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
         ++i;
 
         if (key == "ok") {
-            parseJsonBool(line, i, okVal);
+            parseBoolOrSkip(line, i, okVal);
         } else if (key == "ts") {
-            parseJsonInt(line, i, tsMs);
+            parseIntOrSkip(line, i, tsMs);
         } else if (key == "busy") {
-            hasBusy = parseJsonBool(line, i, busyVal);
+            hasBusy = parseBoolOrSkip(line, i, busyVal);
         } else if (key == "maxLat") {
             int64_t v = 0;
-            if (parseJsonInt(line, i, v)) {
+            if (parseIntOrSkip(line, i, v)) {
                 hasMax = true;
                 maxLat = static_cast<int>(v);
             }
         } else if (key == "onCount") {
             int64_t v = 0;
-            if (parseJsonInt(line, i, v)) {
+            if (parseIntOrSkip(line, i, v)) {
                 hasOn = true;
                 onCnt = static_cast<int>(v);
             }
         } else if (key == "pingCount") {
             int64_t v = 0;
-            if (parseJsonInt(line, i, v)) {
+            if (parseIntOrSkip(line, i, v)) {
                 hasPing = true;
                 pingCnt = static_cast<int>(v);
             }
         } else if (key == "missCount") {
             int64_t v = 0;
-            if (parseJsonInt(line, i, v)) {
+            if (parseIntOrSkip(line, i, v)) {
                 hasMiss = true;
                 missCnt = static_cast<int>(v);
             }
         } else if (key == "status") {
-            hasStatus = parseJsonString(line, i, statusVal);
+            hasStatus = parseStringOrSkip(line, i, statusVal);
         } else if (key == "rows") {
             skipWs(line, i);
             if (i < line.size() && line[i] == '[') {

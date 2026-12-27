@@ -15,6 +15,7 @@ public:
     }
 
     Steinberg::tresult PLUGIN_API initialize(Steinberg::FUnknown* context) override;
+    Steinberg::tresult PLUGIN_API terminate() override;
     Steinberg::tresult PLUGIN_API setComponentState(Steinberg::IBStream* state) override;
     Steinberg::tresult PLUGIN_API setParamNormalized(Steinberg::Vst::ParamID tag,
                                                      Steinberg::Vst::ParamValue value) override;
@@ -22,6 +23,7 @@ public:
 
 private:
     void syncUiFromModel();
+    void applyToModel(Steinberg::Vst::ParamID tag, Steinberg::Vst::ParamValue value);
 
     std::shared_ptr<MasterUiController> ui_;
     MasterUiModel model_{};

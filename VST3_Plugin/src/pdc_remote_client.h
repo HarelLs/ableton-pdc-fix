@@ -50,6 +50,9 @@ public:
     void requestSelectTrack(int64_t trackId);
 
     void setDesiredState(int mode, int bypass);
+    void setSampleRate(double sr) {
+        sampleRate_.store(sr > 8000.0 && sr < 1.0e6 ? static_cast<int>(sr + 0.5) : 0, std::memory_order_relaxed);
+    }
     RemoteSnapshot snapshot() const;
 
 private:
@@ -72,6 +75,7 @@ private:
     std::condition_variable qCv_;
     std::deque<std::string> queue_;
     std::atomic<bool> running_{false};
+    std::atomic<int> sampleRate_{0};
     std::thread worker_;
 };
 
