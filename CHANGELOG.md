@@ -1,7 +1,7 @@
 # Changelog
 
 ## v0.2.2 (2026-12-27)
-- **`HL-Plugins` Rebrand & Renames**: Replaced `OpenSourceAudio` vendor tags with **`HL-Plugins`**, renamed the track listener VST3 to **`PDCListen`** and the Master controller VST3 to **`PDCFixer Control`**, and added `"fixed by HL"` + `"HL-Plugins"` footer text along the bottom of the plugin window.
+- **`HL-Plugins` Rebrand & Renames**: Replaced `OpenSourceAudio` vendor tags with **`HL-Plugins`**, renamed the track listener VST3 to **`PDCListen`** and the Master controller VST3 to **`PDCFixer Control`**, added `"fixed by HL"` + `"HL-Plugins"` footer text along the bottom of the plugin window, and updated repository URLs to `HarelLs/ableton-pdc-fix`.
 - **Legacy Cleanup & Archive (`old ver/deprecated/`)**: Archived working historical snapshots (`v0.1.4`, `v0.1.7`, `v0.1.9`, `v0.1.13`, `v0.2.1`) with per-version usage READMEs under `old ver/deprecated/`, removed obsolete root M4L/duplicate CI files, relocated `JetBrainsMono-Medium.ttf` to `VST3_Plugin/fonts/`, and stripped legacy aliases from `Remote_Script/PDCFixer/__init__.py`.
 
 ## v0.2.1 (2026-12-27)

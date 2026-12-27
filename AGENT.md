@@ -1,6 +1,6 @@
 # Repository Agent Rules (`AGENT.md`)
 
-Rules and platform constraints for any coding agent working in `abelton-pdc-fix`.
+Rules and platform constraints for any coding agent working in `ableton-pdc-fix`.
 
 ## 1. Repository Layout
 - `VST3_Plugin/` — MIT C++17 zero-JUCE VST3 (`PDCFixer.vst3`, vendor tag **`HL-Plugins`**) exporting **`PDCListen`** (headless track listener, `PdcHub` + `StereoDelayLine`) and **`PDCFixer Control`** (resizable native Cocoa/GDI+ UI + lock-free `MasterSpectrumRing` + `SpectrumDiffAnalyzer` + portless `RemoteBridgeClient` + `"fixed by HL"` / `"HL-Plugins"` footer).

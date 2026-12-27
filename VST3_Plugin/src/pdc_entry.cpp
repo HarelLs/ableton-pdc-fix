@@ -9,7 +9,7 @@
 #define stringMasterName "PDCFixer Control"
 
 BEGIN_FACTORY_DEF("HL-Plugins",
-                  "https://github.com/HarelLs/abelton-pdc-fix",
+                  "https://github.com/HarelLs/ableton-pdc-fix",
                   "")
 
     // 1. Track/Channel listener (headless so auto-inserting across tracks never opens windows)
