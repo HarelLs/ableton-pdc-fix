@@ -3,13 +3,13 @@
 #
 #   bash scripts/release.sh          check the release and run the tests; changes nothing on GitHub
 #   bash scripts/release.sh --push   also archive the last release, push main, tag, and wait for the DRAFT release
-#   bash scripts/release.sh --archive <git ref> <vX.Y.Z>   snapshot an old release into "old ver/"
+#   bash scripts/release.sh --archive <git ref> <vX.Y.Z>   snapshot an old release into "deprecated version/"
 #
 # It never publishes the draft release: the owner does that on GitHub.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ARCHIVE="old ver/deprecated"
+ARCHIVE="deprecated version"
 
 fail() { echo "release: $*" >&2; exit 1; }
 step() { printf '\n== %s\n' "$*"; }
@@ -80,7 +80,7 @@ if [ -n "$PREVIOUS" ] && [ ! -d "$ARCHIVE/$PREVIOUS" ]; then
     step "Archiving $PREVIOUS"
     archive "$PREVIOUS" "$PREVIOUS"
     git add -- "$ARCHIVE"
-    git commit -q -m "Archive $PREVIOUS in old ver/"
+    git commit -q -m "Archive $PREVIOUS in deprecated version/"
 fi
 
 step "Pushing main"
@@ -89,7 +89,7 @@ COMMIT=$(git rev-parse HEAD)
 wait_for build.yml "$COMMIT"
 
 step "Tagging $TAG"
-git tag -a "$TAG" -m "PDCFIX $TAG"
+git tag -a "$TAG" -m "PDCFIX $TAG" "$COMMIT"
 git push -q origin "$TAG"
 wait_for release.yml "$COMMIT"
 

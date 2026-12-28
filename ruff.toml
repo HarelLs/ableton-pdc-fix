@@ -2,7 +2,7 @@
 # any exception that escapes a Live callback disables the control surface, so broad `except Exception`
 # and `try/except/pass` are deliberate, and %-formatting keeps the code Live-11 safe. Lint for bugs only.
 target-version = "py37"
-extend-exclude = ["old ver", "VST3_Plugin/build-mac", "VST3_Plugin/build-win"]
+extend-exclude = ["deprecated version", "VST3_Plugin/build-mac", "VST3_Plugin/build-win"]
 
 [lint]
 select = ["E4", "E7", "E9", "F"]

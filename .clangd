@@ -15,6 +15,6 @@ CompileFlags:
 ---
 # Archived versions are kept for reference only and are not built.
 If:
-  PathMatch: "old ver/.*"
+  PathMatch: "deprecated version/.*"
 Diagnostics:
   Suppress: "*"
