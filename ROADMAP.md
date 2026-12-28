@@ -98,7 +98,7 @@ model and a linear-phase FIR.
 **P2-1 Limits.** `kMaxPingUnreported = 2048` smp rejects larger hidden latencies (e.g. a linear-phase EQ in a large
 FFT mode), `kUnrepHistSize = 4096` and `kMaxNullDelay = 49152` bound the NULL timeline. Raise them with buffers
 allocated off the audio thread (the `DelayBufferService` pattern) and keep the Python and C++ mirrors in sync
-(see `AGENT.md`). Test: oracle with 6000 and 20000 smp hidden latency.
+(see `AGENTS.md`). Test: oracle with 6000 and 20000 smp hidden latency.
 
 **P2-2 Pre FX keys and rack chains.** Still unfixable by pads because the tap precedes any device that could delay
 it. Plan: probe inside racks by loading a listener into the chain, then align at the rack output.

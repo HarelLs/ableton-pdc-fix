@@ -21,7 +21,7 @@
 # latency up to a whole bar, so the ducker's song-position offset is an exact number of bars.
 #
 # Package layout (every module is imported by Ableton Live as part of the `PDCFixer` Control Surface package):
-#   constants.py     limits mirrored from the C++ plug-in (keep in sync, see AGENT.md), names, version
+#   constants.py     limits mirrored from the C++ plug-in (keep in sync, see AGENTS.md), names, version
 #   ipc.py           portless per-user file IPC directory + atomic JSON writes
 #   lom.py           Live Object Model helpers (device names, latency, racks, instruments)
 #   params.py        PDCFixer Listener parameter access

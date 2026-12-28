@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The one way to release PDCFIX. See "Releasing" in AGENT.md.
+# The one way to release PDCFIX. See "Releasing" in AGENTS.md.
 #
 #   bash scripts/release.sh          check the release and run the tests; changes nothing on GitHub
 #   bash scripts/release.sh --push   also archive the last release, push main, tag, and wait for the DRAFT release
