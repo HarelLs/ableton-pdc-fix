@@ -1,0 +1,58 @@
+name: Update plugins page
+
+# Publishing a release rebuilds the web preview from that version's UI code and pushes it to the
+# plugins page. A push to main only checks that the preview still builds.
+on:
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    paths: ['web/**', 'VST3_Plugin/src/**', '.github/workflows/web-preview.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  EMSDK_VERSION: "7.0.5"
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+
+      - name: Build the preview
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash web/build.sh
+
+      - name: Check out the plugins page
+        if: github.event_name != 'push'
+        uses: actions/checkout@v4
+        with:
+          repository: HarelLs/plugins
+          ssh-key: ${{ secrets.PLUGINS_DEPLOY_KEY }}
+          path: site
+
+      - name: Push the preview to the plugins page
+        if: github.event_name != 'push'
+        run: |
+          mkdir -p site/previews
+          cp web/dist/pdcfix.js site/previews/pdcfix.js
+          cd site
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add previews/pdcfix.js
+          if git diff --cached --quiet; then
+            echo "The preview is unchanged."
+          else
+            git commit -m "PDCFIX $GITHUB_REF_NAME: update preview"
+            git push
+          fi

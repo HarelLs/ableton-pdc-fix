@@ -42,6 +42,14 @@ Installs into user-only directories: VST3 (`~/Library/Audio/Plug-Ins/VST3/PDCFix
 2. Drop **Plug-Ins → VST3 → HL-Plugins → `PDCFixer Control`** onto your **Master** track.
 3. Click **`AUTO ADD LISTENERS`**, then **`PING ALL LISTENERS`**.
 
+## macOS blocks it the first time
+
+Apple has not checked (notarized) this free plug-in. If a warning appears, click **Done**, then **Allow Anyway** (or **Open Anyway**) under System Settings → Privacy & Security, or run `sudo xattr -dr com.apple.quarantine <path to PDCFixer.vst3 or .component>`. A copy you build yourself with the install script is not blocked.
+
+## Privacy
+
+PDCFIX runs only on your computer. It needs no internet connection to run, collects nothing about you and sends nothing to anyone. The plug-in and the Remote Script talk through small files (track names, delays, mixer levels) in `~/Library/Caches/PDCFixer` (Windows: `%LOCALAPPDATA%\PDCFixer`), and the script writes status lines to Live's log.
+
 ## How the Fix Works
 
 Ableton Live compensates track *outputs* using only each plug-in's *declared* latency. That leaves three real timing errors Live does not fix:

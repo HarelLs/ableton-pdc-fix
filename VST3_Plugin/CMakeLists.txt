@@ -150,6 +150,10 @@ if(PDCFIXER_BUILD_TESTS)
         target_link_libraries(pdc_null_test PRIVATE "-framework CoreFoundation")
     elseif(WIN32)
         target_compile_definitions(pdc_null_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        # The UI test keeps about 2 MB on the stack; Windows gives 1 MB by default.
+        if(MSVC)
+            target_link_options(pdc_null_test PRIVATE /STACK:8388608)
+        endif()
     endif()
     add_test(NAME vst3 COMMAND pdc_null_test)
 

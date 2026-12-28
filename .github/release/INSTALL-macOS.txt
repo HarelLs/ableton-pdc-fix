@@ -1,0 +1,54 @@
+PDCFIX for macOS (Ableton Live 11 or 12)
+
+You need TWO plug-ins, and one file gives you both:
+  PDCFixer Control    goes on the Master track
+  PDCFixer Listener   AUTO ADD LISTENERS puts it on your other tracks
+Install the PDCFixer Remote Script folder too, or the buttons do nothing.
+
+Quit Ableton Live first. In Finder, press Cmd+Shift+G to jump to a folder.
+
+1. Install ONE format, not both (the Control and the Listeners cannot talk
+   across formats):
+   - VST3 (recommended): drag PDCFixer.vst3 onto "VST3 folder".
+   - or Audio Unit: drag PDCFixer.component onto "Components folder".
+   If a shortcut does not open, go to /Library/Audio/Plug-Ins/, create a folder
+   named VST3 or Components, and copy the file into it.
+
+2. Double-click "Ableton User Library" (it opens yours), then drag the
+   PDCFixer folder into "Remote Scripts" there (create it if it is missing).
+   If the shortcut does not open, the folder is
+     ~/Music/Ableton/User Library/Remote Scripts/
+
+3. macOS blocks the plug-in the first time, because Apple has not checked this
+   free plug-in. Allow it like this:
+   - If a warning appears, click "Done" (never "Move to Trash"). Then open
+     System Settings > Privacy & Security and click "Allow Anyway" (or "Open Anyway").
+   - No button there? Open Terminal, paste this line, press Return and type
+     your Mac password:
+       sudo xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/VST3/PDCFixer.vst3
+     For the Audio Unit, paste this instead:
+       sudo xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/Components/PDCFixer.component
+   Rather not? Build it yourself from the source code on the release page. What
+   you build on your own Mac is not blocked.
+
+4. Open Live. In Settings > Link, Tempo & MIDI > Control Surface, choose
+   PDCFixer (Input and Output: None).
+
+5. Put "PDCFixer Control" (Plug-Ins > VST3 > HL-Plugins, or Plug-Ins > Audio Units > HL-Plugins)
+   on the Master track,
+   then click AUTO ADD LISTENERS and PING ALL LISTENERS.
+
+Optional: double-click "Optional font.ttf" and press Install for the intended
+look. Without it the plug-in uses Menlo.
+
+If you use the Audio Unit, turn on "Use Audio Units" in Settings > Plug-Ins.
+
+If you installed an earlier build in ~/Library/Audio/Plug-Ins/, delete it
+so Live does not see two copies.
+
+PRIVACY
+PDCFIX runs only on your computer. It needs no internet connection to run, collects
+nothing about you and sends nothing to anyone. The plug-in and its script talk
+through a few small files on your computer (track names, delays and mixer
+levels) in
+~/Library/Caches/PDCFixer, and the script writes status lines to Live's own log.

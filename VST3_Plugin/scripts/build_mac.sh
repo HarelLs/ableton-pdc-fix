@@ -4,6 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build-mac"
 
+# --au builds and installs the Audio Unit instead of the VST3.
+TARGET=PDCFixer
+if [ "${1:-}" = "--au" ]; then TARGET=PDCFixerAU; fi
+
 # First configure pass fetches vst3sdk; if Command Line Tools only (no Xcode.app),
 # automatically patch Steinberg's xcodebuild version check and re-configure cleanly.
 if ! cmake -S "$ROOT_DIR" -B "$BUILD_DIR"   -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"   -DCMAKE_BUILD_TYPE=Release; then
@@ -17,7 +21,7 @@ if ! cmake -S "$ROOT_DIR" -B "$BUILD_DIR"   -DCMAKE_OSX_ARCHITECTURES="arm64;x86
     fi
 fi
 
-cmake --build "$BUILD_DIR" --target PDCFixer -j"$(sysctl -n hw.ncpu)"
+cmake --build "$BUILD_DIR" --target "$TARGET" -j"$(sysctl -n hw.ncpu)"
 
 # -print -quit instead of `| head`: with pipefail, find's SIGPIPE could abort the script.
 VST3_BUNDLE="$(find "$BUILD_DIR/VST3" -maxdepth 2 -name 'PDCFixer.vst3' -type d -print -quit 2>/dev/null || true)"
@@ -25,14 +29,26 @@ if [ -z "$VST3_BUNDLE" ] || [ ! -d "$VST3_BUNDLE" ]; then
     echo "ERROR: PDCFixer.vst3 bundle not found under $BUILD_DIR/VST3 (build failed?)" >&2
     exit 1
 fi
-DEST_DIR="$HOME/Library/Audio/Plug-Ins/VST3"
-mkdir -p "$DEST_DIR"
-rm -rf "$DEST_DIR/PDCFixer.vst3"
-cp -R "$VST3_BUNDLE" "$DEST_DIR/PDCFixer.vst3"
-xattr -cr "$DEST_DIR/PDCFixer.vst3" || true
-codesign --force --deep --sign - "$DEST_DIR/PDCFixer.vst3" || true
+if [ "$TARGET" = "PDCFixerAU" ]; then
+    BUNDLE="$BUILD_DIR/AU/Release/PDCFixer.component"
+    DEST="$HOME/Library/Audio/Plug-Ins/Components/PDCFixer.component"
+    OTHER="$HOME/Library/Audio/Plug-Ins/VST3/PDCFixer.vst3"
+else
+    BUNDLE="$VST3_BUNDLE"
+    DEST="$HOME/Library/Audio/Plug-Ins/VST3/PDCFixer.vst3"
+    OTHER="$HOME/Library/Audio/Plug-Ins/Components/PDCFixer.component"
+fi
+mkdir -p "$(dirname "$DEST")"
+rm -rf "$DEST"
+cp -R "$BUNDLE" "$DEST"
+xattr -cr "$DEST" || true
+codesign --force --deep --sign - "$DEST" || true
 
-echo "Installed Universal VST3 to: $DEST_DIR/PDCFixer.vst3"
+echo "Installed Universal plug-in to: $DEST"
+if [ -e "$OTHER" ]; then
+    echo "NOTE: $OTHER is also installed. Use one format only (the Control and the Listeners"
+    echo "      cannot talk across VST3 and Audio Unit), and delete the other to avoid mixing them up."
+fi
 
 # Auto-install bundled UI font (per-user, no sudo required)
 FONT_SRC="$ROOT_DIR/fonts/JetBrainsMono-Medium.ttf"

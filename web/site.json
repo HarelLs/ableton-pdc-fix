@@ -1,0 +1,148 @@
+{
+  "tagline": "Fixes the track delay that Ableton Live does not compensate.",
+  "kind": "VST3 and Audio Unit plug-in with an Ableton Remote Script",
+  "requires": "Ableton Live 11 or 12, on macOS (Apple Silicon and Intel) or Windows. The Audio Unit is Mac only.",
+  "license": "MIT",
+  "features": [
+    "Measures the real delay on each track and corrects what plug-ins report wrong",
+    "Lines up sidechains and tempo-synced duckers",
+    "NULL monitor lets you hear exactly what the fix changes",
+    "Spectrum view of the original, the fixed mix and the difference",
+    "Adds its listeners to your tracks in one click",
+    "No Max for Live needed"
+  ],
+  "controls": [
+    [
+      "CHANNELS ◀",
+      "Shows or hides the track list with each track’s type and latency."
+    ],
+    [
+      "DIFF ◀",
+      "Shows or hides the spectrum analyzer."
+    ],
+    [
+      "NULL",
+      "Plays only what the fix changes, live on the Master, so you can hear the difference."
+    ],
+    [
+      "BYPASS",
+      "Turns all compensation off for a quick before and after comparison."
+    ],
+    [
+      "LOCK TO PLAYHEAD",
+      "Aligns latency and sidechains to the exact sample, with no extra bar of delay."
+    ],
+    [
+      "SNAP TO BAR",
+      "Like Lock to Playhead, and also rounds the delay before tempo-synced duckers up to a whole bar so they land on the grid."
+    ],
+    [
+      "AUTO ADD LISTENERS",
+      "Adds PDCFixer Listener devices to your tracks, groups, returns and Master, and updates old ones."
+    ],
+    [
+      "ADD PRE-FX LISTENERS",
+      "Sets whether Auto Add also puts listeners before the effects, so Ping All can measure real latency."
+    ],
+    [
+      "PING ALL LISTENERS",
+      "Measures the real latency of each track and finds hidden sidechain sources."
+    ],
+    [
+      "SCAN",
+      "Reads your Live set again, refreshes the track list and redoes the alignment."
+    ],
+    [
+      "REMOVE ALL LISTENERS",
+      "Removes every listener and stops the automatic re-alignment."
+    ],
+    [
+      "STOP",
+      "Cancels a running Auto Add or Ping All."
+    ],
+    [
+      "LOG ◀",
+      "Shows or hides the status log."
+    ],
+    [
+      "Track list",
+      "Click a track to jump to it in Live. Click Latency to switch between samples and ms. PING: measured. LOM: reported by Live. VAR: changes with frequency, so Live’s value is kept. OLD: run Auto Add to update."
+    ],
+    [
+      "ORIG / FIXED / DIFF",
+      "Shows or hides each spectrum line: without the fix (white), with it (blue) and the difference (orange)."
+    ]
+  ],
+  "install": {
+    "mac": [
+      {
+        "text": "Quit Live, then open the .dmg file."
+      },
+      {
+        "text": "Drag one format onto its shortcut, not both: PDCFixer.vst3 onto “VST3 folder” (recommended), or PDCFixer.component onto “Components folder” for the Audio Unit."
+      },
+      {
+        "text": "Double-click the “Ableton User Library” shortcut (it opens yours), then drag the PDCFixer folder into “Remote Scripts” there. Create that folder if it is missing."
+      },
+      {
+        "text": "macOS blocks it the first time, because Apple has not checked this free plug-in. If a warning appears, click Done (not Move to Trash), then Allow Anyway (or Open Anyway) under System Settings > Privacy & Security. No button there? Paste this into Terminal, press Return and type your Mac password. (Or build it from the source code below, which is not blocked.)",
+        "code": "sudo xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/VST3/PDCFixer.vst3"
+      },
+      {
+        "text": "For the Audio Unit, paste this line instead:",
+        "code": "sudo xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/Components/PDCFixer.component"
+      },
+      {
+        "text": "In Live: Settings > Link, Tempo & MIDI > Control Surface, choose PDCFixer (Input and Output: None)."
+      },
+      {
+        "text": "Put PDCFixer Control on the Master track, then click AUTO ADD LISTENERS and PING ALL LISTENERS."
+      }
+    ],
+    "windows": [
+      {
+        "text": "Quit Live, then right-click the .zip and choose Extract All."
+      },
+      {
+        "text": "Copy the PDCFixer.vst3 folder into:",
+        "code": "C:\\Program Files\\Common Files\\VST3\\"
+      },
+      {
+        "text": "Copy the PDCFixer folder from “Remote Scripts” into this folder. Create “Remote Scripts” if it is missing.",
+        "code": "Documents\\Ableton\\User Library\\Remote Scripts\\"
+      },
+      {
+        "text": "In Live: Settings > Link, Tempo & MIDI > Control Surface, choose PDCFixer (Input and Output: None)."
+      },
+      {
+        "text": "Put PDCFixer Control on the Master track, then click AUTO ADD LISTENERS and PING ALL LISTENERS."
+      }
+    ]
+  },
+  "source": {
+    "mac": [
+      {
+        "text": "Nothing to allow: a plug-in you build on your own Mac is not blocked. You need the Xcode Command Line Tools and CMake, and internet while it builds. Download the source code, unzip it, and open Terminal in that folder."
+      },
+      {
+        "text": "Build and install the VST3 and the Remote Script:",
+        "code": "bash scripts/install_mac.sh"
+      },
+      {
+        "text": "Or the Audio Unit instead of the VST3:",
+        "code": "bash scripts/install_mac.sh --au"
+      }
+    ],
+    "windows": [
+      {
+        "text": "You need Visual Studio 2022 and CMake. Download the source code, unzip it, and open PowerShell in that folder."
+      },
+      {
+        "text": "Build and install the VST3 and the Remote Script:",
+        "code": "powershell -ExecutionPolicy Bypass -File scripts\\install_win.ps1"
+      }
+    ]
+  },
+  "note": "You need two plug-ins, and one file gives you both: PDCFixer.vst3 (or the Audio Unit, PDCFixer.component) holds PDCFixer Control, which goes on the Master track, and PDCFixer Listener, which Auto Add puts on your other tracks. You also need the PDCFixer Remote Script folder, or the buttons do nothing.",
+  "privacy": "Runs only on your computer. No internet needed to run, and nothing is collected or sent to anyone. It only writes small working files on your computer."
+}
