@@ -31,3 +31,18 @@ Rules and platform constraints for any coding agent working in `ableton-pdc-fix`
 - **Verify changes before committing**: Run `ctest --test-dir VST3_Plugin/build-mac --output-on-failure` (runs `pdc_core_test`, `pdc_null_test`, `test_remote_script.py`), the Steinberg VST3 `validator`, and `./scripts/install_mac.sh`.
 - **Always update docs when committing and pushing**: Update `CHANGELOG.md` and `README.md` with every release/feature/bugfix commit.
 - **Safe git commits**: Stage specific paths with `--` and double quotes; never commit `.DS_Store`, `__pycache__/`, `*.pyc`, `VST3_Plugin/build-mac/`, `VST3_Plugin/build-win/`, or temporary binaries.
+
+## 4. Releasing (the only way a version goes out)
+Every release is done the same way, with `scripts/release.sh`:
+1. Set the new version in `VST3_Plugin/src/core/pdc_version.h`, `Remote_Script/PDCFixer/constants.py` and the `README.md` title, and add `## vX.Y.Z (YYYY-MM-DD)` at the top of `CHANGELOG.md`.
+2. If installing or using the plug-in changed, update `.github/release/INSTALL-*.txt`, the release notes in `.github/workflows/release.yml` and `web/site.json`.
+3. Commit, then run `bash scripts/release.sh`. It checks the versions and runs the tests, and changes nothing on GitHub.
+4. When the owner says to release: `bash scripts/release.sh --push`. It archives the previous release into `old ver/deprecated/`, pushes `main`, waits for CI on macOS and Windows, pushes the tag and waits for GitHub to build the **draft** release (DMG, Windows zip, MD5 codes).
+5. Report the draft's link and stop.
+
+Rules:
+- **Never publish the draft release, and never publish or update the plugins website.** The owner chooses the release day (publishing the draft updates the plugins page).
+- Never tag by hand, and never move or delete a pushed tag: a fix after tagging is a new patch version.
+- Never edit `old ver/` snapshots by hand.
+- `main` asks for pull requests from others; the owner's own push goes through directly.
+

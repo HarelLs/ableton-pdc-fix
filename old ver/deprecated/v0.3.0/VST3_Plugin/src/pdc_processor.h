@@ -1,0 +1,71 @@
+#pragma once
+
+#include "delay_line.h"
+#include "pdc_hub.h"
+#include "pdc_ids.h"
+#include "sidechain_probe.h"
+#include "public.sdk/source/vst/vstaudioeffect.h"
+
+#include <atomic>
+
+namespace PdcFixer {
+
+class PdcFixerProcessor : public Steinberg::Vst::AudioEffect {
+public:
+    PdcFixerProcessor();
+    ~PdcFixerProcessor() override;
+
+    static Steinberg::FUnknown* createInstance(void*) {
+        return static_cast<Steinberg::Vst::IAudioProcessor*>(new PdcFixerProcessor());
+    }
+
+    Steinberg::tresult PLUGIN_API initialize(Steinberg::FUnknown* context) override;
+    Steinberg::tresult PLUGIN_API terminate() override;
+    Steinberg::tresult PLUGIN_API setupProcessing(Steinberg::Vst::ProcessSetup& newSetup) override;
+    Steinberg::tresult PLUGIN_API setActive(Steinberg::TBool state) override;
+    Steinberg::tresult PLUGIN_API process(Steinberg::Vst::ProcessData& data) override;
+    Steinberg::tresult PLUGIN_API setState(Steinberg::IBStream* state) override;
+    Steinberg::tresult PLUGIN_API getState(Steinberg::IBStream* state) override;
+    Steinberg::uint32 PLUGIN_API getLatencySamples() override;
+    Steinberg::tresult PLUGIN_API connect(Steinberg::Vst::IConnectionPoint* other) override;
+
+    // Test hook: true once process() reported a latency change the controller has not consumed yet.
+    bool latencyChangePending() const { return mailbox_ && mailbox_->dirty.load(std::memory_order_acquire); }
+
+private:
+    void unregisterCurrentRole();
+    void registerCurrentRole();
+    void notifyLatencyChanged();
+    void processDelayed(const float* inL, const float* inR, float* outL, float* outR, int n, int delay);
+
+    std::atomic<int> role_{0};          // 0=End, 1=Start, 2=Master (true A/B bypass)
+    std::atomic<int> channel_{1};       // 1..128
+    std::atomic<int> mode_{0};          // 0=no bar wrap, 1=plug-in-side closest-bar wrap (legacy / Sync Points)
+    std::atomic<int> grid_{2};          // Kept for state compatibility
+    std::atomic<int> manualLatency_{0}; // samples: LOM latency of the devices before this listener
+    std::atomic<int> preLatency_{0};    // End: pre-Start LOM latency; Sync Point: upstream offset for bar wrap
+    std::atomic<int> directDelay_{0};   // exact Align Delay (samples) computed by the Remote Script
+    std::atomic<bool> hasDirectDelay_{false};
+    std::atomic<int> position_{0};      // Position (ChainEnd / ChainStart / SyncPoint)
+    std::atomic<int> reportedPdc_{0};   // latency reported to DAW via getLatencySamples()
+    std::atomic<int> probeRounds_{0};   // sidechain probe: rounds requested by the Remote Script (0 = idle)
+    std::atomic<int> probeCode_{0};     // Chain End: bit r = send a burst in round r
+    std::atomic<int> listenerId_{0};    // stable ID assigned by the Remote Script (persisted)
+    std::atomic<int> probeKey_{0};      // Sync Point: Listener ID of its key track's Chain End (persisted)
+
+    int registeredRole_ = -1;
+    int registeredChannel_ = -1;
+    int lastReportedMeasured_ = -1;
+    int lastDelayApplied_ = -1;
+    bool wasPlaying_ = false;
+    float fadeGain_ = 1.0f;
+    double sampleRate_ = 48000.0;
+    StereoDelayLine delayLine_;
+    SidechainProbe probe_;              // audio thread only
+    int probeRoundsSeen_ = 0;
+    int lastPublishedProbe_ = -1;
+    std::shared_ptr<LatencyMailbox> mailbox_;
+    int64_t mailboxToken_ = 0;
+};
+
+} // namespace PdcFixer

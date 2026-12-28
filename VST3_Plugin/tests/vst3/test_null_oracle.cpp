@@ -436,8 +436,12 @@ void runNullOracleTests() {
         hub.resetAll();
         const char* prev = std::getenv("PDCFIXER_IPC_DIR");
         const std::string prevStr = prev ? prev : "";
+#ifdef _WIN32
+        const char* temp = std::getenv("TEMP");
+        const std::string tmpDir = std::string(temp ? temp : ".") + "\\pdcfixer_gains_test";
+        ::_putenv_s("PDCFIXER_IPC_DIR", tmpDir.c_str());
+#else
         const std::string tmpDir = "/tmp/pdcfixer_gains_test";
-#ifndef _WIN32
         ::setenv("PDCFIXER_IPC_DIR", tmpDir.c_str(), 1);
 #endif
         {
@@ -452,10 +456,12 @@ void runNullOracleTests() {
             CHECK(std::fabs(hub.channel(5).mixCrossLR.load() - 0.75f) < 1e-4f);
             CHECK(std::fabs(hub.channel(5).mixCrossRL.load() - 0.25f) < 1e-4f);
         }
-#ifndef _WIN32
+#ifdef _WIN32
+        ::_putenv_s("PDCFIXER_IPC_DIR", prevStr.c_str());  // an empty value removes it
+#else
         if (prev) ::setenv("PDCFIXER_IPC_DIR", prevStr.c_str(), 1);
         else ::unsetenv("PDCFIXER_IPC_DIR");
-        std::remove((tmpDir + "/gains.json").c_str());
 #endif
+        std::remove((tmpDir + "/gains.json").c_str());
     }
 }

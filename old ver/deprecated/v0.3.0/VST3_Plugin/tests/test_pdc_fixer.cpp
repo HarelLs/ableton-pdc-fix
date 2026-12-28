@@ -1,0 +1,205 @@
+#include "../src/delay_line.h"
+#include "../src/pdc_hub.h"
+#include "../src/sidechain_probe.h"
+
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+int main() {
+    // 1. Test exact sample-accurate stereo delay line
+    {
+        PdcFixer::StereoDelayLine dl(4096);
+        dl.allocate();
+        for (int i = 0; i < 100; ++i) {
+            float inL = (i == 0) ? 1.0f : 0.0f;
+            float outL = 0.0f, outR = 0.0f;
+            dl.processSample(inL, inL, 37, outL, outR);
+            if (i == 37) {
+                assert(std::fabs(outL - 1.0f) < 1e-6f);
+                assert(std::fabs(outR - 1.0f) < 1e-6f);
+            } else {
+                assert(std::fabs(outL) < 1e-6f);
+            }
+        }
+    }
+
+    // 2. Test Closest-Bar Grid Sync wrap math (120 BPM @ 48 kHz, 4/4: 1 bar = 96000 samples)
+    {
+        int added = PdcFixer::computeGridWrapDelay(2048, 120.0, 48000.0, 0, 768000);
+        assert(added == 93952);
+        assert((2048 + added) == 96000);
+    }
+
+    // 3. Test in-process Start -> 2048-sample chain -> End ping measurement + Master Lmax
+    {
+        auto& hub = PdcFixer::PdcHub::instance();
+        hub.resetAll();
+        hub.channel(1).startCount.fetch_add(1);
+        hub.channel(1).endCount.fetch_add(1);
+        hub.channel(2).endCount.fetch_add(1);
+        hub.channel(2).activeLatency.store(500);
+
+        // Simulate a 2048-sample plugin chain between Start and End on Channel 1
+        PdcFixer::StereoDelayLine simulatedChain(4096);
+        simulatedChain.allocate();
+        hub.requestPing(1);
+        assert(hub.channel(1).pingRequested.load());
+
+        // Process 10 blocks of 512 samples
+        const int blockSize = 512;
+        for (int b = 0; b < 10; ++b) {
+            std::vector<float> bufL(blockSize, 0.0f), bufR(blockSize, 0.0f);
+            // Start injects impulse
+            if (hub.channel(1).pingRequested.exchange(false)) {
+                hub.channel(1).pingElapsed.store(0);
+                hub.channel(1).pingInFlight.store(true);
+                bufL[0] = 1.0f;
+            }
+            // Pass through 2048-sample plugin chain
+            for (int i = 0; i < blockSize; ++i) {
+                float oL = 0.0f, oR = 0.0f;
+                simulatedChain.processSample(bufL[i], bufR[i], 2048, oL, oR);
+                bufL[i] = oL;
+                bufR[i] = oR;
+            }
+            // End detects impulse
+            if (hub.channel(1).pingInFlight.load()) {
+                int elapsed = hub.channel(1).pingElapsed.load();
+                bool found = false;
+                for (int i = 0; i < blockSize; ++i) {
+                    if (std::fabs(bufL[i]) > 0.25f) {
+                        hub.channel(1).measuredLatency.store(elapsed);
+                        hub.channel(1).activeLatency.store(elapsed);
+                        hub.channel(1).pingInFlight.store(false);
+                        found = true;
+                        break;
+                    }
+                    ++elapsed;
+                }
+                if (!found) hub.channel(1).pingElapsed.store(elapsed);
+            }
+        }
+
+        assert(hub.channel(1).measuredLatency.load() == 2048);
+        assert(hub.computeGlobalMaxLatency() == 2048);
+        // Channel 2 (500 smp) should receive 2048 - 500 = 1548 samples in Align Tracks mode
+        assert((hub.computeGlobalMaxLatency() - hub.channel(2).activeLatency.load()) == 1548);
+    }
+
+    // Regression test: cloning Track 1 (Ch1) and moving clone to Ch2 must NOT wipe out Ch1!
+    auto& hub = PdcFixer::PdcHub::instance();
+    hub.resetAll();
+    hub.channel(1).endCount.fetch_add(1);
+    hub.channel(1).activeLatency.store(4096);
+    hub.channel(1).endCount.fetch_add(1);
+    hub.channel(1).endCount.fetch_sub(1);
+    hub.channel(2).endCount.fetch_add(1);
+    hub.channel(2).activeLatency.store(0);
+    assert(hub.channel(1).hasEnd());
+    assert(hub.computeGlobalMaxLatency() == 4096);
+
+    // Closest-bar Grid Sync tests (4/4 and 3/4 at 120 BPM, 48 kHz)
+    // 4/4: 1 bar = 96,000 samples
+    assert(PdcFixer::computeClosestBarDelay(0, 120.0, 48000.0, 4, 4, 768000) == 0);
+    assert(PdcFixer::computeClosestBarDelay(2048, 120.0, 48000.0, 4, 4, 768000) == 93952);
+    assert(PdcFixer::computeClosestBarDelay(96000, 120.0, 48000.0, 4, 4, 768000) == 0);
+    assert(PdcFixer::computeClosestBarDelay(100000, 120.0, 48000.0, 4, 4, 768000) == 92000);
+    // 3/4: 1 bar = 72,000 samples
+    assert(PdcFixer::computeClosestBarDelay(2048, 120.0, 48000.0, 3, 4, 768000) == 69952);
+    // Global ping-in-flight sync gate test
+    assert(!hub.isAnyPingInFlight());
+    hub.channel(2).pingInFlight.store(true);
+    assert(hub.isAnyPingInFlight());
+    hub.channel(2).pingInFlight.store(false);
+    assert(!hub.isAnyPingInFlight());
+
+    // Regression test: A/B bypass (Start -> Master -> Start) must preserve measuredLatency
+    hub.channel(3).startCount.fetch_add(1);
+    hub.channel(3).measuredLatency.store(3072);
+    hub.channel(3).startCount.fetch_sub(1); // bypassed to Master
+    hub.channel(3).startCount.fetch_add(1); // restored to Start
+    assert(hub.channel(3).measuredLatency.load() == 3072);
+
+    // Regression test: requestPing clears stale snapshot fields before re-measuring
+    hub.channel(3).manualAtPing.store(2048);
+    hub.channel(3).preAtPing.store(64);
+    hub.requestPing(3);
+    assert(hub.channel(3).measuredLatency.load() == -1);
+    assert(hub.channel(3).manualAtPing.load() == -1);
+    assert(hub.channel(3).preAtPing.load() == -1);
+
+    // RT-safety: an unallocated delay line never allocates on the audio path, reports "not valid",
+    // and the background DelayBufferService fulfils requestAllocation() off the audio thread.
+    {
+        PdcFixer::StereoDelayLine lazy;
+        float oL = 1.0f, oR = 1.0f;
+        assert(!lazy.isReady());
+        assert(!lazy.processSample(0.5f, 0.5f, 10, oL, oR));
+        assert(oL == 0.0f && oR == 0.0f);
+        // 0-sample delay is always a bit-exact pass-through, even without a buffer
+        assert(lazy.processSample(0.25f, -0.25f, 0, oL, oR));
+        assert(oL == 0.25f && oR == -0.25f);
+
+        lazy.requestAllocation();
+        assert(lazy.allocationRequested());
+        PdcFixer::DelayBufferService::instance().serviceNow();
+        assert(lazy.isReady());
+        assert(!lazy.allocationRequested());
+
+        // Warm-up reports invalid until `delay` samples have been written, then returns exact audio
+        for (int i = 0; i < 5; ++i) {
+            const bool valid = lazy.processSample(static_cast<float>(i + 1), 0.0f, 3, oL, oR);
+            assert(valid == (i >= 3));
+            if (valid) assert(oL == static_cast<float>(i - 2));
+        }
+    }
+
+    // Sidechain probe: two keys fire coded bursts in the same rounds; a ducker keyed by key B reacts only in
+    // B's rounds, so the End's result spells B's code. Round 3 is the silent control round.
+    {
+        using PdcFixer::SidechainProbe;
+        const double sr = 48000.0;
+        const int rounds = 4;
+        const int codeA = 0b011, codeB = 0b110, n = 256;
+        SidechainProbe startT, endT, keyA, keyB;
+        startT.start(rounds, sr, 0);
+        endT.start(rounds, sr, 0);
+        keyA.start(rounds, sr, 0);
+        keyB.start(rounds, sr, 0);
+        const int period = endT.timingInfo().period;
+        std::vector<float> nL(n), nR(n), aL(n), aR(n), bL(n), bR(n), zero(n, 0.0f), dL(n), dR(n);
+        double env = 0.0, energyB[4] = {0, 0, 0, 0};
+        long long pos = 0;
+        while (endT.active()) {
+            startT.renderNoise(nL.data(), nR.data(), n);
+            keyA.processEnd(zero.data(), zero.data(), aL.data(), aR.data(), n, codeA);
+            keyB.processEnd(zero.data(), zero.data(), bL.data(), bR.data(), n, codeB);
+            for (int i = 0; i < n; ++i, ++pos) {
+                const int r = static_cast<int>(pos / period);
+                if (r < 4) energyB[r] += static_cast<double>(bL[i]) * bL[i];
+                env = std::max(static_cast<double>(std::fabs(bL[i])), env * 0.9995);  // fast attack, ~80 ms hold
+                const float gain = env > 0.1 ? 0.25f : 1.0f;                          // -12 dB while keyed
+                dL[i] = nL[i] * gain;
+                dR[i] = nR[i] * gain;
+            }
+            endT.processEnd(dL.data(), dR.data(), dL.data(), dR.data(), n, 0);  // in-place, like Live
+            for (int i = 0; i < n; ++i) assert(dL[i] == 0.0f && dR[i] == 0.0f);   // a non-key End stays silent
+        }
+        assert(energyB[0] == 0.0 && energyB[1] > 1.0 && energyB[2] > 1.0 && energyB[3] == 0.0);
+        assert(endT.result() == codeB);
+        assert(keyA.result() == 0);  // no chain noise reached the key Ends: nothing to react to
+
+        // Decision rule: dips and gate openings count; ordinary level wobble does not
+        assert(SidechainProbe::reacted(1e-3, 0.9e-3, 1.1e-3, 0.2e-3, 1.0e-3));    // -7 dB dip
+        assert(!SidechainProbe::reacted(1e-3, 0.9e-3, 1.1e-3, 0.8e-3, 1.2e-3));   // within the wobble
+        assert(SidechainProbe::reacted(0.0, 0.0, 0.0, 0.0, 1e-3));                // closed gate opened
+        assert(!SidechainProbe::reacted(1e-3, 0.5e-3, 2e-3, 0.4e-3, 2.2e-3));     // noisy chain: threshold widens
+        assert(!SidechainProbe::reacted(1e-3, 0.95e-3, 1.05e-3, 0.9e-3, 4e-3));   // +6 dB: a ducker's release
+        assert(SidechainProbe::reacted(1e-4, 0.95e-4, 1.05e-4, 0.9e-4, 2e-3));    // +13 dB: a gate opened
+    }
+
+    std::cout << "ALL PDCFIXER VST3 CORE TESTS PASSED!" << std::endl;
+    return 0;
+}

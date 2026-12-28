@@ -1,0 +1,82 @@
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace PdcFixer {
+
+struct TrackLatencyRow {
+    int64_t trackId = 0;
+    std::string name;
+    std::string type; // "PING", "LOM", "NONE"
+    int samples = 0;
+};
+
+struct RemoteSnapshot {
+    bool connected = false;
+    bool busy = false;
+    int maxLat = 0;
+    int onCount = 0;
+    int pingCount = 0;
+    int missCount = 0;
+    std::string status = "Connecting to PDCFixer Remote Script...";
+    std::vector<TrackLatencyRow> rows;
+};
+
+// Cross-platform portless local IPC client (no sockets, no exposed ports, no admin/firewall prompts).
+// Exchanges atomic req.json / resp.json messages inside the user's private 0700 cache/LocalAppData folder
+// with Ableton's User Library/Remote Scripts/PDCFixer/__init__.py.
+class RemoteBridgeClient {
+public:
+    RemoteBridgeClient();
+    ~RemoteBridgeClient();
+
+    void start();
+    void stop();
+
+    void enqueueCommand(const std::string& jsonLine, bool urgent = false);
+    void requestScan(int mode, int bypass);
+    void requestAutoInsert(int withStart, int mode, int bypass);
+    void requestPingAll(int mode, int bypass);
+    void requestRemoveAll(int mode, int bypass);
+    void requestStop();
+    void requestSetBypass(int bypass, int mode);
+    void requestSelectTrack(int64_t trackId);
+
+    void setDesiredState(int mode, int bypass);
+    void setSampleRate(double sr) {
+        sampleRate_.store(sr > 8000.0 && sr < 1.0e6 ? static_cast<int>(sr + 0.5) : 0, std::memory_order_relaxed);
+    }
+    RemoteSnapshot snapshot() const;
+
+private:
+    void workerLoop();
+    bool sendAndReceive(const std::string& requestJson, std::string& responseLine);
+    bool readResponseFile(std::string& outLine) const;
+    void applyJsonResponse(const std::string& line, bool fromFreshReply);
+
+    std::string ipcDir_;
+    std::string reqPath_;
+    std::string respPath_;
+    uint64_t nextSeq_ = 1;
+
+    mutable std::mutex stateMu_;
+    RemoteSnapshot snap_;
+    int desiredMode_ = 0;
+    int desiredBypass_ = 0;
+
+    std::mutex qMu_;
+    std::condition_variable qCv_;
+    std::deque<std::string> queue_;
+    std::atomic<bool> running_{false};
+    std::atomic<int> sampleRate_{0};
+    std::thread worker_;
+};
+
+} // namespace PdcFixer
