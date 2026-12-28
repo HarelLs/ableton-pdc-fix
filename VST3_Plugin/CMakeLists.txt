@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 
-# The version lives in src/pdc_version.h only (factory info, Master UI footer and the bundle Info.plist).
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/src/pdc_version.h" PDCFIXER_VERSION_LINE REGEX "^#define PDCFIXER_VERSION_STR ")
+# The version lives in src/core/pdc_version.h only (factory info, Master UI footer and the bundle Info.plist).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/pdc_version.h" PDCFIXER_VERSION_LINE REGEX "^#define PDCFIXER_VERSION_STR ")
 string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" PDCFIXER_VERSION "${PDCFIXER_VERSION_LINE}")
 if(NOT PDCFIXER_VERSION)
-    message(FATAL_ERROR "Could not read PDCFIXER_VERSION_STR from src/pdc_version.h")
+    message(FATAL_ERROR "Could not read PDCFIXER_VERSION_STR from src/core/pdc_version.h")
 endif()
 project(PDCFixer VERSION ${PDCFIXER_VERSION} LANGUAGES C CXX)
 
@@ -32,27 +32,34 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(vst3sdk)
 
 set(SOURCES
-    src/pdc_ids.h
-    src/pdc_version.h
-    src/delay_line.h
-    src/pdc_hub.h
-    src/pdc_hub.cpp
-    src/pdc_processor.h
-    src/pdc_processor.cpp
-    src/pdc_controller.h
-    src/pdc_controller.cpp
-    src/pdc_master_spectrum.h
-    src/pdc_fft.h
-    src/pdc_remote_client.h
-    src/pdc_remote_client.cpp
-    src/pdc_master_processor.h
-    src/pdc_master_processor.cpp
-    src/pdc_master_controller.h
-    src/pdc_master_controller.cpp
-    src/pdc_master_ui.h
-    src/pdc_master_ui.cpp
-    src/pdc_view.h
     src/pdc_entry.cpp
+    # core: shared state, delay line, ping/probe engines
+    src/core/pdc_ids.h
+    src/core/pdc_version.h
+    src/core/delay_line.h
+    src/core/ping_pick.h
+    src/core/ping_correlator.h
+    src/core/sidechain_probe.h
+    src/core/pdc_hub.h
+    src/core/pdc_hub.cpp
+    # listener: the per-track "PDCFixer Listener"
+    src/listener/pdc_processor.h
+    src/listener/pdc_processor.cpp
+    src/listener/pdc_controller.h
+    src/listener/pdc_controller.cpp
+    # master: "PDCFixer Control" (processor, controller, UI model, analyzer, Remote Script bridge)
+    src/master/pdc_master_processor.h
+    src/master/pdc_master_processor.cpp
+    src/master/pdc_master_controller.h
+    src/master/pdc_master_controller.cpp
+    src/master/pdc_master_spectrum.h
+    src/master/pdc_fft.h
+    src/master/pdc_master_ui.h
+    src/master/pdc_master_ui.cpp
+    src/master/pdc_remote_client.h
+    src/master/pdc_remote_client.cpp
+    # platform: native views
+    src/platform/pdc_view.h
 )
 
 smtg_add_vst3plugin(PDCFixer ${SOURCES})
@@ -65,14 +72,20 @@ target_include_directories(PDCFixer PRIVATE
 target_link_libraries(PDCFixer PRIVATE sdk)
 
 if(APPLE)
+    set(PDCFIXER_MAC_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resource/PDCFixer.icns")
+    set_source_files_properties(${PDCFIXER_MAC_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     target_sources(PDCFixer PRIVATE
         ${vst3sdk_SOURCE_DIR}/public.sdk/source/main/macmain.cpp
-        src/pdc_view_mac.mm
+        src/platform/pdc_view_mac.mm
+        ${PDCFIXER_MAC_ICON}
     )
     target_link_libraries(PDCFixer PRIVATE "-framework CoreFoundation" "-framework Cocoa")
     smtg_target_set_bundle(PDCFixer
         BUNDLE_IDENTIFIER "com.hl-plugins.pdcfixer"
         COMPANY_NAME "HL-Plugins"
+    )
+    set_target_properties(PDCFixer PROPERTIES
+        MACOSX_BUNDLE_ICON_FILE "PDCFixer.icns"
     )
     if(NOT XCODE)
         # smtg_target_set_bundle only fills the Info.plist for Xcode; the Makefile/Ninja builds (our scripts
@@ -89,24 +102,47 @@ if(APPLE)
         )
     endif()
 elseif(WIN32)
-    target_sources(PDCFixer PRIVATE src/pdc_view_win.cpp)
+    target_sources(PDCFixer PRIVATE
+        src/platform/pdc_view_win.cpp
+        resource/PDCFixer.rc
+    )
     target_compile_definitions(PDCFixer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(PDCFixer PRIVATE gdiplus)
 endif()
 
-option(PDCFIXER_BUILD_TESTS "Build PDCFixer null audio tests" ON)
+option(PDCFIXER_BUILD_AU "Build the Audio Unit version (macOS)" ON)
+if(APPLE AND PDCFIXER_BUILD_AU AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PDCFixerAU.cmake")
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/PDCFixerAU.cmake)
+endif()
+
+option(PDCFIXER_BUILD_TESTS "Build the PDCFixer test executables" ON)
 if(PDCFIXER_BUILD_TESTS)
+    enable_testing()
+
+    # Plug-in core (hub, delay line, ping pick, sidechain probe): no SDK needed.
+    add_executable(pdc_core_test tests/core/test_core.cpp src/core/pdc_hub.cpp)
+    target_include_directories(pdc_core_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME core COMMAND pdc_core_test)
+
+    # Host-level tests: processors, controllers, Master UI and the live NULL monitor through the Steinberg SDK.
     add_executable(pdc_null_test
-        tests/test_null_audio.cpp
-        src/pdc_processor.cpp
-        src/pdc_hub.cpp
-        src/pdc_master_processor.cpp
-        src/pdc_remote_client.cpp
-        src/pdc_controller.cpp
-        src/pdc_master_ui.cpp
+        tests/vst3/main.cpp
+        tests/vst3/test_listener_audio.cpp
+        tests/vst3/test_ping_probe.cpp
+        tests/vst3/test_state_latency.cpp
+        tests/vst3/test_master_ui.cpp
+        tests/vst3/test_live_null.cpp
+        tests/vst3/test_null_oracle.cpp
+        src/listener/pdc_processor.cpp
+        src/core/pdc_hub.cpp
+        src/master/pdc_master_processor.cpp
+        src/master/pdc_remote_client.cpp
+        src/listener/pdc_controller.cpp
+        src/master/pdc_master_ui.cpp
     )
     target_include_directories(pdc_null_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/vst3
         ${vst3sdk_SOURCE_DIR}
     )
     target_link_libraries(pdc_null_test PRIVATE sdk sdk_hosting)
@@ -114,5 +150,12 @@ if(PDCFIXER_BUILD_TESTS)
         target_link_libraries(pdc_null_test PRIVATE "-framework CoreFoundation")
     elseif(WIN32)
         target_compile_definitions(pdc_null_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME vst3 COMMAND pdc_null_test)
+
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME remote_script
+                 COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/../Remote_Script/tests/test_remote_script.py)
     endif()
 endif()

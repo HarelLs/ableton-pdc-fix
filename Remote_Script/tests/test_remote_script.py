@@ -8,8 +8,9 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import PDCFixer  # noqa: E402
+from PDCFixer import constants, params, sidechain, timing  # noqa: E402
 
-LISTENER = PDCFixer.LISTENER_NAME
+LISTENER = constants.LISTENER_NAME
 
 
 class MockParam:
@@ -71,7 +72,7 @@ class MockDevice:
                 MockParam("Listener ID", 0.0, 1.0, 0.0),
                 MockParam("Probe Key", 0.0, 1.0, 0.0),
                 # the running build publishes its version code here (outputParameterChanges)
-                MockParam("Listener Version", 0.0, 1.0, PDCFixer.VERSION_CODE / float(PDCFixer.MAX_VERSION_CODE)),
+                MockParam("Listener Version", 0.0, 1.0, constants.VERSION_CODE / float(constants.MAX_VERSION_CODE)),
             ]
         else:
             self.parameters = [MockParam("Device On", 0.0, 1.0, 1.0)]
@@ -90,7 +91,7 @@ def pval(dev, name):
 
 
 def psamples(dev, name):
-    mx = PDCFixer.MAX_DELAY_SAMPLES if name == "Align Delay" else PDCFixer.MAX_MANUAL_LAT
+    mx = constants.MAX_DELAY_SAMPLES if name == "Align Delay" else constants.MAX_MANUAL_LAT
     return int(round(pval(dev, name) * mx))
 
 
@@ -425,7 +426,7 @@ class RemoteScriptTests(SurfaceCase):
         self.assertEqual(psamples(sync, "Align Delay"), 0)
         self.assertEqual(res["maxLat"], 96000)                # 512 + 95488 = exactly 1 bar @ 120 BPM
         self.assertEqual(pval(listeners(kick)[-1], "Mode"), 0.0)
-        self.assertEqual(PDCFixer.closest_bar_delay(512, 120.0, 48000.0, 4, 4), 95488)
+        self.assertEqual(timing.closest_bar_delay(512, 120.0, 48000.0, 4, 4), 95488)
 
     def test_master_sync_point_stays_in_playhead_sync(self):
         song, kick, bass = kick_bass_song(lambda k: [MockDevice("Serum", dev_type=1)])
@@ -510,11 +511,11 @@ class RemoteScriptTests(SurfaceCase):
         kick_end = listeners(kick)[-1]
         # Ping found 40 smp the Saturator doesn't report: used for the key latency (140 -> pad the main by 140)
         T_meas = [p for p in kick_end.parameters if p.name == "Measured Latency"][0]
-        T_meas.value = 140.0 / PDCFixer.MAX_MANUAL_LAT
+        T_meas.value = 140.0 / constants.MAX_MANUAL_LAT
         self.scan()
         self.assertEqual(psamples(by_pos(bass, 1.0)[0], "Align Delay"), 140)
         # An echo-sized "latency" (first repeat of a delay) is rejected and reported
-        T_meas.value = (100.0 + 12000.0) / PDCFixer.MAX_MANUAL_LAT
+        T_meas.value = (100.0 + 12000.0) / constants.MAX_MANUAL_LAT
         res = self.scan()
         self.assertEqual(psamples(by_pos(bass, 1.0)[0], "Align Delay"), 100)
         self.assertTrue(any("ignored" in w for w in res["warnings"]))
@@ -536,9 +537,9 @@ class RemoteScriptTests(SurfaceCase):
         self.assertEqual(pval(listeners(drums)[0], "Role"), 0.5)
 
     def test_sample_accurate_param_writes(self):
-        p = MockParam("Align Delay", 0.0, 1.0, 100.0 / PDCFixer.MAX_DELAY_SAMPLES)
-        PDCFixer._set_samples(p, 101, PDCFixer.MAX_DELAY_SAMPLES)
-        self.assertEqual(int(round(p.value * PDCFixer.MAX_DELAY_SAMPLES)), 101)
+        p = MockParam("Align Delay", 0.0, 1.0, 100.0 / constants.MAX_DELAY_SAMPLES)
+        params._set_samples(p, 101, constants.MAX_DELAY_SAMPLES)
+        self.assertEqual(int(round(p.value * constants.MAX_DELAY_SAMPLES)), 101)
 
     def test_alignment_follows_edits_without_control_window(self):
         song, kick, bass = kick_bass_song(lambda k: [
@@ -618,10 +619,10 @@ class ProbeSim:
 
         def collect():
             master_end = listeners(self.song.master_track)[-1]
-            rounds = pint(master_end, "Probe Rounds", PDCFixer.MAX_PROBE_ROUNDS)  # incl. warm-up + control
+            rounds = pint(master_end, "Probe Rounds", constants.MAX_PROBE_ROUNDS)  # incl. warm-up + control
             self.rounds.append(rounds)
             for ducked, key in self.truth.items():
-                code = pint(listeners(key)[-1], "Probe Code", PDCFixer.MAX_PROBE_MASK)
+                code = pint(listeners(key)[-1], "Probe Code", constants.MAX_PROBE_MASK)
                 obs = code
                 if ducked in self.flip:
                     self.flip.discard(ducked)
@@ -630,7 +631,7 @@ class ProbeSim:
                 if ducked in self.unstable:
                     obs |= 1 << (rounds - 1)
                 [p for p in listeners(ducked)[-1].parameters if p.name == "Probe Result"][0].value = \
-                    float(obs) / PDCFixer.MAX_PROBE_MASK
+                    float(obs) / constants.MAX_PROBE_MASK
             orig()
 
         surf._probe_collect = collect
@@ -655,17 +656,17 @@ class SidechainProbeTests(SurfaceCase):
 
     def test_codes_test_all_keys_at_once(self):
         for n in (1, 2, 5, 7, 12, 30, 200):
-            rounds, weight, codes = PDCFixer._probe_codes(n)
+            rounds, weight, codes = sidechain._probe_codes(n)
             self.assertEqual(len(set(codes)), n)
             self.assertTrue(all(bin(c).count("1") == weight for c in codes))
             self.assertTrue(all(c < (1 << rounds) for c in codes))
-        self.assertEqual(PDCFixer._probe_codes(12)[0], 6)   # 12 keys: 6 rounds (+1 control), not 12
-        self.assertEqual(PDCFixer._probe_codes(30)[0], 7)
-        rounds, weight, codes = PDCFixer._probe_codes(7)
-        self.assertEqual(PDCFixer._probe_decode(codes[3], rounds, weight, codes), ([3], None))
-        self.assertEqual(PDCFixer._probe_decode(0, rounds, weight, codes), ([], None))
-        self.assertEqual(PDCFixer._probe_decode(codes[3] | (1 << rounds), rounds, weight, codes), ([], "unstable"))
-        found, problem = PDCFixer._probe_decode(codes[1] | codes[4], rounds, weight, codes)  # two keys
+        self.assertEqual(sidechain._probe_codes(12)[0], 6)   # 12 keys: 6 rounds (+1 control), not 12
+        self.assertEqual(sidechain._probe_codes(30)[0], 7)
+        rounds, weight, codes = sidechain._probe_codes(7)
+        self.assertEqual(sidechain._probe_decode(codes[3], rounds, weight, codes), ([3], None))
+        self.assertEqual(sidechain._probe_decode(0, rounds, weight, codes), ([], None))
+        self.assertEqual(sidechain._probe_decode(codes[3] | (1 << rounds), rounds, weight, codes), ([], "unstable"))
+        found, problem = sidechain._probe_decode(codes[1] | codes[4], rounds, weight, codes)  # two keys
         self.assertEqual(problem, "ambiguous")
         self.assertTrue({1, 4} <= set(found))
 
@@ -681,9 +682,9 @@ class SidechainProbeTests(SurfaceCase):
         sync = lead.devices[1]
         self.assertEqual(pval(sync, "Position"), 1.0)
         self.assertEqual(psamples(sync, "Align Delay"), 131)
-        drums_id = pint(listeners(drums)[-1], "Listener ID", PDCFixer.MAX_LISTENER_ID)
+        drums_id = pint(listeners(drums)[-1], "Listener ID", constants.MAX_LISTENER_ID)
         self.assertGreater(drums_id, 0)
-        self.assertEqual(pint(sync, "Probe Key", PDCFixer.MAX_LISTENER_ID), drums_id)
+        self.assertEqual(pint(sync, "Probe Key", constants.MAX_LISTENER_ID), drums_id)
         for tr in song.tracks + [song.master_track]:
             for d in listeners(tr):
                 self.assertEqual(pval(d, "Probe Rounds"), 0.0)  # probe over: every listener back to normal
@@ -723,7 +724,7 @@ class SidechainProbeTests(SurfaceCase):
         self.insert(with_start=True)
         ProbeSim(surf, {lead: drums})
         self.ping_all()
-        self.assertEqual(pint(by_pos(lead, 1.0)[0], "Probe Key", PDCFixer.MAX_LISTENER_ID), 0)
+        self.assertEqual(pint(by_pos(lead, 1.0)[0], "Probe Key", constants.MAX_LISTENER_ID), 0)
         names = [d.name for d in lead.devices]
         self.assertEqual(names.index("Compressor") - 1, names.index(LISTENER, 2))  # Sync before the Compressor
         self.assertEqual(len(by_pos(lead, 1.0)), 1)                               # and none before Pro-C 3
@@ -755,11 +756,11 @@ class SidechainProbeTests(SurfaceCase):
         ProbeSim(surf, {lead: drums})
         self.ping_all()
         sync = by_pos(lead, 1.0)[0]
-        key = pint(sync, "Probe Key", PDCFixer.MAX_LISTENER_ID)
-        end_id = pint(listeners(drums)[-1], "Listener ID", PDCFixer.MAX_LISTENER_ID)
+        key = pint(sync, "Probe Key", constants.MAX_LISTENER_ID)
+        end_id = pint(listeners(drums)[-1], "Listener ID", constants.MAX_LISTENER_ID)
         self.assertGreater(key, 0)
         self.assertEqual(key, end_id)
-        lead_id = pint(lead.devices[-1], "Listener ID", PDCFixer.MAX_LISTENER_ID)
+        lead_id = pint(lead.devices[-1], "Listener ID", constants.MAX_LISTENER_ID)
         self._surf.disconnect()  # set reopened: the key is known only from the saved Probe Key
         self.surface(song)
         old = listeners(lead) + listeners(drums)
@@ -768,17 +769,17 @@ class SidechainProbeTests(SurfaceCase):
         res = self.scan()
         rows = {r["name"].split("  [")[0]: r for r in res["rows"]}
         self.assertEqual(rows["Lead"]["lv"], 0)
-        self.assertEqual(res["version"], PDCFixer.VERSION)
-        self.assertTrue(any("older than v%s" % PDCFixer.VERSION in w for w in res["warnings"]))
+        self.assertEqual(res["version"], constants.VERSION)
+        self.assertTrue(any("older than v%s" % constants.VERSION in w for w in res["warnings"]))
         self.insert()
         self.assertFalse(any(d in old for d in listeners(lead) + listeners(drums)))
         self.assertEqual([d.name for d in lead.devices], [LISTENER, LISTENER, "Pro-C 3", LISTENER])
-        self.assertEqual(pint(by_pos(lead, 1.0)[0], "Probe Key", PDCFixer.MAX_LISTENER_ID), key)
-        self.assertEqual(pint(listeners(drums)[-1], "Listener ID", PDCFixer.MAX_LISTENER_ID), end_id)
-        self.assertEqual(pint(lead.devices[-1], "Listener ID", PDCFixer.MAX_LISTENER_ID), lead_id)
+        self.assertEqual(pint(by_pos(lead, 1.0)[0], "Probe Key", constants.MAX_LISTENER_ID), key)
+        self.assertEqual(pint(listeners(drums)[-1], "Listener ID", constants.MAX_LISTENER_ID), end_id)
+        self.assertEqual(pint(lead.devices[-1], "Listener ID", constants.MAX_LISTENER_ID), lead_id)
         res = self.scan()
         self.assertFalse(any("older than" in w for w in res["warnings"]))
-        self.assertTrue(all(r["lv"] in (-1, PDCFixer.VERSION_CODE) for r in res["rows"]))
+        self.assertTrue(all(r["lv"] in (-1, constants.VERSION_CODE) for r in res["rows"]))
         self.assertEqual(psamples(by_pos(lead, 1.0)[0], "Align Delay"), 131)
         # Reload: the carried Probe Key + the key End's carried Listener ID still find the key
         self._surf.disconnect()
@@ -792,7 +793,7 @@ class SidechainProbeTests(SurfaceCase):
         self.surface(song)
         self.insert(with_start=True)
         before = [list(t.devices) for t in song.tracks]
-        param(lead.devices[-1], "Listener Version").value = 301 / float(PDCFixer.MAX_VERSION_CODE)
+        param(lead.devices[-1], "Listener Version").value = 301 / float(constants.MAX_VERSION_CODE)
         res = self.scan()
         self.assertTrue(any("plug-in is v0.3.1" in w and "run the installer" in w for w in res["warnings"]))
         self.assertEqual({r["name"].split("  [")[0]: r["lv"] for r in res["rows"]}["Lead"], 301)
@@ -800,12 +801,12 @@ class SidechainProbeTests(SurfaceCase):
         self.assertEqual([list(t.devices) for t in song.tracks], before)
 
     def test_version_code_matches_cpp(self):
-        self.assertEqual(PDCFixer._version_code("0.3.1"), 301)
-        self.assertEqual(PDCFixer._version_code("12.34.56"), 123456)
-        self.assertEqual(PDCFixer._version_str(302), "0.3.2")
-        hdr = os.path.join(os.path.dirname(__file__), "..", "..", "VST3_Plugin", "src", "pdc_version.h")
+        self.assertEqual(constants._version_code("0.3.1"), 301)
+        self.assertEqual(constants._version_code("12.34.56"), 123456)
+        self.assertEqual(constants._version_str(302), "0.3.2")
+        hdr = os.path.join(os.path.dirname(__file__), "..", "..", "VST3_Plugin", "src", "core", "pdc_version.h")
         with open(hdr) as f:
-            self.assertIn('#define PDCFIXER_VERSION_STR "%s"' % PDCFixer.VERSION, f.read())
+            self.assertIn('#define PDCFIXER_VERSION_STR "%s"' % constants.VERSION, f.read())
 
     def test_ext_out_track_never_bursts(self):
         # Drums goes straight to an audio interface output: a burst there would be heard, so it isn't tested
@@ -816,7 +817,7 @@ class SidechainProbeTests(SurfaceCase):
         sim = ProbeSim(surf, {lead: drums})
         self.ping_all()
         self.assertEqual(sim.rounds, [6])  # 6 key tracks (Drums left out): warm-up + 4 coded rounds + control
-        self.assertEqual(pint(listeners(drums)[-1], "Probe Code", PDCFixer.MAX_PROBE_MASK), 0)
+        self.assertEqual(pint(listeners(drums)[-1], "Probe Code", constants.MAX_PROBE_MASK), 0)
         self.assertEqual([d.name for d in lead.devices], [LISTENER, "Pro-C 3", LISTENER])
 
     def test_cue_mode_solo_skips_the_probe(self):
@@ -876,6 +877,132 @@ class LiveQuirkTests(SurfaceCase):
         surf.update_display()
         self.assertEqual([pval(d, "Role") for d in listeners(amb)], [0.5, 0.0, 0.0])
         self.assertEqual([pval(d, "Position") for d in listeners(amb)], [0.5, 1.0, 0.0])
+
+
+class _ListenableParam(MockParam):
+    def __init__(self, name, value=0.0, mn=-1.0, mx=1.0):
+        super().__init__(name, mn, mx, value)
+        self._listeners = []
+
+    def add_value_listener(self, cb):
+        self._listeners.append(cb)
+
+    def remove_value_listener(self, cb):
+        if cb in self._listeners:
+            self._listeners.remove(cb)
+
+    def set_live_value(self, v):
+        self.value = v
+        for cb in list(self._listeners):
+            cb()
+
+
+class MixerStereoAndLiveListenerTests(SurfaceCase):
+    """P0-1 (stereo balance pan, split-stereo pan, nested group pan, crossfader A/B),
+    P0-4 (live mixer listeners push gains.json immediately without a full re-solve), and
+    P1-2 (1-sample ping readout jitter hysteresis)."""
+
+    def _make_live_track(self, ptr, name, devices=None, is_foldable=False):
+        tr = MockTrack(ptr, name, is_foldable=is_foldable, devices=devices)
+        tr._mute_listeners = []
+        tr.add_mute_listener = lambda cb: tr._mute_listeners.append(cb)
+        tr.remove_mute_listener = lambda cb: tr._mute_listeners.remove(cb) if cb in tr._mute_listeners else None
+        tr.mixer_device.volume = _ListenableParam("Track Volume", 0.85, 0.0, 1.0)
+        tr.mixer_device.panning = _ListenableParam("Track Panning", 0.0, -1.0, 1.0)
+        tr.mixer_device.panning_mode = 0
+        tr.mixer_device.left_split_stereo = _ListenableParam("Left Split", -1.0, -1.0, 1.0)
+        tr.mixer_device.right_split_stereo = _ListenableParam("Right Split", 1.0, -1.0, 1.0)
+        tr.mixer_device.crossfade_assign = 1
+        return tr
+
+    def test_stereo_pan_split_pan_group_and_crossfader(self):
+        grp = self._make_live_track(10, "Drums", is_foldable=False)
+        grp.is_foldable = True
+        hats = self._make_live_track(1, "Hats", devices=[MockDevice("EQ", latency=64)])
+        hats.group_track = grp
+        split = self._make_live_track(2, "Split", devices=[MockDevice("EQ", latency=64)])
+        song = MockSong([grp, hats, split])
+        song.master_track.mixer_device.crossfader = _ListenableParam("Crossfader", 0.0, -1.0, 1.0)
+        self.surface(song)
+        self.insert()
+
+        # Hard-left stereo balance on Hats: gainLQ=10000, gainRQ=0
+        hats.mixer_device.panning.value = -1.0
+        # Split-stereo L<->R swap on Split: lPan=+1, rPan=-1 -> gLL=0, gRR=0, gLR=10000, gRL=10000
+        split.mixer_device.panning_mode = 1
+        split.mixer_device.left_split_stereo.value = 1.0
+        split.mixer_device.right_split_stereo.value = -1.0
+        res = self.scan()
+        rows = {r["name"].split("  [")[0]: r for r in res["rows"]}
+        self.assertEqual(rows["Hats"]["gainLQ"], 10000)
+        self.assertEqual(rows["Hats"]["gainRQ"], 0)
+        self.assertEqual((rows["Split"]["gainLQ"], rows["Split"]["gainRQ"],
+                          rows["Split"]["gainLRQ"], rows["Split"]["gainRLQ"]), (0, 0, 10000, 10000))
+
+        # Assign Hats's group to A (0) and move crossfader full B (+1.0) -> Hats attenuated to 0
+        grp.mixer_device.crossfade_assign = 0
+        song.master_track.mixer_device.crossfader.value = 1.0
+        res = self.scan()
+        rows = {r["name"].split("  [")[0]: r for r in res["rows"]}
+        self.assertEqual((rows["Hats"]["gainLQ"], rows["Hats"]["gainRQ"]), (0, 0))
+
+    def test_live_mixer_listeners_push_gains_immediately_and_detach(self):
+        tr = self._make_live_track(1, "Lead", devices=[MockDevice("EQ", latency=64)])
+        song = MockSong([tr])
+        song.master_track.mixer_device.crossfader = _ListenableParam("Crossfader", 0.0, -1.0, 1.0)
+        surf = self.surface(song)
+        self.insert()
+        self.scan()
+        self.assertGreater(len(surf._mixer_listeners), 0)
+
+        gains_path = os.path.join(self._tmp.name, "gains.json")
+        # Fire live pan change (hard right) -> writes gains.json immediately without a scan
+        tr.mixer_device.panning.set_live_value(1.0)
+        self.assertTrue(os.path.exists(gains_path))
+        with open(gains_path, "r", encoding="utf-8") as f:
+            g1 = json.load(f)
+        by_ch = {entry[0]: entry[1:] for entry in g1["g"]}
+        self.assertEqual(by_ch[1][:2], [0, 10000])
+
+        # Rapid follow-up mute inside 25ms throttle sets _mixer_dirty and flushes on next update_display()
+        tr.mute = True
+        for cb in list(tr._mute_listeners):
+            cb()
+        surf.update_display()
+        with open(gains_path, "r", encoding="utf-8") as f:
+            g2 = json.load(f)
+        self.assertGreater(g2["ts"], g1["ts"])
+        by_ch2 = {entry[0]: entry[1:] for entry in g2["g"]}
+        self.assertEqual(by_ch2[1][:2], [0, 0])
+
+        # Disconnect cleanly detaches all listeners and removes gains.json
+        surf.disconnect()
+        self.assertEqual(surf._mixer_listeners, [])
+        self.assertEqual(tr.mixer_device.panning._listeners, [])
+        self.assertFalse(os.path.exists(gains_path))
+
+    def test_one_sample_ping_jitter_hysteresis(self):
+        kick = MockTrack(1, "Kick", devices=[MockDevice("EQ", latency=100)])
+        bass = MockTrack(2, "Bass", devices=[MockDevice("Comp", class_name="CompressorDevice", sc_source=kick)])
+        song = MockSong([kick, bass])
+        self.surface(song)
+        self.insert(with_start=True)
+        # First scan settles unreported = 40 (measured = 140, manual = 100)
+        end_k = listeners(kick)[-1]
+        param(end_k, "Measured Latency").value = 140.0 / constants.MAX_MANUAL_LAT
+        self.scan()
+        sync_b = by_pos(bass, 1.0)[0]
+        self.assertEqual(psamples(sync_b, "Align Delay"), 140)
+
+        # +/-1 sample readout wobble (141) on next 2s solve is suppressed (keeps 140 -> zero churn)
+        param(end_k, "Measured Latency").value = 141.0 / constants.MAX_MANUAL_LAT
+        self.scan()
+        self.assertEqual(psamples(sync_b, "Align Delay"), 140)
+
+        # Real >=2 sample change (150) updates immediately
+        param(end_k, "Measured Latency").value = 150.0 / constants.MAX_MANUAL_LAT
+        self.scan()
+        self.assertEqual(psamples(sync_b, "Align Delay"), 150)
 
 
 if __name__ == "__main__":

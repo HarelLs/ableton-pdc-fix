@@ -34,7 +34,7 @@ if (Test-Path -LiteralPath $RemoteSrcDir) {
     $RemoteDest = Join-Path $RemoteDestDir "PDCFixer"
     if (Test-Path -LiteralPath $RemoteDest) { Remove-Item -LiteralPath $RemoteDest -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $RemoteDest | Out-Null
-    Copy-Item -LiteralPath (Join-Path $RemoteSrcDir "__init__.py") -Destination (Join-Path $RemoteDest "__init__.py") -Force
+    Copy-Item -Path (Join-Path $RemoteSrcDir "*.py") -Destination $RemoteDest -Force
     Write-Host "Installed Ableton Remote Script to: $RemoteDest"
 }
 

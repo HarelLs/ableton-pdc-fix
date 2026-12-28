@@ -20,7 +20,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           cmake -S VST3_Plugin -B VST3_Plugin/build-mac -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-          cmake --build VST3_Plugin/build-mac --config Release --target PDCFixer pdc_null_test
+          cmake --build VST3_Plugin/build-mac --config Release --target PDCFixer pdc_core_test pdc_null_test
+          ./VST3_Plugin/build-mac/Release/pdc_core_test
           ./VST3_Plugin/build-mac/Release/pdc_null_test
       - uses: actions/upload-artifact@v4
         with:
@@ -35,7 +36,9 @@ jobs:
       - run: |
           cmake -S VST3_Plugin -B VST3_Plugin/build-win -A x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build VST3_Plugin/build-win --config Release --target PDCFixer pdc_null_test
+          cmake --build VST3_Plugin/build-win --config Release --target PDCFixer pdc_core_test pdc_null_test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\VST3_Plugin\build-win\Release\pdc_core_test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\VST3_Plugin\build-win\Release\pdc_null_test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

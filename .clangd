@@ -7,7 +7,7 @@ CompileFlags:
 # Windows-only view (not part of the macOS build): check it against the mingw-w64 headers like the local
 # cross-compile does (brew install mingw-w64; Intel Macs: /usr/local/opt/mingw-w64/toolchain-x86_64).
 If:
-  PathMatch: VST3_Plugin/src/pdc_view_win\.cpp
+  PathMatch: VST3_Plugin/src/platform/pdc_view_win\.cpp
 CompileFlags:
   Add: [--target=x86_64-w64-mingw32, --sysroot=/opt/homebrew/opt/mingw-w64/toolchain-x86_64,
         -DWIN32, -D_WIN32, -DUNICODE, -D_UNICODE, -DRELEASE=1]

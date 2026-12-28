@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.4.0 (2026-12-27)
+- **Audio Unit (macOS)**: `PDCFixer.component` with both `PDCFixer Listener` and `PDCFixer Control`, built from the same code through Steinberg's VST3-to-AU wrapper (`VST3_Plugin/cmake/PDCFixerAU.cmake`). Included in the disk image; `scripts/install_mac.sh --au` installs it from source.
+- **Broadband MLS + GCC-PHAT Ping & Frequency-Dependent Latency Detection (P1-4 — `ping_correlator.h`, `pdc_processor.*`, `pdc_hub.*`, `pdc_master_ui.cpp`)**:
+  - Upgraded `PING ALL` from a single 1-sample spike to a deterministic 512-sample maximal-length sequence (`-12 dBFS` RMS/peak, 0 dB crest factor so limiters stay linear and gates open reliably) analyzed with zero-allocation regularized GCC-PHAT (`4096`-pt FFT) on `Chain End`.
+  - Measures exact integer latency across linear-phase FIR pre-ringing, saturators, polarity-inverted chains, and quiet `-30 dB` paths (with automatic `PingPick` fallback for legacy/synthetic spikes).
+  - Split-band dispersion check (`120–1200 Hz` vs `2–14 kHz`) computes a `0–100%` confidence score and fails closed (keeps Live's `LOM` latency and shows an orange **`VAR`** badge in the `CHANNELS` table) on frequency-dependent minimum-phase / IIR chains (`≥ 3` smp band spread) instead of applying a wrong single-integer delay.
+- **Latency-Change Hysteresis & Churn Prevention (P1-2 — `pdc_controller.*`, `pdc_hub.h`, `pdc_processor.cpp`, `Remote_Script/PDCFixer/surface.py`)**:
+  - `PdcFixerController::pollLatency()` now coalesces rapid parameter bursts (`80 ms` settle window), cancels pending restarts when latency bounces back to the committed value, and enforces a `1000 ms` playback cooldown (`2000 ms` for `±1` sample jitter) so Live never glitches from repeated PDC graph rebuilds mid-playback.
+  - Added `±1` sample ping readout jitter suppression between 2 s solves in the Remote Script (cleared on every fresh `PING ALL`).
+- **Stereo Pan, Split-Stereo Pan & Crossfader A/B in Live `NULL` / `DIFF` (P0-1 — `null_monitor.py`, `pdc_hub.*`, `pdc_processor.cpp`, `pdc_remote_client.*`)**:
+  - Upgraded per-channel null weights from scalar `mixGain` to a full 2×2 stereo matrix (`mixGainL/R`, `mixCrossLR/RL`) composing Live's mute/solo, volume fader, stereo balance pan, constant-power split-stereo pan, nested group panning, and A/B crossfader.
+- **Live Mixer Listeners (P0-4 — `surface.py`, `pdc_remote_client.*`)**:
+  - Attached Live LOM listeners (`volume`, `panning`, `left/right_split_stereo`, `panning_mode`, `mute`, `solo`, `crossfade_assign`, Master `crossfader`) that push a lightweight `gains.json` immediately (`~35 ms` polling) without waiting for the 2 s solve loop, and cleanly detach on `disconnect()`.
+- **Tests**: Added unit and simulated-host oracle coverage for MLS GCC-PHAT (linear-phase FIR, `-30 dB` quiet saturated chains, polarity inversion, 16-stage all-pass fail-closed), latency-change burst coalescing & playback cooldown, 2×2 stereo/split-pan/crossfader nulling, live mixer listener `gains.json` push/detach, and 1-sample jitter suppression (`34` Remote Script tests + `pdc_core_test` + `pdc_null_test`).
+
+## v0.3.3 (2026-12-27)
+- **Fixed `DIFF` spectrum analyzer to match live `NULL` audio (`pdc_hub.*`, `pdc_master_spectrum.h`, `pdc_master_processor.cpp`, `pdc_master_ui.*`, `pdc_processor.cpp`)**:
+  - Previously, the `DIFF` viewer synthesized `ORIG` by delaying the entire Master mix by `cachedSnap_.maxLat`, producing an artificial comb-filter spectrum that did not match what the **`NULL`** button played (and showed a huge diff even with 0 unreported latency).
+  - `MasterSpectrumRing` now records both the live Master mix (`FIXED`) and the exact live `NULL` timeline residual (`NULL`) in one audio-thread pass, computing `ORIG = FIXED − NULL`. Opening the `DIFF` panel activates track residual writes (`PdcHub::nullAnalysisEnabled()`, paused automatically under `BYPASS`) without changing Master audio, so the orange `DIFF` spectrum matches the audible `NULL` residual bin-for-bin.
+- **Hardened live `NULL` timeline for oversized callbacks (`pdc_processor.cpp`, `pdc_master_processor.cpp`)**:
+  - Callbacks larger than `PdcHub::kMaxNullBlock` (16,384 samples, e.g. large offline bounce buffers) now mark the timeline stale instead of leaving undrained residuals behind that would resurface after wrapping around the 65,536-sample ring.
+- **Rigorous simulated-host `NULL`/`DIFF` oracle test (`VST3_Plugin/tests/vst3/test_null_oracle.cpp`)**:
+  - Added an independent simulated-host oracle verifying exact sample-by-sample residuals (`< 5e-7`), bit-exact passthrough, and `DIFF` ring `ORIG = FIXED − NULL` across randomized callback sizes (`1` to `20,000` samples), mixed declared/unreported latencies, fader gains, mutes, rapid `NULL`/`DIFF` toggling, and oversized-block recovery (mutation-tested).
+- **Cleaned up codebase hierarchy & CI (`VST3_Plugin/`, `Remote_Script/PDCFixer/`, `CMakeLists.txt`, `scripts/`, `.github/workflows/build.yml`)**:
+  - Organized `VST3_Plugin/src/` into `core/`, `listener/`, `master/`, and `platform/`, and split tests into `VST3_Plugin/tests/core/` (`pdc_core_test`) and modular `VST3_Plugin/tests/vst3/` (`pdc_null_test`), wired into CTest (`core`, `vst3`, `remote_script`) and CI.
+  - Split the 2,230-line `Remote_Script/PDCFixer/__init__.py` into focused modules (`constants.py`, `ipc.py`, `lom.py`, `params.py`, `timing.py`, `sidechain.py`, `layout.py`, `model.py`, `null_monitor.py`, `surface.py`) and updated macOS/Windows installers to copy the full package.
+- **Docs & Roadmap (`README.md`, `ROADMAP.md`, `AGENT.md`)**:
+  - Streamlined `README.md` to roughly half length while preserving the full fix explanation, real-world A/B benchmark, and 5-layer reproducible test methodology.
+  - Added `ROADMAP.md` documenting researched Ableton/VST3 PDC & NULL edge cases and a prioritized fix plan.
+
 ## v0.3.2 (2026-12-27)
 - **Version label next to the credits (`pdc_master_ui.*`)**:
   - `PDCFixer Control`'s footer now shows its version (`fixed by HL  v0.3.2`). It turns orange and says what doesn't match when the Remote Script is from another install (`Remote Script v…: run the installer`) or some tracks still run listeners from an older version (`N tracks with old listeners`); those tracks show `OLD` in the `Type` column.
