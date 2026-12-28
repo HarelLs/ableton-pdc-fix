@@ -1,4 +1,4 @@
-# Deprecated Versions (`deprecated version`)
+# Deprecated Versions (`deprecated versions`)
 
 Archived working snapshots of earlier `PDCFIX` releases.  
 > **Active release**: the repository root. Use it for new projects.
