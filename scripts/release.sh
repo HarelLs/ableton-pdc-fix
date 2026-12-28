@@ -28,12 +28,19 @@ archive() {
     echo "archived $name"
 }
 
-# wait_for <workflow file> <commit> <event>: until that workflow's run for the commit has passed
+# last_run <workflow file> <commit> <event>: id of the newest such run, 0 if there is none
+last_run() {
+    gh run list --workflow "$1" --commit "$2" --event "$3" -L 1 --json databaseId -q '.[0].databaseId // 0'
+}
+
+# wait_for <workflow file> <commit> <event> [id of the run before]: until the newer run has passed.
+# GitHub lists a new run only after a few seconds, so an older one must not be mistaken for it.
 wait_for() {
     local id=""
     for _ in $(seq 30); do
-        id=$(gh run list --workflow "$1" --commit "$2" --event "$3" -L 1 --json databaseId -q '.[0].databaseId')
-        [ -n "$id" ] && break
+        id=$(last_run "$1" "$2" "$3")
+        [ "$id" -gt "${4:-0}" ] && break
+        id=""
         sleep 10
     done
     [ -n "$id" ] || fail "GitHub did not start $1 for $2"
@@ -89,13 +96,15 @@ COMMIT=$(git rev-parse HEAD)
 wait_for build.yml "$COMMIT" push
 
 step "Trial build of both downloads (a tag is only pushed if this passes)"
+BEFORE=$(last_run release.yml "$COMMIT" workflow_dispatch)
 gh workflow run release.yml --ref main
-wait_for release.yml "$COMMIT" workflow_dispatch
+wait_for release.yml "$COMMIT" workflow_dispatch "$BEFORE"
 
 step "Tagging $TAG"
+BEFORE=$(last_run release.yml "$COMMIT" push)
 git tag -a "$TAG" -m "PDCFIX $TAG" "$COMMIT"
 git push -q origin "$TAG"
-wait_for release.yml "$COMMIT" push
+wait_for release.yml "$COMMIT" push "$BEFORE"
 
 step "Draft release ready (not published)"
 gh release view "$TAG" --json url,isDraft,assets -q '.url, "draft: \(.isDraft)", (.assets[].name)'
