@@ -2,6 +2,7 @@
 
 ## v0.4.0 (2026-12-27)
 - **Audio Unit (macOS)**: `PDCFixer.component` with both `PDCFixer Listener` and `PDCFixer Control`, built from the same code through Steinberg's VST3-to-AU wrapper (`VST3_Plugin/cmake/PDCFixerAU.cmake`). Included in the disk image; `scripts/install_mac.sh --au` installs it from source.
+- **License**: now Apache-2.0 with a `NOTICE` credit file (versions up to 0.3.2 were MIT).
 - **Broadband MLS + GCC-PHAT Ping & Frequency-Dependent Latency Detection (P1-4 — `ping_correlator.h`, `pdc_processor.*`, `pdc_hub.*`, `pdc_master_ui.cpp`)**:
   - Upgraded `PING ALL` from a single 1-sample spike to a deterministic 512-sample maximal-length sequence (`-12 dBFS` RMS/peak, 0 dB crest factor so limiters stay linear and gates open reliably) analyzed with zero-allocation regularized GCC-PHAT (`4096`-pt FFT) on `Chain End`.
   - Measures exact integer latency across linear-phase FIR pre-ringing, saturators, polarity-inverted chains, and quiet `-30 dB` paths (with automatic `PingPick` fallback for legacy/synthetic spikes).

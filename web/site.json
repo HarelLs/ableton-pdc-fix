@@ -2,7 +2,7 @@
   "tagline": "Fixes the track delay that Ableton Live does not compensate.",
   "kind": "VST3 and Audio Unit plug-in with an Ableton Remote Script",
   "requires": "Ableton Live 11 or 12, on macOS (Apple Silicon and Intel) or Windows. The Audio Unit is Mac only.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "features": [
     "Measures the real delay on each track and corrects what plug-ins report wrong",
     "Lines up sidechains and tempo-synced duckers",

@@ -128,3 +128,13 @@ ctest --test-dir VST3_Plugin/build-mac --output-on-failure
    python3 scripts/verify_ab_export.py ab/on ab/bypass --key kick --ducked bass synth piano group
    ```
    - Uses FFT GCC-PHAT cross-correlation (sample-accurate lag + lag-aligned null residual), Hilbert-envelope median gain-reduction curves (`0.5 ms` dip onset timing), 31-band ISO 1/3-octave Welch PSD (`20 Hz–20 kHz`), and `< 120 Hz` zero-phase Butterworth RMS/peak checks. Lock free-running synth oscillator phase (`PHASE RAND = 0%`) when nulling bass stems.
+
+## Contributing and Making Your Own Version
+
+Fork it. Fixes and ideas are welcome as pull requests.
+
+You can also publish your own version. The [Apache License 2.0](LICENSE) asks you to:
+- keep the `LICENSE` file, and the credit in [`NOTICE`](NOTICE): PDCFIX by Harel Lesnick (HL-Plugins), with a link to this project;
+- say which files you changed.
+
+Pull requests are accepted under the same license. Versions up to 0.3.2 were released under the MIT License.

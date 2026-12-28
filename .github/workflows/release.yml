@@ -36,6 +36,9 @@ jobs:
           cp .github/release/INSTALL-macOS.txt "dmg-stage/Read me first.txt"
           cp VST3_Plugin/fonts/JetBrainsMono-Medium.ttf "dmg-stage/Optional font.ttf"
           cp LICENSE "dmg-stage/Licenses/PDCFIX license.txt"
+          cp NOTICE "dmg-stage/Licenses/PDCFIX notice.txt"
+          cp VST3_Plugin/build-mac/_deps/vst3sdk-src/LICENSE.txt "dmg-stage/Licenses/Steinberg VST3 SDK license.txt"
+          cp VST3_Plugin/build-mac/_deps/audiounitsdk-src/LICENSE.txt "dmg-stage/Licenses/Apple AudioUnitSDK license.txt"
           cp VST3_Plugin/fonts/JetBrainsMono-OFL.txt dmg-stage/Licenses/
           python3 -m venv dmg-venv
           dmg-venv/bin/pip install --quiet dmgbuild==2.0.0
@@ -70,6 +73,8 @@ jobs:
           Copy-Item Remote_Script/PDCFixer/*.py "$out/Remote Scripts/PDCFixer/"
           Copy-Item VST3_Plugin/fonts/JetBrainsMono-Medium.ttf "$out/Optional font.ttf"
           Copy-Item LICENSE "$out/Licenses/PDCFIX license.txt"
+          Copy-Item NOTICE "$out/Licenses/PDCFIX notice.txt"
+          Copy-Item VST3_Plugin/build-win/_deps/vst3sdk-src/LICENSE.txt "$out/Licenses/Steinberg VST3 SDK license.txt"
           Copy-Item VST3_Plugin/fonts/JetBrainsMono-OFL.txt "$out/Licenses/"
           Copy-Item .github/release/INSTALL-Windows.txt "$out/INSTALL.txt"
           Compress-Archive -Path $out -DestinationPath "$out.zip"

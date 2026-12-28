@@ -3,7 +3,7 @@
 Rules and platform constraints for any coding agent working in `ableton-pdc-fix`.
 
 ## 1. Repository Layout
-- `VST3_Plugin/` — MIT C++17 zero-JUCE VST3 (`PDCFixer.vst3`, vendor tag **`HL-Plugins`**) exporting **`PDCFixer Listener`** (headless track listener) and **`PDCFixer Control`** (resizable native Cocoa/GDI+ UI + lock-free `MasterSpectrumRing` + `SpectrumDiffAnalyzer` + portless `RemoteBridgeClient` + `"fixed by HL"` footer):
+- `VST3_Plugin/` — Apache-2.0 C++17 zero-JUCE VST3 (`PDCFixer.vst3`, vendor tag **`HL-Plugins`**) exporting **`PDCFixer Listener`** (headless track listener) and **`PDCFixer Control`** (resizable native Cocoa/GDI+ UI + lock-free `MasterSpectrumRing` + `SpectrumDiffAnalyzer` + portless `RemoteBridgeClient` + `"fixed by HL"` footer):
   - `src/pdc_entry.cpp` — VST3 factory.
   - `src/core/` — shared state & DSP (`pdc_ids.h`, `pdc_version.h`, `pdc_hub.*`, `delay_line.h`, `ping_pick.h`, `sidechain_probe.h`).
   - `src/listener/` — `PDCFixer Listener` processor and controller (`pdc_processor.*`, `pdc_controller.*`).
