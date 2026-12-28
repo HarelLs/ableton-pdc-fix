@@ -37,7 +37,7 @@ Every release is done the same way, with `scripts/release.sh`:
 1. Set the new version in `VST3_Plugin/src/core/pdc_version.h`, `Remote_Script/PDCFixer/constants.py` and the `README.md` title, and add `## vX.Y.Z (YYYY-MM-DD)` at the top of `CHANGELOG.md`.
 2. If installing or using the plug-in changed, update `.github/release/INSTALL-*.txt`, the release notes in `.github/workflows/release.yml` and `web/site.json`.
 3. Commit, then run `bash scripts/release.sh`. It checks the versions and runs the tests, and changes nothing on GitHub.
-4. When the owner says to release: `bash scripts/release.sh --push`. It archives the previous release into `deprecated versions/`, pushes `main`, waits for CI on macOS and Windows, pushes the tag and waits for GitHub to build the **draft** release (DMG, Windows zip, MD5 codes).
+4. When the owner says to release: `bash scripts/release.sh --push`. It archives the previous release into `deprecated versions/`, pushes `main`, waits for CI on macOS and Windows, makes a trial build of both downloads, and only then pushes the tag and waits for GitHub to build the **draft** release (DMG, Windows zip, MD5 codes).
 5. Report the draft's link and stop.
 
 Rules:

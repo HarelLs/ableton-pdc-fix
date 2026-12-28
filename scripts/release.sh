@@ -28,11 +28,11 @@ archive() {
     echo "archived $name"
 }
 
-# wait_for <workflow file> <commit>: until that workflow's run for the commit has passed
+# wait_for <workflow file> <commit> <event>: until that workflow's run for the commit has passed
 wait_for() {
     local id=""
     for _ in $(seq 30); do
-        id=$(gh run list --workflow "$1" --commit "$2" -L 1 --json databaseId -q '.[0].databaseId')
+        id=$(gh run list --workflow "$1" --commit "$2" --event "$3" -L 1 --json databaseId -q '.[0].databaseId')
         [ -n "$id" ] && break
         sleep 10
     done
@@ -86,12 +86,16 @@ fi
 step "Pushing main"
 git push -q origin main
 COMMIT=$(git rev-parse HEAD)
-wait_for build.yml "$COMMIT"
+wait_for build.yml "$COMMIT" push
+
+step "Trial build of both downloads (a tag is only pushed if this passes)"
+gh workflow run release.yml --ref main
+wait_for release.yml "$COMMIT" workflow_dispatch
 
 step "Tagging $TAG"
 git tag -a "$TAG" -m "PDCFIX $TAG" "$COMMIT"
 git push -q origin "$TAG"
-wait_for release.yml "$COMMIT"
+wait_for release.yml "$COMMIT" push
 
 step "Draft release ready (not published)"
 gh release view "$TAG" --json url,isDraft,assets -q '.url, "draft: \(.isDraft)", (.assets[].name)'
