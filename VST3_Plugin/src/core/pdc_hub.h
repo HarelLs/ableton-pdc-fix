@@ -30,6 +30,15 @@ enum class CompMode : int {
     AlignTracks = 1
 };
 
+// What a Chain End can do about frequency-dependent latency (VAR tracks)
+enum class PhaseState : int {
+    None = 0,      // constant latency, or not pinged
+    Available = 1, // a correction is ready, Phase Fix is off
+    Active = 2,    // every frequency aligned
+    Unusable = 3,  // too long or too distorted for a clean correction
+    Moving = 4     // two pings disagree (modulation): nothing fixed can align it
+};
+
 struct ChannelSlot {
     // Reference-counted so cloning a plugin on Ch1 and reassigning it to Ch2 never wipes out Ch1!
     std::atomic<int> endCount{0};
@@ -49,6 +58,8 @@ struct ChannelSlot {
     std::atomic<int> pingVarBands{0};      // bitmask of bands lagging >= 3 smp
     std::atomic<int> pingVarLoHz{0};       // lowest Hz of dispersed band(s)
     std::atomic<int> pingVarHiHz{0};       // highest Hz of dispersed band(s)
+    std::atomic<int> phaseState{0};        // PhaseState
+    std::atomic<int> phaseDelay{0};        // samples the phase correction adds (or would add) to this track
     // Effective 2x2 stereo mixer matrix (outL = gLL*inL + gLR*inR, outR = gRL*inL + gRR*inR), updated by Remote Script
     std::atomic<float> mixGainL{1.0f};     // L->L linear gain (0 if muted/Master/hard-right)
     std::atomic<float> mixGainR{1.0f};     // R->R linear gain (0 if muted/Master/hard-left)
@@ -173,6 +184,29 @@ public:
         outL = std::clamp(static_cast<float>(qL) * (1.0f / kNullFixedScale), -kNullMaxAbs, kNullMaxAbs);
         outR = std::clamp(static_cast<float>(qR) * (1.0f / kNullFixedScale), -kNullMaxAbs, kNullMaxAbs);
     }
+    // Only one PDCFixer Control may consume the null timeline and feed the analyzer. The first one to run owns them
+    // until it is deactivated or removed; one that merely stopped running loses them to the next after `patience`
+    // samples without progress. seenPos / idle are the caller's own bookkeeping (audio thread).
+    bool ownsMaster(uint32_t serial, int n, int64_t patience, uint64_t& seenPos, int64_t& idle) {
+        uint32_t cur = masterOwner_.load(std::memory_order_relaxed);
+        if (cur == serial) return true;
+        if (cur != 0) {
+            const uint64_t pos = masterFreePos();
+            if (pos != seenPos) {
+                seenPos = pos;
+                idle = 0;
+                return false;
+            }
+            idle += n;
+            if (idle < patience) return false;
+        }
+        idle = 0;
+        return masterOwner_.compare_exchange_strong(cur, serial, std::memory_order_relaxed);
+    }
+    void releaseMaster(uint32_t serial) {
+        masterOwner_.compare_exchange_strong(serial, 0, std::memory_order_relaxed);
+    }
+    uint32_t masterOwner() const { return masterOwner_.load(std::memory_order_relaxed); }
     uint64_t masterFreePos() const { return masterFreePos_.load(std::memory_order_relaxed); }
     void markNullStale() { nullStale_.store(true, std::memory_order_relaxed); }
     // Master (audio thread, before it reads): clear the whole timeline if a track flagged it stale.
@@ -204,6 +238,7 @@ private:
     std::atomic<bool> liveNullEnabled_{false};
     std::atomic<bool> nullAnalysis_{false};
     std::atomic<uint64_t> masterFreePos_{0};
+    std::atomic<uint32_t> masterOwner_{0};
     std::atomic<bool> nullStale_{false};
     std::atomic<float> liveNullRmsDb_{-120.0f};
 };
@@ -235,20 +270,37 @@ private:
 // Computes closest-bar Grid Sync delay: smallest non-negative delay making
 // (chainLatency + delay) an exact whole multiple of 1 musical bar
 // using the host's BPM and time signature (defaults to 4/4). 0 when the wrap doesn't fit maxDelay: a partial
-// bar lines up with nothing. Keep bit-identical with closest_bar_delay() in timing.py.
+// bar lines up with nothing. `bars` > 1 wraps to that many bars (an LFO shape that long); when that doesn't fit, to
+// one bar. Keep bit-identical with closest_bar_delay() in timing.py.
 inline int computeClosestBarDelay(int chainLatency, double bpm, double sampleRate,
-                                  int timeSigNum, int timeSigDen, int maxDelay) {
+                                  int timeSigNum, int timeSigDen, int maxDelay, int bars = 1) {
     if (chainLatency <= 0 || bpm <= 0.0 || sampleRate <= 0.0) return 0;
     const double num = (timeSigNum > 0) ? static_cast<double>(timeSigNum) : 4.0;
     const double den = (timeSigDen > 0) ? static_cast<double>(timeSigDen) : 4.0;
     const double beatsPerBar = num * (4.0 / den);
-    const double barExact = (60.0 / bpm) * beatsPerBar * sampleRate;
+    const double oneBar = (60.0 / bpm) * beatsPerBar * sampleRate;
+    if (bars > 1) {
+        const double cycle = oneBar * bars;
+        if (cycle >= 1.0 && cycle < 2147483647.0) {
+            const int cycleSamples = static_cast<int>(cycle + 0.5);
+            const int over = chainLatency % cycleSamples;
+            if (over == 0) return 0;
+            if (cycleSamples - over <= maxDelay) return cycleSamples - over;
+        }
+    }
+    const double barExact = oneBar;
     if (!(barExact >= 1.0 && barExact < 2147483647.0)) return 0;
     const int barSamples = static_cast<int>(barExact + 0.5);
     const int rem = chainLatency % barSamples;
     if (rem == 0) return 0;
     const int delay = barSamples - rem;
     return (delay > maxDelay) ? 0 : delay;
+}
+
+// Bars a Sync Point wraps to, from the listener's (formerly unused) Grid steps: 0..2 = 1, 3 = 2, 4 = 4 bars.
+// Mirrors _GRID_FOR_BARS in constants.py; older builds ignore Grid and wrap to one bar.
+inline int wrapBarsFromGrid(int grid) {
+    return grid >= 4 ? 4 : (grid == 3 ? 2 : 1);
 }
 
 // Legacy helper kept for backward compatibility in tests

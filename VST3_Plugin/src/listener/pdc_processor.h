@@ -3,6 +3,7 @@
 #include "core/delay_line.h"
 #include "core/pdc_hub.h"
 #include "core/pdc_ids.h"
+#include "core/phase_align.h"
 #include "core/ping_correlator.h"
 #include "core/sidechain_probe.h"
 #include "core/ping_pick.h"
@@ -57,6 +58,7 @@ private:
     std::atomic<int> probeCode_{0};     // Chain End: bit r = send a burst in round r
     std::atomic<int> listenerId_{0};    // stable ID assigned by the Remote Script (persisted)
     std::atomic<int> probeKey_{0};      // Sync Point: Listener ID of its key track's Chain End (persisted)
+    std::atomic<int> phaseFix_{0};      // Chain End: align every frequency of a VAR track (persisted)
 
     // This Chain End's own copy of its last ping (see ChannelSlot::measOwner)
     const uint32_t serial_;
@@ -92,8 +94,25 @@ private:
     std::array<int, ChannelSlot::kMaxSendRoutes> lastSendDelays_{{-1, -1, -1, -1}};
     bool versionPublished_ = false;     // audio thread: Listener Version sent to the host
     PingPick pingPick_;                 // audio thread only: fallback impulse picker (ping_pick.h)
+    static constexpr double kPingWakeSec = 0.05;
+    static constexpr float kPingWakeAmp = 3e-5f;
+    int pingWake_ = 0;                // audio thread only: samples of wake-up noise sent before the requested ping
+    uint32_t wakeSeed_ = 1;
     PingCorrelator::ProbeEmitter probeEmitter_; // audio thread only: O(1) MLS burst transmitter for Chain Start
     std::unique_ptr<PingCorrelator> pingCorr_;  // preallocated in initialize() (non-RT): zero-alloc GCC-PHAT
+    // Phase alignment (phase_align.h). phaseFir_ is the audio thread's copy of what phaseStore_ holds.
+    void updatePhaseFir(const PingCorrelator::Result& corr, double sr);
+    void clearPhaseFir();
+    PhaseFirStore phaseStore_;
+    uint32_t phaseGen_ = 0;
+    PhaseFir phaseFir_;
+    PhaseFir lastDesign_;               // the previous ping's filter: two pings must agree (see PhaseState::Moving)
+    PhaseFir newDesign_;
+    bool phasePublishPending_ = false;
+    PhaseState phaseFail_ = PhaseState::None;
+    PhaseConvolver phaseConv_;
+    bool phaseWasOn_ = false;
+    uint64_t lastPhaseBlock_ = 0;       // procBlock_ of the last block the convolver ran in
     int pingArmAt_ = -1;                // elapsed sample the current ping armed at, -1 = not armed
     SidechainProbe probe_;              // audio thread only
     int probeRoundsSeen_ = 0;

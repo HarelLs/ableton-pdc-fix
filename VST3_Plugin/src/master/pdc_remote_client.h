@@ -32,6 +32,7 @@ struct TrackLatencyRow {
     int listenerVersion = -1; // lowest Listener Version code on the track (0: a listener too old to have one;
                               // -1: no listener)
     bool approxNull = false;  // P0-2/P0-3: group devices or non-linear return send makes NULL approximate
+    bool phaseFix = false;    // P1-4: the track's Phase Fix is switched on (its state is in ChannelSlot::phaseState)
     std::vector<SendRoute> sendRoutes; // P0-2: linear return send contributions
 };
 
@@ -66,8 +67,12 @@ public:
     void requestStop();
     void requestSetBypass(int bypass, int mode);
     void requestSelectTrack(int64_t trackId);
+    void requestPhaseFix(int64_t trackId, bool on, int mode, int bypass);
 
     void setDesiredState(int mode, int bypass);
+    // One request without the worker thread and without waiting for the reply (no window open). It carries a
+    // timestamp: a script that isn't running now must not act on it when Live is started another day.
+    bool postState(int mode, int bypass);
     void setSampleRate(double sr) {
         sampleRate_.store(sr > 8000.0 && sr < 1.0e6 ? static_cast<int>(sr + 0.5) : 0, std::memory_order_relaxed);
     }

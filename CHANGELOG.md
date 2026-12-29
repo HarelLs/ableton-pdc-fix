@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.4.2 (2026-12-29)
+
+### Phase Fix: align every frequency of a `VAR` track (P1-4)
+- Click `VAR` in the track list: the track is measured twice and an all-pass filter built from its measured phase gives every frequency the same delay, without changing the level or adding crossover notches. The row turns to a blue `FIX`; click it to undo.
+- The extra latency is shown before you click, reported to Live, counted in sidechain alignment, and included in `NULL` / `DIFF`. The setting and the filter are saved with the set.
+- The filter is sized on what is audible in the chain: noise in the range a high-pass or band-pass removed no longer makes it longer than needed, different on every ping, or refused as "keeps moving".
+- Chains that keep moving (phaser, chorus) or are too distorted to measure are refused with a reason; their bulk latency stays fixed.
+- Not offered on the Main (it has nothing to line up with, and would delay the whole set). A track whose effects are automated gets a warning: the filter only fits the setting it was measured at.
+- The badge shows `...` while a clicked track is measured, and a dim `FIX` when Phase Fix is on with nothing to correct. Hovering `PING~` / `FIX~` explains the `~`.
+- Listeners from sets saved before v0.4.2 don't have the new parameter: `AUTO ADD LISTENERS` upgrades them.
+
+### More fixes
+- **Filters no longer count as latency**: `PING ALL` took the phase shift of a closed low-pass or an EQ for real delay (a 90 Hz Auto Filter read 117 smp), so an automated filter gave a different result on every ping and put the track early once it opened. The ping now removes the phase that belongs to the chain's level curve when that explains the measurement better; linear-phase filters and real plug-in delay read as before.
+- **Automated tracks are pinged where their effects are open**: a ping can't get through a low-pass that automation has closed (below about 60 Hz it could read wrong). `PING ALL` now steps the stopped playhead through the arrangement, finds where each track's automated filters and levels are most open, pings it there, and puts the playhead and start marker back. An effect that is switched by automation is measured in the state it has for most of the song. Tracks without automation, or already open where you are, are pinged in place; so is Phase Fix, which fits the setting at the playhead. Places where `Bypass` is automated on are skipped.
+- **Effects are woken before a ping**: Live suspends silent effects, and a gain or LFO then glides to its place on the first samples it hears, which bent the measurement. `Chain Start` now sends 50 ms of noise at -90 dBFS first (the outputs are muted while pinging).
+- **Auto Pan-Tremolo (Live 12.2+)**: its new `LFO Mode` (synced, triplet, dotted, 16th) is recognised, so `MAX LATENCY` aligns it like the older Auto Pan.
+- **Long LFO cycles (V-1)**: `MAX LATENCY` snaps a synced device to 2 or 4 bars when Live shows that its cycle is that long and the delay buffer can hold it; otherwise to one bar, now with a warning.
+- **Control window closed (V-2)**: automating `Bypass` / `Delay Mode`, or opening a set, reaches the Remote Script without opening the window.
+- **Two Controls (V-3)**: a second `PDCFixer Control` passes audio through untouched instead of eating half of the `NULL` / `DIFF` signal, takes over if the first is removed or switched off, and is warned about.
+- **Analyzer (V-3)**: a sample-rate change can't show a frame that is half old, half new audio.
+
+### Tests
+- `pdc_core_test` compiled all of its checks out in Release and sanitizer builds (`NDEBUG`), so it always passed. The checks now run everywhere; two of them were out of date and are corrected (no plug-in bug behind either).
+
 ## v0.4.1 (2026-12-29)
 
 ### Bug fixes from a full code review

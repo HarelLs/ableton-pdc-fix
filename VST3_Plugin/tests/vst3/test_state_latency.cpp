@@ -1,10 +1,82 @@
 #include "harness.h"
 
+#include "master/pdc_master_controller.h"
+
+#include <fstream>
+#include <iterator>
+#include <string>
+
 using namespace pdc_test;
 
 // State migration and UI-thread latency notification tests.
 
+// The tests open no window: stands in for src/platform/pdc_view_*.
+namespace PdcFixer {
+Steinberg::IPlugView* createMasterView(std::shared_ptr<MasterUiController>) { return nullptr; }
+} // namespace PdcFixer
+
+namespace {
+
+// V-2: Bypass / Delay Mode reach the Remote Script with the Control window closed, but only from a host that plays.
+void runHeadlessStateTest() {
+    auto& hub = PdcFixer::PdcHub::instance();
+    hub.resetAll();
+#ifdef _WIN32
+    const char* temp = std::getenv("TEMP");
+    const std::string dir = std::string(temp ? temp : ".") + "\\pdcfixer_headless_test";
+    const std::string req = dir + "\\req.json";
+    const char* prev = std::getenv("PDCFIXER_IPC_DIR");
+    const std::string prevStr = prev ? prev : "";
+    ::_putenv_s("PDCFIXER_IPC_DIR", dir.c_str());
+#else
+    const std::string dir = "/tmp/pdcfixer_headless_test";
+    const std::string req = dir + "/req.json";
+    const char* prev = std::getenv("PDCFIXER_IPC_DIR");
+    const std::string prevStr = prev ? prev : "";
+    ::setenv("PDCFIXER_IPC_DIR", dir.c_str(), 1);
+#endif
+    std::remove(req.c_str());
+    auto readReq = [&]() {
+        std::ifstream f(req, std::ios::binary);
+        std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        return s;
+    };
+    {
+        PdcFixer::PdcMasterController ctl;
+        CHECK(ctl.initialize(nullptr) == Steinberg::kResultOk);
+        CHECK(!ctl.statePending());
+        const uint64_t late = ~static_cast<uint64_t>(0);
+        ctl.setParamNormalized(PdcFixer::kMasterParamShowOrig, 0.0);  // display only
+        ctl.setParamNormalized(PdcFixer::kMasterParamBypass, 0.0);    // no change
+        CHECK(!ctl.statePending());
+        ctl.setParamNormalized(PdcFixer::kMasterParamBypass, 1.0);
+        ctl.setParamNormalized(PdcFixer::kMasterParamMode, 1.0);
+        CHECK(ctl.statePending());
+        CHECK(!ctl.pollPendingState(late) && readReq().empty());  // no audio: a scanner, or a set still loading
+        hub.advanceMasterFreePos(512);
+        CHECK(!ctl.pollPendingState(0) && readReq().empty());      // still settling
+        CHECK(ctl.pollPendingState(late) && !ctl.statePending());
+        const std::string s = readReq();
+        CHECK(s.find("\"cmd\":\"scan\"") != std::string::npos && s.find("\"bypass\":1") != std::string::npos);
+        CHECK(s.find("\"mode\":1") != std::string::npos && s.find("\"ts\":") != std::string::npos);
+        ctl.setParamNormalized(PdcFixer::kMasterParamBypass, 0.0);
+        CHECK(ctl.statePending());
+        CHECK(ctl.terminate() == Steinberg::kResultOk);
+        CHECK(!ctl.statePending());
+    }
+    std::remove(req.c_str());
+#ifdef _WIN32
+    ::_putenv_s("PDCFIXER_IPC_DIR", prevStr.c_str());
+#else
+    if (prev) ::setenv("PDCFIXER_IPC_DIR", prevStr.c_str(), 1);
+    else ::unsetenv("PDCFIXER_IPC_DIR");
+#endif
+}
+
+} // namespace
+
 void runStateLatencyTests() {
+    runHeadlessStateTest();
     auto& hub = PdcFixer::PdcHub::instance();
     hub.resetAll();
 

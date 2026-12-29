@@ -1,4 +1,5 @@
 #include "master/pdc_master_controller.h"
+#include "core/pdc_hub.h"
 #include "platform/pdc_view.h"
 
 #include "base/source/fstreamer.h"
@@ -6,6 +7,7 @@
 #include "public.sdk/source/vst/vstparameters.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -53,7 +55,48 @@ Steinberg::tresult PLUGIN_API PdcMasterController::initialize(Steinberg::FUnknow
     return Steinberg::kResultOk;
 }
 
+uint64_t PdcMasterController::steadyNowMs() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+void PdcMasterController::PostTimerTarget::onTimer(Steinberg::Timer*) {
+    if (owner && owner->pollPendingState(steadyNowMs())) owner->stopPostTimer();
+}
+
+void PdcMasterController::armStatePost() {
+    postPending_ = true;
+    postSinceMs_ = steadyNowMs();  // restarts on every change, so automation sends only where it ends up
+    postMasterPos_ = PdcHub::instance().masterFreePos();
+    if (!postTimer_) {
+        postTarget_.owner = this;
+        postTimer_ = Steinberg::Timer::create(&postTarget_, 100);
+    }
+}
+
+bool PdcMasterController::pollPendingState(uint64_t nowMs) {
+    if (!postPending_) return true;
+    if (!ui_ || nowMs < postSinceMs_ + kPostSettleMs || PdcHub::instance().masterFreePos() == postMasterPos_) return false;
+    postPending_ = false;
+    ui_->postStateWithoutView();
+    return true;
+}
+
+void PdcMasterController::stopPostTimer() {
+    if (postTimer_) {
+        postTimer_->stop();
+        postTimer_->release();
+        postTimer_ = nullptr;
+    }
+}
+
+PdcMasterController::~PdcMasterController() {
+    stopPostTimer();
+}
+
 Steinberg::tresult PLUGIN_API PdcMasterController::terminate() {
+    stopPostTimer();
+    postPending_ = false;
     if (ui_) {
         // Open views may still hold ui_: drop the callback that captures `this` before we go away.
         ui_->setParamCallback(nullptr);
@@ -89,8 +132,10 @@ void PdcMasterController::syncUiFromModel() {
 
 Steinberg::tresult PLUGIN_API PdcMasterController::setParamNormalized(
     Steinberg::Vst::ParamID tag, Steinberg::Vst::ParamValue value) {
+    const int mode = model_.mode, bypass = model_.bypass;
     applyToModel(tag, value);
     syncUiFromModel();
+    if (model_.mode != mode || model_.bypass != bypass) armStatePost();
     return EditControllerEx1::setParamNormalized(tag, value);
 }
 
@@ -124,6 +169,7 @@ Steinberg::tresult PLUGIN_API PdcMasterController::setComponentState(Steinberg::
         EditControllerEx1::setParamNormalized(kMasterParamMeterMode, static_cast<double>(model_.meterMode) / 2.0);
     }
     syncUiFromModel();
+    armStatePost();
     return Steinberg::kResultOk;
 }
 

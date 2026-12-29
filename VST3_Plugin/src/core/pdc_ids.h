@@ -33,7 +33,8 @@ enum ParamIds : Steinberg::Vst::ParamID {
     kParamProbeResult = 112,      // Chain End output: bit r set = its input level reacted in round r
     kParamListenerId = 113,       // stable ID assigned by the Remote Script (persisted)
     kParamProbeKey = 114,         // Sync Point: Listener ID of the key track's Chain End (persisted)
-    kParamListenerVersion = 115   // running build's version code (pdc_version.h); Master Control compares it
+    kParamListenerVersion = 115,  // running build's version code (pdc_version.h); Master Control compares it
+    kParamPhaseFix = 116          // Chain End: 1 = align every frequency of a VAR track (phase_align.h; persisted)
 };
 
 enum MasterParamIds : Steinberg::Vst::ParamID {
@@ -57,7 +58,8 @@ constexpr int kMaxProbeRounds = 16;     // mirrors MAX_PROBE_ROUNDS in the Remot
 constexpr int kMaxProbeMask = 65535;    // one bit per round
 constexpr int kMaxListenerId = 65535;
 constexpr uint32_t kStateMagic = 0x50444346;       // 'PDCF'
-constexpr uint32_t kStateVersion = 5;              // v4: Position + Align Delay is an applied delay; v5: Listener ID + Probe Key
+constexpr uint32_t kStateVersion = 6;              // v4: Position + Align Delay is an applied delay; v5: Listener ID + Probe Key;
+                                                   // v6: Phase Fix + its filter
 constexpr uint32_t kMasterStateMagic = 0x50444D53; // 'PDMS'
 constexpr uint32_t kMasterStateVersion = 2;              // v2: Meter Mode (RMS / True Peak / LUFS)
 

@@ -461,6 +461,74 @@ void runMasterUiTests() {
             CHECK(c.has("VAR"));
             CHECK(c.has("120Hz-2kHz +18 smp"));
         }
+        // P1-4: the row offers the alignment with its price, then shows it as FIX; a phaser says why it can't
+        auto allText = [&]() {
+            TextCtx2 c;
+            ui.paint(c);
+            std::string all;
+            for (const auto& t : c.texts) all += t + " ";
+            return all;
+        };
+        hub.channel(2).phaseState.store(static_cast<int>(PdcFixer::PhaseState::Available));
+        hub.channel(2).phaseDelay.store(126);
+        std::string txt = allText();
+        CHECK(txt.find("Click VAR to align it (+126 smp)") != std::string::npos);
+        hub.channel(2).phaseState.store(static_cast<int>(PdcFixer::PhaseState::Active));
+        txt = allText();
+        CHECK(txt.find("FIX ") != std::string::npos && txt.find("all frequencies aligned") != std::string::npos);
+        CHECK(txt.find("VAR") == std::string::npos);
+        hub.channel(2).phaseState.store(static_cast<int>(PdcFixer::PhaseState::Moving));
+        txt = allText();
+        CHECK(txt.find("VAR") != std::string::npos && txt.find("Keeps moving") != std::string::npos);
+
+        // On, but nothing to correct at the moment: still shown as FIX, or nobody would know it is on
+        hub.channel(2).phaseState.store(0);
+        hub.channel(2).pingConfidence.store(100);
+        varRow.phaseFix = true;
+        ui.setRowsForTest({varRow});
+        txt = allText();
+        CHECK(txt.find("FIX ") != std::string::npos && txt.find("already aligned") != std::string::npos);
+        // PING~ says what the ~ means
+        varRow.phaseFix = false;
+        varRow.approxNull = true;
+        ui.setRowsForTest({varRow});
+        txt = allText();
+        CHECK(txt.find("PING~") != std::string::npos && txt.find("timing is fixed") != std::string::npos);
+        // A click on VAR shows at once that it is being measured; the Main never offers it
+        varRow.approxNull = false;
+        hub.channel(2).pingConfidence.store(35);
+        hub.channel(2).phaseState.store(static_cast<int>(PdcFixer::PhaseState::Available));
+        ui.setRowsForTest({varRow});
+        const auto typeX = [&]() {
+            struct FindVar final : public PdcFixer::IDrawContext {
+                float x = -1.0f, y = -1.0f;
+                void fillRect(float, float, float, float, PdcFixer::UiColor) override {}
+                void strokeRect(float, float, float, float, PdcFixer::UiColor, float) override {}
+                void drawLine(float, float, float, float, PdcFixer::UiColor, float) override {}
+                void fillPolygon(const PdcFixer::UiPoint*, size_t, PdcFixer::UiColor) override {}
+                void strokePolyline(const PdcFixer::UiPoint*, size_t, PdcFixer::UiColor, float) override {}
+                void drawText(const std::string& t, float tx, float ty, float, float, float, bool, PdcFixer::UiColor,
+                              PdcFixer::TextAlign) override {
+                    if (t == "VAR") { x = tx; y = ty; }
+                }
+                float measureTextWidth(const std::string& t, float fs, bool) override { return static_cast<float>(t.size()) * fs * 0.6f; }
+            } f;
+            ui.paint(f);
+            CHECK(f.x > 0.0f);
+            return std::make_pair((f.x + 4.0f) * 1.5f, (f.y + 8.0f) * 1.5f);
+        }();
+        varRow.channel = PdcFixer::PdcHub::kNumChannels;
+        hub.channel(varRow.channel).pingConfidence.store(35);
+        hub.channel(varRow.channel).phaseState.store(static_cast<int>(PdcFixer::PhaseState::Available));
+        ui.setRowsForTest({varRow});
+        ui.onMouseDown(typeX.first, typeX.second);
+        txt = allText();
+        CHECK(txt.find("... ") == std::string::npos && txt.find("Fine on the Main") != std::string::npos);
+        varRow.channel = 2;
+        ui.setRowsForTest({varRow});
+        ui.onMouseDown(typeX.first, typeX.second);
+        CHECK(allText().find("... ") != std::string::npos);
+        hub.resetAll();
     }
 
     // 25. Calibrated DIFF metering (RMS / True Peak / LUFS) + selector + v2 state persistence

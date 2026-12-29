@@ -4,11 +4,12 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import PDCFixer  # noqa: E402
-from PDCFixer import constants, layout, null_monitor, params, sidechain, timing  # noqa: E402
+from PDCFixer import constants, layout, null_monitor, params, sidechain, spots, timing  # noqa: E402
 
 LISTENER = constants.LISTENER_NAME
 
@@ -71,6 +72,7 @@ class MockDevice:
                 MockParam("Probe Result", 0.0, 1.0, 0.0),
                 MockParam("Listener ID", 0.0, 1.0, 0.0),
                 MockParam("Probe Key", 0.0, 1.0, 0.0),
+                MockParam("Phase Fix", 0.0, 1.0, 0.0),
                 # the running build publishes its version code here (outputParameterChanges)
                 MockParam("Listener Version", 0.0, 1.0, constants.VERSION_CODE / float(constants.MAX_VERSION_CODE)),
             ]
@@ -284,6 +286,188 @@ def kick_bass_song(bass_devices_fn, kick_devices=None, extra=None):
     return MockSong(tracks), kick, bass
 
 
+class AutoParam(MockParam):
+    """Follows the playhead of a stopped song like Live's automated parameters."""
+    automation_state = 1
+
+    def __init__(self, name, song_of, curve, texts=None):
+        self._song_of, self._curve, self._texts = song_of, curve, texts
+        MockParam.__init__(self, name)
+
+    @property
+    def value(self):
+        return self._curve(self._song_of().current_song_time)
+
+    @value.setter
+    def value(self, v):
+        pass
+
+
+class TextParam(MockParam):
+    def __init__(self, name, text, value=0.0):
+        MockParam.__init__(self, name, value=value)
+        self.text = text
+
+    def str_for_value(self, _v):
+        return self.text
+
+
+class TimelineSong(MockSong):
+    def __init__(self, tracks):
+        self.moves = []
+        self._time = 10.0
+        MockSong.__init__(self, tracks)
+        self.start_time = 4.0
+        self.last_event_time = 240.0
+
+    @property
+    def current_song_time(self):
+        return self._time
+
+    @current_song_time.setter
+    def current_song_time(self, v):
+        self.moves.append(v)
+        self._time = v
+        self.start_time = v  # worst case: the start marker comes along
+
+
+class BestSpotTests(SurfaceCase):
+    """PING ALL moves the playhead to where automation leaves the effects open."""
+
+    def _filter(self, curve, kind="Lowpass", name="Auto Filter"):
+        d = MockDevice(name, latency=0)
+        d.parameters += [TextParam("Filter Type", kind), AutoParam("Frequency", lambda: self.song, curve)]
+        return d
+
+    def _setup(self, *tracks):
+        self.song = TimelineSong([MockTrack(20 + i, n, devices=[d] if d else [MockDevice("Compressor", latency=64)])
+                                  for i, (n, d) in enumerate(tracks)])
+        surf = self.surface(self.song)
+        res = self.rpc({"cmd": "auto_insert", "with_start": True, "auto_ping": False, "mode": 0, "bypass": 0,
+                        "sr": 48000})
+        self.assertTrue(res["ok"])
+        surf.pump()
+        self.song.moves = []
+        return surf
+
+    def _run(self, surf, on_step=None):
+        """Pings everything; returns {track name: playhead position its ping started at}."""
+        at = {}
+        res = self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        self.assertTrue(res["busy"])
+        while surf._scheduled:
+            surf._scheduled.pop(0)()
+            if on_step is not None:
+                on_step()
+            for t in self.song.tracks:
+                for d in listeners(t):
+                    if pval(d, "Ping / Ping All") > 0.5:
+                        at.setdefault(t.name, self.song.current_song_time)
+        return at
+
+    def test_pings_where_the_filter_is_open_and_goes_back(self):
+        surf = self._setup(("Keys", self._filter(lambda t: 0.9 if 80 <= t < 100 else 0.05)), ("Plain", None))
+        at = self._run(surf)
+        self.assertTrue(80 <= at["Keys"] < 100, at)
+        self.assertEqual(at["Plain"], 10.0)
+        self.assertEqual((self.song.current_song_time, self.song.start_time), (10.0, 4.0))
+        self.assertFalse(surf._is_pinging)
+
+    def test_high_pass_opens_downwards_and_unknown_types_are_left_alone(self):
+        surf = self._setup(("HP", self._filter(lambda t: 0.05 if t > 200 else 0.95, kind="Highpass")),
+                           ("Band", self._filter(lambda t: t / 240.0, kind="Bandpass")))
+        at = self._run(surf)
+        self.assertGreater(at["HP"], 200)
+        self.assertEqual(at["Band"], 10.0)
+
+    def test_playhead_stays_without_automation_or_when_already_open(self):
+        for dev, looks in ((None, False), (self._filter(lambda t: 0.8), True)):
+            surf = self._setup(("T", dev))
+            self.assertEqual(self._run(surf), {"T": 10.0})
+            self.assertEqual(bool(self.song.moves), looks)
+            self.assertEqual(self.song.current_song_time, 10.0)
+            surf.disconnect()
+
+    def test_macro_moves_a_filter_inside_a_rack(self):
+        inner = self._filter(lambda t: 0.9 if t > 120 else 0.1)
+        inner.parameters[-1].automation_state = 0
+        rack = MockDevice("Rack", chains=[MockChain("A", [inner])])
+        rack.parameters.append(AutoParam("Macro 1", lambda: self.song, lambda t: 0.5))
+        self.assertGreater(self._run(self._setup(("R", rack)))["R"], 120)
+
+    def test_switched_effect_is_measured_in_its_usual_state(self):
+        def fx(curve):
+            d = MockDevice("Limiter")
+            d.parameters = [AutoParam("Device On", lambda: self.song, curve)]
+            return d
+        at = self._run(self._setup(("MostlyOn", fx(lambda t: 1.0 if t > 60 else 0.0)),
+                                   ("MostlyOff", fx(lambda t: 1.0 if t > 200 else 0.0))))
+        self.assertGreater(at["MostlyOn"], 60)
+        self.assertEqual(at["MostlyOff"], 10.0)
+
+    def test_automated_bypass_is_avoided_and_not_applied(self):
+        surf = self._setup(("Plain", None), ("Keys", self._filter(lambda t: 0.9 if t > 100 else 0.05)))
+        ctl = [d for d in self.song.master_track.devices if d.name == "PDCFixer Control"][0]
+        ctl.parameters.append(AutoParam("Bypass", lambda: self.song, lambda t: 0.0 if t < 12 or t > 180 else 1.0))
+        answers = []
+
+        def control_reports():  # the Control follows its automation wherever the playhead is
+            if surf._is_pinging:  # ... and its reports can come late, when tracks are already being pinged
+                byp = 1 if self.song.current_song_time == 10.0 else int(param(ctl, "Bypass").value)
+                answers.append(self.rpc({"cmd": "set_bypass", "mode": 0, "bypass": byp}))
+                self.assertEqual(surf._auto_state, (0, 0))
+                for t in self.song.tracks:
+                    self.assertNotEqual(pval(listeners(t)[-1], "Role"), constants.ROLE_BYPASS)
+        at = self._run(surf, control_reports)
+        self.assertGreater(at["Keys"], 180)
+        self.assertTrue(answers and all(a["ok"] and a["busy"] for a in answers))
+        # Its last word was "on" and the report that it's off again got lost: the switch itself counts
+        self.rpc({"cmd": "set_bypass", "mode": 1, "bypass": 1})
+        self.assertEqual(surf._auto_state, (0, 0))
+        surf._spot_guard_until = 0.0
+        surf.update_display()
+        self.assertEqual(surf._auto_state, (1, 0))
+        # No switch to read (Control inside a rack): its last word counts
+        ctl.parameters.pop()
+        surf._spot_guard_until = time.time() + 60.0
+        self.rpc({"cmd": "set_bypass", "mode": 0, "bypass": 1})
+        surf._spot_guard_until = 0.0
+        surf.update_display()
+        self.assertEqual(surf._auto_state, (0, 1))
+
+    def test_stop_and_play_during_the_search(self):
+        surf = self._setup(("Keys", self._filter(lambda t: 0.9 if t > 100 else 0.05)))
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        for _ in range(6):
+            surf._scheduled.pop(0)()
+        self.assertNotEqual(self.song.current_song_time, 10.0)
+        self.assertFalse(self.rpc({"cmd": "stop"})["busy"])
+        self.assertEqual((self.song.current_song_time, self.song.start_time), (10.0, 4.0))
+        surf.pump()
+        self.assertEqual(self.song.current_song_time, 10.0)
+
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        for _ in range(6):
+            surf._scheduled.pop(0)()
+        self.song.is_playing = True  # the user pressed play: no jumping around under them
+        here, n = self.song.current_song_time, len(self.song.moves)
+        surf.pump()
+        self.assertEqual((self.song.current_song_time, len(self.song.moves)), (here, n))
+        self.assertFalse(surf._is_pinging)
+
+    def test_phase_fix_is_measured_at_the_playhead(self):
+        surf = self._setup(("Keys", self._filter(lambda t: 0.9 if t > 100 else 0.05)))
+        param(listeners(self.song.tracks[0])[-1], "Phase Fix").value = 1.0
+        self.assertEqual(self._run(surf), {"Keys": 10.0})
+
+    def test_choose_shares_positions(self):
+        # 1 is best for A and nearly for B; B alone would have taken 2
+        self.assertEqual(spots.choose([[0, 2, 0], [0, 1.9, 2]], [True] * 3), [1, 1])
+        self.assertEqual(spots.choose([[0, 2, 1]], [True, False, True]), [2])
+        self.assertEqual(spots.choose([[1.9, 2, 1]], [True] * 3), [0])
+        self.assertEqual(spots.positions(0), [])
+
+
 class RemoteScriptTests(SurfaceCase):
     def test_portless_ipc_auto_insert_and_scan(self):
         surf = self.surface()
@@ -428,6 +612,77 @@ class RemoteScriptTests(SurfaceCase):
         self.assertEqual(pval(listeners(kick)[-1], "Mode"), 0.0)
         self.assertEqual(timing.closest_bar_delay(512, 120.0, 48000.0, 4, 4), 95488)
 
+    def synced_pan(self, shown):
+        pan = MockDevice("Auto Pan", class_name="AutoPan", params={"Amount": 1.0, "LFO Type": 1.0, "Sync Rate": 0.5})
+        param(pan, "Sync Rate").str_for_value = lambda _v: shown
+        return pan
+
+    def test_max_latency_follows_long_lfo_cycles(self):
+        for shown, tempo, grid, total, warns in (
+                ("1/4", 120.0, 0.5, 96000, False), ("1 Bar", 120.0, 0.5, 96000, False),
+                ("2 Bars", 120.0, 0.75, 192000, False), ("2", 120.0, 0.75, 192000, False),
+                ("4 Bars", 200.0, 1.0, 230400, False),    # 4 bars fit the delay buffer at 200 BPM
+                ("4 Bars", 120.0, 1.0, 96000, True),      # not at 120: one bar and a warning
+                ("8 Bars", 120.0, 0.5, 96000, True)):
+            song, _kick, bass = kick_bass_song(lambda k, s=shown: [
+                MockDevice("Serum", dev_type=1), MockDevice("Pro-Q 3", latency=512), self.synced_pan(s)])
+            song.tempo = tempo
+            self.surface(song)
+            self.insert()
+            res = self.scan(mode=1)
+            sync = by_pos(bass, 1.0)[0]
+            self.assertEqual((shown, pval(sync, "Grid"), res["maxLat"]), (shown, grid, total))
+            self.assertEqual(any("only snapped to one bar" in w for w in res["warnings"]), warns, shown)
+            self.assertFalse(any("can't be snapped" in w for w in res["warnings"]), shown)
+            self.scan(mode=0)
+            self.assertEqual((pval(sync, "Mode"), pval(sync, "Grid")), (0.0, 0.5))
+            self._surf.disconnect()
+
+    def test_auto_pan_tremolo_modes(self):  # names as Live 12.4 shows them
+        def device(mode, synced="2", sixteenth="16  / 16", amount=0.5):
+            pan = MockDevice("Auto Pan-Tremolo", class_name="AutoPan2", params={
+                "Mode": 0.0, "LFO Amount": amount, "LFO Mode": 0.4, "LFO Synced": 0.9, "LFO 16th": 0.9, "LFO Freq": 0.5})
+            for name, shown in (("LFO Mode", mode), ("LFO Synced", synced), ("LFO 16th", sixteenth)):
+                param(pan, name).str_for_value = lambda _v, s=shown: s
+            return pan
+        for args, synced, bars in (
+                (("Synced",), True, 2), (("Synced", "1/16"), True, 1), (("Synced", "8"), True, 8),
+                (("Triplet", "1/8"), True, 1), (("Triplet", "4"), True, 8), (("Dotted", "1/4"), True, 3),
+                (("16th", "2", "16  / 16"), True, 1), (("16th", "2", "3  / 16"), True, 3),
+                (("Frequency",), False, 1), (("Time",), False, 1)):
+            dev = device(*args)
+            self.assertEqual((args, sidechain._is_synced_ducker(dev), sidechain._cycle_bars(dev)), (args, synced, bars))
+        self.assertFalse(sidechain._is_synced_ducker(device("Synced", amount=0.0)))
+        song, _kick, bass = kick_bass_song(lambda k: [
+            MockDevice("Serum", dev_type=1), MockDevice("Pro-Q 3", latency=512), device("Synced")])
+        self.surface(song)
+        self.insert()
+        self.assertEqual(self.scan(mode=1)["maxLat"], 192000)
+        self.assertEqual(pval(by_pos(bass, 1.0)[0], "Grid"), 0.75)
+
+    def test_bar_wrap_mirrors_the_plugin(self):  # same numbers as test_core.cpp
+        w = timing.closest_bar_delay
+        self.assertEqual(w(2048, 120.0, 48000.0, bars=2), 192000 - 2048)
+        self.assertEqual(w(192000, 120.0, 48000.0, bars=2), 0)
+        self.assertEqual(w(96000, 120.0, 48000.0, bars=2), 96000)
+        self.assertEqual(w(2048, 120.0, 48000.0, bars=4), 93952)
+        self.assertEqual(w(2048, 174.0, 44100.0, bars=4), 243310 - 2048)
+
+    def test_state_sent_without_a_window(self):
+        surf = self.surface()
+        now = time.time() * 1000
+        self.rpc({"cmd": "scan", "mode": 1, "bypass": 1, "ts": now - 3600 * 1000})  # left over from another session
+        self.assertIsNone(surf._auto_state)
+        self.rpc({"cmd": "scan", "mode": 1, "bypass": 1, "ts": now})
+        self.assertEqual(surf._auto_state, (1, 1))
+
+    def test_two_controls_are_warned_about(self):
+        song, _kick, bass = kick_bass_song(lambda k: [MockDevice("Serum", dev_type=1)])
+        self.surface(song)
+        self.assertFalse(any("More than one" in w for w in self.scan()["warnings"]))
+        bass.devices.append(MockDevice("PDCFixer Control"))
+        self.assertTrue(any("More than one" in w for w in self.scan()["warnings"]))
+
     def test_master_sync_point_stays_in_playhead_sync(self):
         song, kick, bass = kick_bass_song(lambda k: [MockDevice("Serum", dev_type=1)])
         song.master_track.devices = [MockDevice("Pro-L 2", latency=300), MockDevice("LFOTool"),
@@ -524,6 +779,83 @@ class RemoteScriptTests(SurfaceCase):
         ping = self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
         self.assertIn("keep Live's timing", ping["status"])
         surf.pump()
+
+    def phase_song(self):
+        song, kick, bass = kick_bass_song(lambda k: [
+            MockDevice("Serum", dev_type=1),
+            MockDevice("Compressor", class_name="CompressorDevice", sc_source=k),
+        ], kick_devices=[MockDevice("Simpler", dev_type=1), MockDevice("Tape", latency=100)])
+        surf = self.surface(song)
+        self.insert(with_start=True)
+        return surf, song, kick, bass
+
+    def test_phase_fix_measures_its_track_twice_and_nothing_else(self):
+        surf, song, kick, _bass = self.phase_song()
+        end = listeners(kick)[-1]
+        pinged = []
+        orig = surf._run_next_ping_step
+
+        def step():
+            if surf._ping_devices and surf._ping_stage == 0:
+                pinged.append(surf._ping_devices[0][0])
+            orig()
+
+        surf._run_next_ping_step = step
+        surf._probe_begin = lambda: self.fail("measuring one track must not start the sidechain probe")
+        tid = layout._obj_key(kick)
+        res = self.rpc({"cmd": "set_phase_fix", "track_id": tid, "on": True, "mode": 0, "bypass": 0})
+        self.assertTrue(res["busy"])
+        self.assertEqual(pval(end, "Phase Fix"), 1.0)
+        self.assertFalse(self.rpc({"cmd": "set_phase_fix", "track_id": tid, "on": False})["ok"])  # still measuring
+        surf.pump()
+        self.assertEqual(pinged, [end, end])
+        rows = dict((r["name"].split("  ")[0], r) for r in self.scan()["rows"])
+        self.assertTrue(rows["Kick"]["phaseFix"])
+        self.assertNotIn("phaseFix", rows["Bass"])
+        # Off again: no new ping needed
+        self.assertTrue(self.rpc({"cmd": "set_phase_fix", "track_id": tid, "on": False})["ok"])
+        self.assertEqual(pval(end, "Phase Fix"), 0.0)
+        self.assertFalse(surf._is_pinging)
+
+    def test_phase_fix_is_not_for_the_main_and_warns_about_automation(self):
+        surf, song, kick, _bass = self.phase_song()
+        main_end = listeners(song.master_track)[-1]
+        res = self.rpc({"cmd": "set_phase_fix", "track_id": layout._obj_key(song.master_track), "on": True})
+        self.assertIn("Main", res["status"])
+        self.assertEqual(pval(main_end, "Phase Fix"), 0.0)
+        self.assertFalse(surf._is_pinging)
+        # one that is already on (older set) can be switched off
+        param(main_end, "Phase Fix").value = 1.0
+        self.assertTrue(self.rpc({"cmd": "set_phase_fix", "track_id": layout._obj_key(song.master_track), "on": False})["ok"])
+        self.assertEqual(pval(main_end, "Phase Fix"), 0.0)
+
+        cutoff = MockParam("Frequency", 0.0, 1.0, 0.5)
+        cutoff.automation_state = 1
+        tape = [d for d in kick.devices if d.name == "Tape"][0]
+        tape.parameters = list(tape.parameters) + [cutoff]
+        self.assertFalse(any("automated" in w for w in self.scan()["warnings"]))
+        param(listeners(kick)[-1], "Phase Fix").value = 1.0
+        self.assertTrue(any("'Tape' is automated" in w for w in self.scan()["warnings"]))
+
+    def test_phase_fix_delay_counts_as_track_latency(self):
+        _surf, _song, kick, bass = self.phase_song()
+        end = listeners(kick)[-1]
+        # hidden 2000 smp + 900 smp the phase filter adds: over the ping limit alone, fine with Phase Fix on
+        param(end, "Measured Latency").value = (100.0 + 2900.0) / constants.MAX_MANUAL_LAT
+        self.assertTrue(any("ignored" in w for w in self.scan()["warnings"]))
+        param(end, "Phase Fix").value = 1.0
+        self.assertFalse(any("ignored" in w for w in self.scan()["warnings"]))
+        self.assertEqual(psamples(by_pos(bass, 1.0)[0], "Align Delay"), 3000)
+
+    def test_phase_fix_needs_a_listener_that_has_it(self):
+        _surf, _song, kick, _bass = self.phase_song()
+        end = listeners(kick)[-1]
+        end.parameters = [p for p in end.parameters if p.name != "Phase Fix"]  # set saved before v0.4.2
+        res = self.rpc({"cmd": "set_phase_fix", "track_id": layout._obj_key(kick), "on": True})
+        self.assertIn("AUTO ADD LISTENERS", res["status"])
+        self.insert()
+        self.assertNotIn(end, kick.devices)
+        self.assertEqual(pval(by_pos(kick, 0.0)[0], "Phase Fix"), 0.0)
 
     def test_instrument_rack_with_reverb_before_start_is_still_pinged(self):
         rack = MockDevice("Drum Rack", dev_type=1, class_name="DrumGroupDevice", latency=131, chains=[

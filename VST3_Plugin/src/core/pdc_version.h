@@ -4,7 +4,7 @@
 // every listener's "Listener Version" parameter and, via CMakeLists.txt (which reads this line), the macOS
 // bundle Info.plist. Bump it together with the Remote Script's VERSION (Remote_Script/PDCFixer/constants.py)
 // and CHANGELOG.md.
-#define PDCFIXER_VERSION_STR "0.4.1"
+#define PDCFIXER_VERSION_STR "0.4.2"
 
 namespace PdcFixer {
 

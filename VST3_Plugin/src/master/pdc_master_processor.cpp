@@ -11,8 +11,19 @@
 
 namespace PdcFixer {
 
-PdcMasterProcessor::PdcMasterProcessor() {
+static std::atomic<uint32_t> gMasterSerial{0};
+
+PdcMasterProcessor::PdcMasterProcessor() : serial_(++gMasterSerial) {
     setControllerClass(kMasterControllerUID);
+}
+
+PdcMasterProcessor::~PdcMasterProcessor() {
+    PdcHub::instance().releaseMaster(serial_);
+}
+
+Steinberg::tresult PLUGIN_API PdcMasterProcessor::setActive(Steinberg::TBool state) {
+    if (!state) PdcHub::instance().releaseMaster(serial_);
+    return AudioEffect::setActive(state);
 }
 
 Steinberg::tresult PLUGIN_API PdcMasterProcessor::initialize(Steinberg::FUnknown* context) {
@@ -32,7 +43,8 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::setupProcessing(Steinberg::Vst
     recentBlockCount_ = 0;
     nullFade_ = 0.0f;
     lastNullL_ = lastNullR_ = 0.0f;
-    if (ring_) ring_->reset();
+    const uint32_t owner = PdcHub::instance().masterOwner();
+    if (ring_ && (owner == 0 || owner == serial_)) ring_->reset();
     return AudioEffect::setupProcessing(newSetup);
 }
 
@@ -82,6 +94,13 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::process(Steinberg::Vst::Proces
         sr = data.processContext->sampleRate;
     }
     auto& hub = PdcHub::instance();
+    if (!hub.ownsMaster(serial_, n, static_cast<int64_t>(sr * 0.5), seenMasterPos_, masterIdle_)) {
+        // A second PDCFixer Control: a plain wire. Two of them would each eat half of the null timeline.
+        nullFade_ = 0.0f;
+        if (outL != inL) std::memcpy(outL, inL, static_cast<size_t>(n) * sizeof(float));
+        if (outR != inR && outR != outL) std::memcpy(outR, inR, static_cast<size_t>(n) * sizeof(float));
+        return Steinberg::kResultOk;
+    }
     hub.clearNullIfStale();
     const uint64_t nullPos = hub.masterFreePos();  // this block's start on the null timeline
     const bool nullOn = hub.liveNullEnabled();

@@ -1,6 +1,6 @@
 from __future__ import absolute_import, division, unicode_literals
 
-from .constants import MAX_DELAY_SAMPLES, POS_END, POS_START, POS_SYNC
+from .constants import _GRID_FOR_BARS, MAX_DELAY_SAMPLES, POS_END, POS_START, POS_SYNC
 from .lom import (
     _dev_name, _device_latency, _is_pdc_listener, _obj_key, _rack_chains, _safe_str, _same,
     _sum_devices_latency,
@@ -51,8 +51,8 @@ class LatencyModel(object):
         self.probe_ids = {}   # device key -> Listener ID of its probed key's Chain End (saved on the Sync Point)
 
     # ---- graph helpers ---------------------------------------------------------
-    def _bar(self, latency):
-        return closest_bar_delay(latency, self.tempo, self.sr, self.sig_num, self.sig_den, MAX_DELAY_SAMPLES)
+    def _bar(self, latency, max_delay, bars):
+        return closest_bar_delay(latency, self.tempo, self.sr, self.sig_num, self.sig_den, max_delay, bars)
 
     def upstream(self, key):
         """All tracks whose audio flows into this track's input (recursive)."""
@@ -295,11 +295,20 @@ class LatencyModel(object):
                 is_master = bool(node.entry.get("isMaster", False))
                 bar_wrap = (self.mode == 1 and info["synced"] is not None and not is_master)
                 if bar_wrap:
-                    wrap = self._bar(run + info["synced"] + q)
-                    if q + wrap > MAX_DELAY_SAMPLES:
-                        wrap = 0
+                    cycle = info.get("bars", 1)
+                    bars = cycle if cycle in _GRID_FOR_BARS else 1
+                    wrap = self._bar(run + info["synced"] + q, MAX_DELAY_SAMPLES - q, bars)
+                    total = run + info["synced"] + q + wrap
                     bar = bar_samples(self.tempo, self.sr, self.sig_num, self.sig_den)
-                    if record and bar and (run + info["synced"] + q + wrap) % bar:
+                    whole = bar_samples(self.tempo, self.sr, self.sig_num, self.sig_den, cycle)
+                    # (a multiple of the rounded bar can sit a sample off a multiple of the rounded cycle)
+                    if record and bar and total % bar == 0 and cycle > 1 and total % whole:
+                        self.warnings.append(
+                            "'%s' on '%s' repeats every %d bars: only snapped to one bar (%s)." % (
+                                _dev_name(tc_dev), _safe_str(getattr(node.track, "name", "")), cycle,
+                                "the cycle is longer than the delay buffer at this tempo" if bars > 1
+                                else "2- and 4-bar cycles can be snapped"))
+                    elif record and bar and total % bar and total % whole:
                         self.warnings.append(
                             "'%s' on '%s' can't be snapped: one bar is longer than the delay buffer at this tempo "
                             "and sample rate." % (_dev_name(tc_dev), _safe_str(getattr(node.track, "name", ""))))
@@ -334,6 +343,7 @@ class LatencyModel(object):
                         "pos": POS_SYNC, "manual": seg_lom,
                         "pre": max(0, run - seg_lom) + (info["synced"] or 0) if bar_wrap else 0,
                         "align": q, "mode": 1 if bar_wrap else 0,
+                        "grid": _GRID_FOR_BARS[bars] if bar_wrap else 0.5,
                         "probeKey": self.probe_ids.get(_obj_key(tc_dev), 0),
                     }
                 pads += delay

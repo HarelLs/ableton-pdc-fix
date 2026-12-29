@@ -4,7 +4,104 @@ using namespace pdc_test;
 
 // Live NULL bus tests.
 
+namespace {
+
+// V-3: a second PDCFixer Control is a plain wire while the first runs, and takes over when that one is gone.
+void runTwoControlsTest() {
+    auto& hub = PdcFixer::PdcHub::instance();
+    hub.resetAll();
+    constexpr int blk = 256;
+    auto make = [&]() {
+        auto p = std::make_unique<PdcFixer::PdcMasterProcessor>();
+        CHECK(p->initialize(nullptr) == Steinberg::kResultOk);
+        Steinberg::Vst::ProcessSetup ps{};
+        ps.processMode = Steinberg::Vst::kRealtime;
+        ps.symbolicSampleSize = Steinberg::Vst::kSample32;
+        ps.maxSamplesPerBlock = blk;
+        ps.sampleRate = 48000.0;
+        CHECK(p->setupProcessing(ps) == Steinberg::kResultOk);
+        CHECK(p->setActive(true) == Steinberg::kResultOk);
+        return p;
+    };
+    auto run = [&](PdcFixer::PdcMasterProcessor& p, std::vector<float>& in, std::vector<float>& out) {
+        out.assign(blk, -9.0f);
+        std::vector<float> r(blk, -9.0f);
+        float* ip[2] = {in.data(), in.data()};
+        float* op[2] = {out.data(), r.data()};
+        Steinberg::Vst::AudioBusBuffers ib{}, ob{};
+        ib.numChannels = ob.numChannels = 2;
+        ib.channelBuffers32 = ip;
+        ob.channelBuffers32 = op;
+        Steinberg::Vst::ProcessData pd{};
+        pd.processMode = Steinberg::Vst::kRealtime;
+        pd.symbolicSampleSize = Steinberg::Vst::kSample32;
+        pd.numSamples = blk;
+        pd.numInputs = pd.numOutputs = 1;
+        pd.inputs = &ib;
+        pd.outputs = &ob;
+        CHECK(p.process(pd) == Steinberg::kResultOk);
+        CHECK(std::memcmp(out.data(), r.data(), blk * sizeof(float)) == 0);
+    };
+    auto a = make();
+    auto b = make();
+    std::vector<float> in(blk, 0.25f), out;
+    hub.setLiveNullEnabled(true);
+    uint64_t pos = hub.masterFreePos();
+    for (int k = 0; k < 400; ++k) {  // > 2 s: a waiting Control must not lose patience while the owner runs
+        for (int i = 0; i < blk; ++i) hub.addLiveNullSample(pos + static_cast<uint64_t>(i), 0.5f, 0.5f);
+        run(*a, in, out);
+        CHECK(k == 0 || out[blk - 1] == 0.5f);  // the owner plays the whole residual
+        std::vector<float> chain = out, wire;
+        run(*b, chain, wire);
+        CHECK(std::memcmp(chain.data(), wire.data(), blk * sizeof(float)) == 0);
+        CHECK(hub.masterFreePos() == pos + blk);  // advanced once per callback, not twice
+        pos += blk;
+    }
+    // The owner's device is switched off without a word: the other one takes over within half a second
+    int blocks = 0;
+    while (hub.masterFreePos() == pos && blocks < 200) {
+        run(*b, in, out);
+        ++blocks;
+    }
+    CHECK(blocks > 10 && blocks * blk <= 24000 + 3 * blk);
+    // Deactivated properly: at once
+    CHECK(b->setActive(false) == Steinberg::kResultOk);
+    pos = hub.masterFreePos();
+    run(*a, in, out);
+    CHECK(hub.masterFreePos() == pos + blk);
+    // Removed: at once as well
+    a.reset();
+    CHECK(b->setActive(true) == Steinberg::kResultOk);
+    pos = hub.masterFreePos();
+    run(*b, in, out);
+    CHECK(hub.masterFreePos() == pos + blk);
+    hub.setLiveNullEnabled(false);
+    b.reset();
+    hub.resetAll();
+}
+
+// V-3: a window copied across a reset (sample-rate change) is dropped, never shown half and half.
+void runRingResetTest() {
+    auto ring = std::make_unique<PdcFixer::MasterSpectrumRing>();
+    std::vector<float> ones(512, 1.0f);
+    ring->pushStereoBlock(ones.data(), ones.data(), 512, 48000.0);
+    std::vector<float> f(4096), o(4096);
+    double sr = 0.0;
+    uint64_t wp = PdcFixer::MasterSpectrumRing::kForceRefresh;
+    CHECK(ring->copyWindow(f.data(), o.data(), 512, sr, wp) && f[0] == 1.0f && wp == 512);
+    CHECK(!ring->copyWindow(f.data(), o.data(), 512, sr, wp));  // nothing new
+    ring->reset();
+    CHECK(!ring->copyWindow(f.data(), o.data(), 512, sr, wp) && wp == 512);
+    ring->pushStereoBlock(ones.data(), ones.data(), 256, 96000.0);
+    CHECK(ring->copyWindow(f.data(), o.data(), 512, sr, wp) && sr == 96000.0);
+    CHECK(f[255] == 0.0f && f[256] == 1.0f);  // silence, then only audio at the new rate
+}
+
+} // namespace
+
 void runLiveNullTests() {
+    runTwoControlsTest();
+    runRingResetTest();
     auto& hub = PdcFixer::PdcHub::instance();
     hub.resetAll();
 

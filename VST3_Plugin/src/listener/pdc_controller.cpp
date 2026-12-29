@@ -36,8 +36,8 @@ Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown
     gridParam->appendString(STR16("Auto (Closest Bar)"));
     gridParam->appendString(STR16("Auto (Closest Bar)"));
     gridParam->appendString(STR16("Auto (Closest Bar)"));
-    gridParam->appendString(STR16("Auto (Closest Bar)"));
-    gridParam->appendString(STR16("Auto (Closest Bar)"));
+    gridParam->appendString(STR16("Auto (2 Bars)"));
+    gridParam->appendString(STR16("Auto (4 Bars)"));
     gridParam->setNormalized(0.5);
     parameters.addParameter(gridParam);
 
@@ -88,6 +88,11 @@ Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown
     parameters.addParameter(new Steinberg::Vst::RangeParameter(
         STR16("Listener Version"), kParamListenerVersion, STR16(""), 0.0, static_cast<double>(kMaxVersionCode),
         static_cast<double>(kVersionCode), kMaxVersionCode));
+    // Not "Phase Align": Remote Scripts up to v0.4.1 take any name containing "align" for Align Delay.
+    auto* phaseParam = new Steinberg::Vst::StringListParameter(STR16("Phase Fix"), kParamPhaseFix);
+    phaseParam->appendString(STR16("Off"));
+    phaseParam->appendString(STR16("On"));
+    parameters.addParameter(phaseParam);
 
     return Steinberg::kResultOk;
 }
@@ -223,6 +228,9 @@ Steinberg::tresult PLUGIN_API PdcFixerController::setComponentState(Steinberg::I
     }
     setParamNormalized(kParamListenerId, static_cast<double>(std::clamp<int>(lid, 0, kMaxListenerId)) / kMaxListenerId);
     setParamNormalized(kParamProbeKey, static_cast<double>(std::clamp<int>(key, 0, kMaxListenerId)) / kMaxListenerId);
+    Steinberg::int32 phaseFix = 0;
+    if (ver >= 6) (void)s.readInt32(phaseFix);
+    setParamNormalized(kParamPhaseFix, phaseFix ? 1.0 : 0.0);
     // never the version a set was saved with: always this build
     setParamNormalized(kParamListenerVersion, static_cast<double>(kVersionCode) / kMaxVersionCode);
     return Steinberg::kResultOk;

@@ -66,7 +66,7 @@
     ],
     [
       "Track list",
-      "Click a track to jump to it in Live. Click Latency to switch between samples and ms. PING: measured. LOM: reported by Live. VAR: frequency-dependent delay (compensates the bulk passband lag and warns on dispersion). ~: partial approximation (group FX or non-linear send). OLD: run Auto Add to update."
+      "Click a track to jump to it in Live. Click Latency to switch between samples and ms. PING: measured. LOM: reported by Live. VAR: some frequencies are later than others; click it to align them all (Phase Fix). FIX: all frequencies aligned, click to undo. ~: partial approximation (group FX or non-linear send). OLD: run Auto Add to update."
     ],
     [
       "ORIG / FIXED / DIFF & METERING MODE",

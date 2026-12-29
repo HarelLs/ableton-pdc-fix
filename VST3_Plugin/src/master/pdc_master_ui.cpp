@@ -91,6 +91,19 @@ std::string formatVarBandRange(int loHz, int hiHz, int mask) {
     return out.empty() ? std::string("freq-dep") : out;
 }
 
+// A PING row whose latency depends on frequency: shown as VAR, or FIX once Phase Fix aligns it (P1-4)
+bool rowIsVar(const TrackLatencyRow& r, PhaseState& state) {
+    state = PhaseState::None;
+    if (r.type != "PING" || r.channel < 1 || r.channel > PdcHub::kNumChannels) return false;
+    const auto& sl = PdcHub::instance().channel(r.channel);
+    state = static_cast<PhaseState>(sl.phaseState.load(std::memory_order_relaxed));
+    const int conf = sl.pingConfidence.load(std::memory_order_relaxed);
+    return (conf >= 0 && conf < 50) || state != PhaseState::None;
+}
+
+// Phase Fix lines tracks up with each other; the Main has nothing to line up with and would only delay everything.
+bool rowIsMain(const TrackLatencyRow& r) { return r.channel >= PdcHub::kNumChannels; }
+
 std::vector<std::string> wrapLogText(IDrawContext& ctx, const std::string& text,
                                      float maxW, float fontSize) {
     std::vector<std::string> lines;
@@ -163,6 +176,13 @@ void MasterUiController::start() {
     remote_.start();
     remote_.requestScan(model_.mode, model_.bypass);
     dirty_ = true;
+}
+
+void MasterUiController::postStateWithoutView() {
+    if (activeViews_ > 0) return;  // the running bridge sends the same state within its next scan
+    const double sr = ring_ ? ring_->sampleRate() : 0.0;
+    remote_.setSampleRate(sr);
+    remote_.postState(model_.mode, model_.bypass);
 }
 
 void MasterUiController::stop() {
@@ -444,13 +464,40 @@ bool MasterUiController::tick() {
                 snap.rows[i].samples != cachedSnap_.rows[i].samples ||
                 snap.rows[i].channel != cachedSnap_.rows[i].channel ||
                 snap.rows[i].listenerVersion != cachedSnap_.rows[i].listenerVersion ||
-                snap.rows[i].approxNull != cachedSnap_.rows[i].approxNull) {
+                snap.rows[i].approxNull != cachedSnap_.rows[i].approxNull ||
+                snap.rows[i].phaseFix != cachedSnap_.rows[i].phaseFix) {
                 needsRepaint = true;
                 break;
             }
         }
     }
     cachedSnap_ = snap;
+    if (pendingFixTrack_ != 0) {
+        // The click is done once the script reports the new setting and has finished measuring
+        bool waiting = false;
+        for (const auto& row : cachedSnap_.rows) {
+            if (row.trackId == pendingFixTrack_) waiting = cachedSnap_.busy || row.phaseFix != pendingFixOn_;
+        }
+        if (!waiting || std::chrono::steady_clock::now() >= pendingFixUntil_) {
+            pendingFixTrack_ = 0;
+            needsRepaint = true;
+        }
+    }
+    // VAR / FIX and their LOG text come straight from the listeners, not from the Remote Script's rows
+    uint64_t phaseSig = 1469598103934665603ull;
+    for (const auto& row : cachedSnap_.rows) {
+        if (row.channel < 1 || row.channel > PdcHub::kNumChannels) continue;
+        const auto& sl = PdcHub::instance().channel(row.channel);
+        const int conf = sl.pingConfidence.load(std::memory_order_relaxed);
+        for (int v : {row.channel, sl.phaseState.load(std::memory_order_relaxed),
+                      sl.phaseDelay.load(std::memory_order_relaxed), (conf >= 0 && conf < 50) ? 1 : 0}) {
+            phaseSig = (phaseSig ^ static_cast<uint64_t>(static_cast<uint32_t>(v))) * 1099511628211ull;
+        }
+    }
+    if (phaseSig != lastPhaseSig_) {
+        lastPhaseSig_ = phaseSig;
+        needsRepaint = true;
+    }
 
     const Layout lay = computeLayout();
     const int maxRows = static_cast<int>(cachedSnap_.rows.size());
@@ -744,6 +791,20 @@ bool MasterUiController::onMouseDown(float x, float y) {
             } else if (relX < dataW) {
                 const int rowIdx = scrollOffset_ + static_cast<int>(relY / 16.0f);
                 if (rowIdx >= 0 && rowIdx < static_cast<int>(cachedSnap_.rows.size())) {
+                    const auto& row = cachedSnap_.rows[static_cast<size_t>(rowIdx)];
+                    PhaseState ps = PhaseState::None;
+                    if (relX >= lay.colTrackW && !rowListenerOutdated(row)) {
+                        const bool canFix = row.phaseFix || (rowIsVar(row, ps) && !rowIsMain(row));
+                        if (canFix && !model_.bypass) {
+                            if (cachedSnap_.busy || pendingFixTrack_ != 0) break;  // still measuring
+                            pendingFixTrack_ = row.trackId;
+                            pendingFixOn_ = !row.phaseFix;
+                            pendingFixUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+                            remote_.requestPhaseFix(row.trackId, pendingFixOn_, model_.mode, model_.bypass);
+                            break;
+                        }
+                        if (rowIsVar(row, ps) || row.approxNull) break;  // the LOG explains the badge
+                    }
                     remote_.requestSelectTrack(cachedSnap_.rows[static_cast<size_t>(rowIdx)].trackId);
                 }
             }
@@ -1086,21 +1147,23 @@ void MasterUiController::paint(IDrawContext& ctx) {
             statusLine = lowMsg;
             statusCol = kColOrange;
         } else if (!cachedSnap_.busy) {
-            auto rowVarInfo = [&](const TrackLatencyRow& r, int& outDisp, int& outMask, int& outLo, int& outHi) {
-                if (r.type != "PING" || r.channel < 1 || r.channel > PdcHub::kNumChannels) return false;
+            auto rowVarInfo = [&](const TrackLatencyRow& r, bool hovered, int& outDisp, int& outMask, int& outLo,
+                                  int& outHi) {
+                PhaseState ps = PhaseState::None;
+                if (!rowIsVar(r, ps)) return false;
+                if (ps == PhaseState::Active && !hovered) return false;  // solved: nothing to report
                 const auto& sl = PdcHub::instance().channel(r.channel);
-                const int conf = sl.pingConfidence.load(std::memory_order_relaxed);
-                if (conf < 0 || conf >= 50) return false;
                 outDisp = sl.pingDispersion.load(std::memory_order_relaxed);
                 outMask = sl.pingVarBands.load(std::memory_order_relaxed);
                 outLo = sl.pingVarLoHz.load(std::memory_order_relaxed);
                 outHi = sl.pingVarHiHz.load(std::memory_order_relaxed);
                 return true;
             };
+            bool fixedHover = false;
             int varCount = 0, firstIdx = -1, disp = 0, mask = 0, loHz = 0, hiHz = 0;
             for (int idx = 0; idx < static_cast<int>(cachedSnap_.rows.size()); ++idx) {
                 int d = 0, m = 0, l = 0, h = 0;
-                if (rowVarInfo(cachedSnap_.rows[static_cast<size_t>(idx)], d, m, l, h)) {
+                if (rowVarInfo(cachedSnap_.rows[static_cast<size_t>(idx)], idx == hoveredRow_, d, m, l, h)) {
                     ++varCount;
                     if (firstIdx < 0 || idx == hoveredRow_) {
                         firstIdx = idx;
@@ -1111,14 +1174,39 @@ void MasterUiController::paint(IDrawContext& ctx) {
                     }
                 }
             }
-            if (varCount > 0 && (cachedSnap_.connected || hoveredRow_ == firstIdx)) {
+            const TrackLatencyRow* hov = (hoveredRow_ >= 0 && hoveredRow_ < static_cast<int>(cachedSnap_.rows.size()))
+                                             ? &cachedSnap_.rows[static_cast<size_t>(hoveredRow_)] : nullptr;
+            PhaseState hovState = PhaseState::None;
+            const bool hovVar = hov && rowIsVar(*hov, hovState);
+            if (hov && !hovVar && !rowListenerOutdated(*hov) && (hov->phaseFix || hov->approxNull)) {
+                if (hov->phaseFix) {
+                    statusLine = hov->name + ": Phase Fix is on, but all frequencies are already aligned. Click FIX to switch it off.";
+                } else {
+                    statusLine = hov->name + ": timing is fixed. ~ = NULL / DIFF can't show it exactly (it feeds a reverb / delay return, or a group with effects).";
+                }
+                statusCol = kColTextDim;
+            } else if (varCount > 0 && (cachedSnap_.connected || hoveredRow_ == firstIdx)) {
                 if (varCount == 1 || hoveredRow_ == firstIdx) {
-                    statusLine = cachedSnap_.rows[static_cast<size_t>(firstIdx)].name + ": bulk fixed; " +
-                                 formatVarBandRange(loHz, hiHz, mask) + " +" + std::to_string(disp) + " smp";
+                    const auto& vr = cachedSnap_.rows[static_cast<size_t>(firstIdx)];
+                    PhaseState ps = PhaseState::None;
+                    rowIsVar(vr, ps);
+                    const int pd = PdcHub::instance().channel(vr.channel).phaseDelay.load(std::memory_order_relaxed);
+                    const std::string cost = "(+" + formatLat(pd, sampleRate_) + ")";
+                    if (ps == PhaseState::Active) {
+                        statusLine = vr.name + ": all frequencies aligned " + cost + ". Click FIX to undo.";
+                    } else {
+                        statusLine = vr.name + ": bulk fixed; " + formatVarBandRange(loHz, hiHz, mask) + " +" +
+                                     std::to_string(disp) + " smp";
+                        if (ps == PhaseState::Available && rowIsMain(vr)) statusLine += ". Fine on the Main: every track gets the same";
+                        else if (ps == PhaseState::Available) statusLine += ". Click VAR to align it " + cost;
+                        if (ps == PhaseState::Unusable) statusLine += ". Too long or distorted to align fully";
+                        if (ps == PhaseState::Moving) statusLine += ". Keeps moving (modulation): can't align fully";
+                    }
+                    fixedHover = ps == PhaseState::Active;
                 } else {
                     statusLine = std::to_string(varCount) + " VAR tracks: freq-dep phase (hover row)";
                 }
-                statusCol = kColOrange;
+                statusCol = fixedHover ? kColBlue : kColOrange;
             }
         }
         std::snprintf(statsBuf, sizeof(statsBuf), "On: %d (%dP)  Miss: %d  Max: %s",
@@ -1219,17 +1307,19 @@ void MasterUiController::paint(IDrawContext& ctx) {
             ctx.drawLine(lay.table.x, ry + 15.5f, lay.table.x + dataW, ry + 15.5f, kColGridLine, 1.0f);
             ctx.drawText(row.name,                            lay.table.x + 4.f,                          ry, lay.colTrackW - 4.f, 16.f, 7.3f, false, rFg, TextAlign::Left);
             const bool oldListener = rowListenerOutdated(row);  // AUTO ADD LISTENERS upgrades them
-            bool varLatency = false;
-            if (!oldListener && row.type == "PING" && row.channel >= 1 && row.channel <= PdcHub::kNumChannels) {
-                const int conf = PdcHub::instance().channel(row.channel).pingConfidence.load(std::memory_order_relaxed);
-                varLatency = (conf >= 0 && conf < 50);
-            }
+            PhaseState phase = PhaseState::None;
+            const bool isVar = !oldListener && rowIsVar(row, phase);
+            const bool phaseFixed = isVar && phase == PhaseState::Active;
+            const bool varLatency = isVar && !phaseFixed;
             const bool approx = !oldListener && !varLatency && row.approxNull;
-            const std::string typeText = oldListener ? std::string("OLD")
+            const bool fixIdle = !oldListener && !isVar && row.phaseFix;  // on, with nothing to correct
+            const std::string typeText = (pendingFixTrack_ != 0 && row.trackId == pendingFixTrack_) ? std::string("...")
+                                       : oldListener ? std::string("OLD")
                                        : (varLatency ? std::string("VAR")
-                                                     : (approx ? (row.type + "~") : row.type));
+                                                     : ((phaseFixed || fixIdle ? std::string("FIX") : row.type) + (approx ? "~" : "")));
             ctx.drawText(typeText, lay.table.x + lay.colTrackW, ry, lay.colTypeW, 16.f, 7.3f,
-                         false, (oldListener || varLatency || approx) ? kColOrange : rFg, TextAlign::Left);
+                         false, (oldListener || varLatency) ? kColOrange
+                                : (phaseFixed ? kColBlue : (fixIdle ? kColTextDim : (approx ? kColOrange : rFg))), TextAlign::Left);
             ctx.drawText(formatLat(row.samples, sampleRate_), lay.table.x + lay.colTrackW + lay.colTypeW, ry, lay.colLatW - 2.f,   16.f, 7.3f, false, rFg, TextAlign::Left);
         }
 

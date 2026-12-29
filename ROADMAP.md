@@ -1,6 +1,6 @@
 # PDCFixer roadmap: where it stands and what is still open
 
-State at v0.4.1. Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
+State at v0.4.2. Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
 planned fix and, where it applies, the test that will prove it. "Oracle test" means the simulated-host test in
 `VST3_Plugin/tests/vst3/test_null_oracle.cpp`, which compares the plug-in sample by sample against an independent model
 of Live's compensation.
@@ -17,7 +17,7 @@ of Live's compensation.
 | Pan, split-stereo pan, crossfader A/B, group fader and pan in NULL | Fixed | |
 | Fader / mute / pan moves while running | Fixed | Live listeners, about 35 ms |
 | Latency churn (host restarts plug-in on each change) | Fixed | Settle time, playback cooldown, 1-smp jitter guard |
-| Frequency-dependent latency (minimum-phase, oversampling) | Bulk latency fixed; dispersed band shown (`VAR`) | Shows `VAR` + affected freq range in `LOG` (P1-4) |
+| Frequency-dependent latency (minimum-phase, oversampling) | Fixed (opt-in per track: `Phase Fix`) | `VAR` until clicked, then `FIX`; moving or heavily distorted chains keep the bulk fix (P1-4) |
 | Send / return contribution in NULL | Linear sends fixed; non-linear flagged | P0-2 (wet-path tap open) |
 | Devices on a group bus in NULL | Approximate marker (`~`) + warning | P0-3 (group output null open) |
 | Host skips `process()` calls (suspended plug-ins) | Fixed (oracle test) | P0-5 |
@@ -28,14 +28,25 @@ of Live's compensation.
 
 ## Open from the v0.4.1 review
 
-**V-1 Long LFO cycles.** `MAX LATENCY` wraps to one bar, so a 2- or 4-bar ducker shape can still be a whole number of
-bars off. Where one bar doesn't fit `kMaxDelaySamples` (high sample rate, slow tempo) nothing is snapped.
+**V-1 Long LFO cycles — Fixed where Live shows the length.** `MAX LATENCY` wraps to 2 or 4 bars when the synced
+device's rate reads as that many bars and the wrap fits `kMaxDelaySamples` (4 bars need about 176 BPM at 48 kHz),
+otherwise to one bar with a warning. Checked in Live 12.4.17 with Auto Pan-Tremolo at 2 bars (`LFO Mode` "Synced",
+`LFO Synced` "2"). Still open: third-party duckers don't show their pattern length to Live, and the names of the
+triplet / dotted / 16th modes are assumed.
 
-**V-2 Control window closed.** Automating `Bypass` / `Delay Mode`, or opening a set, reaches the Remote Script only once
-the Control window has been opened.
+**V-2 Control window closed — Fixed.** The Control's controller posts `Bypass` / `Delay Mode` itself once the host
+plays audio (`PdcMasterController::pollPendingState`). Checked in Live 12.4.17: an automated `Bypass` reaches every listener. Still to try: the same with the window closed.
 
-**V-3 Analyzer edge cases.** A sample-rate change can tear one analyzer frame; two `PDCFixer Control` instances share one
-ring. Auto Filter's and Auto Pan's sync switches are matched by parameter name and need checking inside Live.
+**V-4 Automated effects — Partly.** Switching a device off keeps its latency in Live 12.4.17 (Limiter in a rack: `latency_in_samples`
+and the ping both stay at 131 smp), so on/off automation moves nothing in time for latency that is reported. `PING ALL` measures a track with automated
+effects where they are most open (`spots.py`); third-party filters whose type can't be read, and automation in Session
+clips, are not searched. Still open: a
+plug-in whose *hidden* latency goes away when it is off (measure both states, report the longer one, make up the
+difference in the Chain End), and `Phase Fix` on automated filters (only warned about).
+
+**V-3 Analyzer edge cases — Fixed, one check left.** Frames copied across a sample-rate reset are dropped; only one
+`PDCFixer Control` owns the null timeline and the analyzer (`PdcHub::ownsMaster`). Still open: Auto Filter's and Auto
+Pan's sync switches are matched by parameter name and need checking inside Live.
 
 ## Release and distribution
 
@@ -55,9 +66,9 @@ not been checked on a second Mac.
 
 ## P0: make NULL / DIFF correct for real mixes
 
-**P0-2 Sends and returns (partial).** Linear gain/EQ returns now include the send gain and the return's own `nullDelay` in `PdcHub::ChannelSlot::sendRoutes_` (supporting `Sends Only` too), non-linear/time-based return sends flag the track (`~` + warning `"send path not nulled"`), and Return-to-audio loops with active sends are warned about (Ableton disables PDC on that loop). Still open: (c) tap the return's input listener to null the real wet/filtered path (shelving EQ / reverb / compressor).
+**P0-2 Sends and returns (partial).** Linear gain/EQ returns now include the send gain and the return's own `nullDelay` in `PdcHub::ChannelSlot::sendRoutes_` (supporting `Sends Only` too), non-linear/time-based return sends flag the track (`~` + warning `"send path not nulled"`), and Return-to-audio loops with active sends are warned about (Ableton disables PDC on that loop). Still open: (c) null the real wet/filtered path (shelving EQ / reverb / compressor). A tap at the return's input is not enough: the residual would have to pass through a second copy of the return's effects.
 
-**P0-3 Devices on group tracks (flagged).** Tracks with unreported latency inside a group holding enabled non-transparent audio FX (and those group rows) are flagged approximate (`~` badge + warning in `LOG`) while transparent/Utility groups remain exact. Longer term: null the group output instead of its children.
+**P0-3 Devices on group tracks (flagged).** Tracks with unreported latency inside a group holding enabled non-transparent audio FX (and those group rows) are flagged approximate (`~` badge + warning in `LOG`) while transparent/Utility groups remain exact. Longer term: null the group output instead of its children (needs the group effects run a second time on the unfixed mix, like P0-2c).
 
 **P0-5 Host-skipped blocks — Fixed.** `PdcFixerProcessor` monitors `ProcessContext::continousTimeSamples` (`kContTimeValid`) for host-skipped callbacks and resets `unrepFilled_` in `setProcessing()`, verified in `test_null_oracle.cpp`.
 
@@ -69,21 +80,24 @@ that freeze, flatten and Export Audio use the same compensation as playback. Tes
 with a freeze-vs-live comparison and log `processMode`. If Live ignores the change offline, lock the solution during
 export.
 
-**P1-3 Track Delay, negative delay, External devices, Delay Compensation off (partial).** Live's `delay_compensation = False` and 0-latency `External Instrument` / `External Audio Effect` devices are now detected and warned about. Still open: verify in Live 12.x whether Track Delay is exposed anywhere in LOM and detect discrepancies via `PING ALL`.
+**P1-3 Track Delay, negative delay, External devices, Delay Compensation off (partial).** Live's `delay_compensation = False` and 0-latency `External Instrument` / `External Audio Effect` devices are now detected and warned about. Track Delay is not in the documented Live Object Model (Track and MixerDevice pages, checked 2026-12-29), and `PING ALL` measures inside a track, before the mixer's delay. Still open: detecting it would take a ping from each track to the Master.
 
-**P1-4 Frequency-dependent latency (bulk fixed + band display).** Minimum-phase filters and IIR oversamplers delay
-different frequencies by different amounts, so one integer cannot align every band identically
-([Pulp latency proof guide](https://www.generouscorp.com/pulp/guides/latency-proof.html)). `PingCorrelator` now
-compensates the bulk passband latency (`minBandLag`) instead of discarding the measurement, flags the track **`VAR`**,
-and displays the specific lagging frequency range (`120Hz–14kHz`) in `LOG`. Still open: optional per-band alignment
-override on `VAR` tracks.
+**P1-4 Frequency-dependent latency — Fixed (try it inside Live).** Minimum-phase filters and IIR oversamplers delay
+different frequencies by different amounts, so one integer cannot align every band
+([Pulp latency proof guide](https://www.generouscorp.com/pulp/guides/latency-proof.html)). Per-band delays were
+dropped: they notch the signal at every crossover. `Phase Fix` (click `VAR`) turns the phase the ping measured into one
+all-pass FIR instead (`PingCorrelator::designPhaseFir`, `phase_align.h`), verified in `test_core.cpp` and
+`test_ping_probe.cpp`. Limits: one filter for both channels (measured on L+R); steep phase below about 90 Hz is only
+followed as far as 1024 samples allow; chains whose two pings disagree are refused; a filter that is automated later is only warned about. Tried in Live 12.4.17
+(Rain Or Shine demo set) on 2026-12-29. A nearly closed filter (below about 60 Hz), or a closed one into a hard-working
+compressor, still falls back to the peak picker and can read its phase shift as latency: ping where filters are open.
 
 ## P2: limits and structure
 
 **P2-1 Limits.** `kMaxPingUnreported = 2048` smp rejects larger hidden latencies (for example a linear-phase EQ in a
 large FFT mode), and `kUnrepHistSize = 4096` and `kMaxNullDelay` bound the NULL timeline. Raise them with buffers
 allocated off the audio thread (the `DelayBufferService` pattern) and keep the Python and C++ mirrors in sync (see
-`AGENTS.md`). Test: oracle with 6000 and 20000 smp hidden latency.
+`AGENTS.md`). Test: oracle with 6000 and 20000 smp hidden latency. The limit is also what keeps an unrecognised 100% wet delay from being "compensated" away, so anything above it must be confirmed per track (like `Phase Fix`), never applied on its own.
 
 **P2-2 Pre FX keys and rack chains.** Still unfixable by pads because the tap precedes any device that could delay it.
 Plan: probe inside racks by loading a listener into the chain, then align at the rack output.
@@ -102,7 +116,7 @@ Plan: probe inside racks by loading a listener into the chain, then align at the
 2. P0-5.
 3. P0-2 and P0-3 (flag first, then model the send/return and group bus residuals).
 4. P1-1 and P1-3.
-5. R-3, P2 and P1-4.
+5. R-3 and P2.
 
 ## Sources
 

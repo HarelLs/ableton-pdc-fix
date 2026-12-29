@@ -392,6 +392,9 @@ bool parseRowObject(const std::string& s, size_t& i, TrackLatencyRow& row) {
         } else if (key == "approx") {
             bool b = false;
             if (parseBoolOrSkip(s, i, b)) row.approxNull = b;
+        } else if (key == "phaseFix") {
+            bool b = false;
+            if (parseBoolOrSkip(s, i, b)) row.phaseFix = b;
         } else if (key == "sends") {
             skipWs(s, i);
             if (i < s.size() && s[i] == '[') {
@@ -522,6 +525,17 @@ void RemoteBridgeClient::setDesiredState(int mode, int bypass) {
     desiredBypass_ = bypass;
 }
 
+bool RemoteBridgeClient::postState(int mode, int bypass) {
+    setDesiredState(mode, bypass);
+    if (running_.load(std::memory_order_relaxed)) return false;  // the worker owns req.json
+    const int sr = sampleRate_.load(std::memory_order_relaxed);
+    std::ostringstream os;
+    os << "{\"seq\":" << nextSeq_++ << ",\"ts\":" << currentEpochMs() << ",";
+    if (sr > 0) os << "\"sr\":" << sr << ",";
+    os << "\"cmd\":\"scan\",\"mode\":" << mode << ",\"bypass\":" << bypass << "}";
+    return atomicWriteText(reqPath_, os.str());
+}
+
 void RemoteBridgeClient::requestScan(int mode, int bypass) {
     setDesiredState(mode, bypass);
     std::ostringstream os;
@@ -565,6 +579,14 @@ void RemoteBridgeClient::requestSetBypass(int bypass, int mode) {
 void RemoteBridgeClient::requestSelectTrack(int64_t trackId) {
     std::ostringstream os;
     os << "{\"cmd\":\"select_track\",\"track_id\":" << trackId << "}";
+    enqueueCommand(os.str(), true);
+}
+
+void RemoteBridgeClient::requestPhaseFix(int64_t trackId, bool on, int mode, int bypass) {
+    setDesiredState(mode, bypass);
+    std::ostringstream os;
+    os << "{\"cmd\":\"set_phase_fix\",\"track_id\":" << trackId << ",\"on\":" << (on ? "true" : "false")
+       << ",\"mode\":" << mode << ",\"bypass\":" << bypass << "}";
     enqueueCommand(os.str(), true);
 }
 

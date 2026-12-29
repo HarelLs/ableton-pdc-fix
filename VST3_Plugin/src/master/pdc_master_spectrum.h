@@ -34,13 +34,18 @@ public:
         nullR_.fill(0.0f);
     }
 
+    // Host thread, audio stopped. The GUI may be copying a window right now: epoch_ is odd while the buffers are being
+    // cleared and different afterwards, so that copy is thrown away instead of showing half old, half new audio.
     void reset() {
+        epoch_.fetch_add(1, std::memory_order_acq_rel);
+        std::atomic_thread_fence(std::memory_order_release);
         mixL_.fill(0.0f);
         mixR_.fill(0.0f);
         nullL_.fill(0.0f);
         nullR_.fill(0.0f);
         writePos_.store(0, std::memory_order_release);
         bufferSize_.store(0, std::memory_order_relaxed);
+        epoch_.fetch_add(1, std::memory_order_release);
     }
 
     // Block API (audio thread): beginBlock() -> writeFrame(wp + i, ...) for each frame -> endBlock(wp + n, sr).
@@ -79,12 +84,13 @@ public:
         if (!fixedOut || !origOut || count <= 0 || static_cast<size_t>(count) >= kRingSize) {
             return false;
         }
+        const uint32_t epoch = epoch_.load(std::memory_order_acquire);
+        if (epoch & 1u) return false;
         const uint64_t wp = writePos_.load(std::memory_order_acquire);
         outSampleRate = sampleRate_.load(std::memory_order_relaxed);
         if (wp == 0 || wp == inOutLastWp) {
             return false; // no audio yet, or nothing new (callers force a refresh with kForceRefresh)
         }
-        inOutLastWp = wp;
 
         const uint64_t start = wp - static_cast<uint64_t>(count);
         for (int i = 0; i < count; ++i) {
@@ -94,6 +100,8 @@ public:
             fixedOut[i] = m;
             origOut[i] = m - n;
         }
+        if (!sameEpoch(epoch)) return false;
+        inOutLastWp = wp;
         return true;
     }
 
@@ -104,12 +112,13 @@ public:
         if (!outL || !outR || count <= 0 || static_cast<size_t>(count) >= kRingSize) {
             return false;
         }
+        const uint32_t epoch = epoch_.load(std::memory_order_acquire);
+        if (epoch & 1u) return false;
         const uint64_t wp = writePos_.load(std::memory_order_acquire);
         outSampleRate = sampleRate_.load(std::memory_order_relaxed);
         if (wp == 0 || wp == inOutLastWp) {
             return false;
         }
-        inOutLastWp = wp;
         const uint64_t start = wp - static_cast<uint64_t>(count);
         bool eq = true;
         for (int i = 0; i < count; ++i) {
@@ -128,6 +137,8 @@ public:
                 outR[i] = mixR_[idx];
             }
         }
+        if (!sameEpoch(epoch)) return false;
+        inOutLastWp = wp;
         outFixedEqualsOrig = eq;
         return true;
     }
@@ -149,6 +160,12 @@ public:
     int bufferSize() const { return bufferSize_.load(std::memory_order_relaxed); }
 
 private:
+    bool sameEpoch(uint32_t epoch) const {
+        std::atomic_thread_fence(std::memory_order_acquire);
+        return epoch_.load(std::memory_order_relaxed) == epoch;
+    }
+
+    std::atomic<uint32_t> epoch_{0};
     std::array<float, kRingSize> mixL_{};
     std::array<float, kRingSize> mixR_{};
     std::array<float, kRingSize> nullL_{};

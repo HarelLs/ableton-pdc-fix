@@ -1,6 +1,6 @@
 from __future__ import absolute_import, division, unicode_literals
 
-from .constants import MAX_VERSION_CODE
+from .constants import MAX_VERSION_CODE, VERSION_CODE
 from .lom import _safe_str
 
 
@@ -29,6 +29,8 @@ def _param_map(dev):
                 out["listenerId"] = p
             elif pn == "probe key":
                 out["probeKey"] = p
+            elif pn == "phase fix":
+                out["phaseFix"] = p
             elif pn == "listener version":
                 out["listenerVersion"] = p
             elif "manual" in pn:
@@ -97,9 +99,20 @@ def _listener_version(dev):
     return max(0, _param_samples(p, MAX_VERSION_CODE))
 
 
-# Listener state only the sidechain probe can rebuild: an upgraded listener takes it over from the one it replaces
+def _needs_upgrade(dev):
+    """True for a listener Live restored with an older parameter list although this build is running: before v0.3.2
+    without 'Listener Version', before v0.4.2 without 'Phase Fix'. Replacing it is the only way to get them."""
+    code = _listener_version(dev)
+    return code == 0 or (code == VERSION_CODE and "phaseFix" not in _param_map(dev))
+
+
+def _phase_fix_on(dev):
+    return _get_param_norm(_param_map(dev).get("phaseFix")) >= 0.5
+
+
+# Listener state no scan can rebuild: an upgraded listener takes it over from the one it replaces
 # (everything else is rewritten by the next scan).
-_CARRIED_PARAMS = ("listenerId", "probeKey")
+_CARRIED_PARAMS = ("listenerId", "probeKey", "phaseFix")
 
 
 def _listener_position(dev):

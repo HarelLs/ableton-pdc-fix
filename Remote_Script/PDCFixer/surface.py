@@ -8,7 +8,7 @@ import time
 
 from .constants import (
     AUTO_SOLVE_INTERVAL_S, LISTENER_NAME, MAX_CHANNELS, MAX_DELAY_SAMPLES, MAX_LISTENER_ID,
-    MAX_MANUAL_LAT, MAX_PING_UNREPORTED, MAX_PROBE_MASK, MAX_PROBE_ROUNDS, POS_END,
+    MAX_MANUAL_LAT, MAX_PHASE_DELAY, MAX_PING_UNREPORTED, MAX_PROBE_MASK, MAX_PROBE_ROUNDS, POS_END,
     POS_START, POS_SYNC, PROBE_ROUND_S, ROLE_BYPASS, ROLE_END, ROLE_START, TICK_S, VERSION,
     VERSION_CODE, _POS_NORM, _STANDARD_RATES, _version_str,
 )
@@ -16,20 +16,21 @@ from .ipc import _atomic_write_json, get_ipc_dir
 from .layout import _classify_listeners, _layout_track, _ping_eligible, _plan_track
 from .lom import (
     _dev_name, _device_latency, _is_midi_track_without_instrument, _is_pdc_listener,
-    _obj_key, _rack_chains, _safe_str, _same, _sum_devices_latency,
+    _is_pdc_master, _obj_key, _rack_chains, _safe_str, _same, _sum_devices_latency,
 )
 from .model import LatencyModel, _Node
 from .null_monitor import (
     _effective_mix_matrix, _group_has_nontransparent_devices, _null_delays, _send_null_routes,
 )
 from .params import (
-    _CARRIED_PARAMS, _get_param_norm, _listener_position, _listener_version, _param_map,
-    _param_samples, _set_param_norm, _set_samples,
+    _CARRIED_PARAMS, _get_param_norm, _listener_position, _listener_version, _needs_upgrade, _param_map,
+    _param_samples, _phase_fix_on, _set_param_norm, _set_samples,
 )
 from .sidechain import (
-    _collect_ext_keys, _output_bus, _probe_codes, _probe_decode, _probe_hidden_devices,
+    _automated_device, _collect_ext_keys, _cycle_bars, _device_class, _is_synced_ducker, _output_bus, _probe_codes, _probe_decode, _probe_hidden_devices,
     _probe_pick_device, _reaches_ext_out, _routing_source, _tc_info,
 )
+from .spots import SPOT_LOOK_TICKS, SPOT_SETTLE_TICKS, TrackSpots, choose, positions
 
 try:
     from _Framework.ControlSurface import ControlSurface
@@ -100,7 +101,16 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         self._ping_devices = []
         self._is_pinging = False
         self._ping_stage = 0
+        self._ping_probe_after = True  # False while only one track is measured for Phase Fix
         self._resume_playback = False
+        # PING ALL looks for the spot in the song where automation lets a ping through (see spots.py).
+        # _spot_home: (current_song_time, start_time) to put back while the playhead is away, else None
+        self._spot_search = None
+        self._spot_home = None
+        self._spot_beat = None
+        self._spot_active = False  # this PING ALL searched: the Control's reports wait until all of it is done
+        self._spot_guard_until = 0.0
+        self._spot_deferred = None
         self._last_model = None
         self._last_resp = {"ok": True, "seq": 0, "status": "Connected to Ableton Live. Ready.",
                            "maxLat": 0, "onCount": 0, "pingCount": 0, "missCount": 0, "busy": False, "rows": []}
@@ -121,6 +131,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
     def disconnect(self):
         self._is_inserting = False
         self._is_pinging = False
+        self._spot_restore()
         self._detach_mixer_listeners()
         for p in (self._req_path, self._resp_path, self._gains_path):
             try:
@@ -265,7 +276,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                     seq = int(req.get("seq", 0))
                 except Exception:
                     seq = 0
-                if seq != self._last_seq:
+                if seq != self._last_seq and not self._stale_request(req):
                     self._last_seq = seq
                     try:
                         sr = float(req.get("sr", 0) or 0)
@@ -273,9 +284,12 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                             self._sample_rate = sr
                     except Exception:
                         pass
-                    self._remember_auto_state(req)
                     try:
-                        resp = self._handle_request(req)
+                        if self._spot_defers(req):
+                            resp = dict(self._last_resp, ok=True, busy=self._is_pinging, status=self._status)
+                        else:
+                            self._remember_auto_state(req)
+                            resp = self._handle_request(req)
                     except Exception as exc:
                         resp = {"ok": False, "error": _safe_str(exc)}
                     self._write_response(seq=seq, payload=resp)
@@ -284,6 +298,14 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         now = time.time()
         if self._mixer_dirty:
             self._flush_mixer_gains()
+        if self._spot_deferred is not None and not self._spot_guarded():
+            mode, bypass = self._spot_deferred
+            self._spot_deferred = None
+            # The switches themselves win: the report that automation set them back may have been lost
+            p_mode, p_bypass = self._control_switches()
+            self._auto_state = (mode if p_mode is None else int(_get_param_norm(p_mode) >= 0.5),
+                                bypass if p_bypass is None else int(_get_param_norm(p_bypass) >= 0.5))
+            self._last_solve_ts = 0.0
         if (self._auto_state is not None and not (self._is_inserting or self._is_pinging)
                 and now - self._last_solve_ts >= AUTO_SOLVE_INTERVAL_S):
             try:
@@ -296,6 +318,15 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         # Refresh heartbeat timestamp every 2s so Master VST3 always knows Remote Script is alive
         if now - self._last_hb_ts >= 2.0:
             self._write_response(seq=max(0, self._last_seq), payload=self._last_resp)
+
+    @staticmethod
+    def _stale_request(req):
+        """PDCFixer Control stamps what it sends without a window and doesn't wait for: written while this script
+        wasn't running (an earlier Live session), it must not change today's set."""
+        try:
+            return "ts" in req and abs(time.time() - float(req["ts"]) / 1000.0) > 120.0
+        except Exception:
+            return True
 
     def _remember_auto_state(self, req):
         cmd = _safe_str(req.get("cmd", ""))
@@ -356,6 +387,115 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         except Exception:
             pass
 
+    # ---- best spot for a ping (automated effects) ------------------------------------
+    def _spot_guarded(self):
+        return self._spot_active or time.time() < self._spot_guard_until
+
+    def _spot_end(self):
+        """The ping is over or stopped. The Control needs a moment to report where its automation is now."""
+        self._spot_restore()
+        if self._spot_active:
+            self._spot_active = False
+            self._spot_guard_until = time.time() + 1.0
+
+    def _control_switches(self):
+        """PDCFixer Control's (Delay Mode, Bypass) parameters on the Main; None where not found."""
+        song = self.song()
+        for d in list(getattr(getattr(song, "master_track", None), "devices", []) or []):
+            if _is_pdc_master(d):
+                by_name = dict((_safe_str(getattr(p, "name", "")).strip().lower(), p)
+                               for p in list(getattr(d, "parameters", []) or []))
+                return by_name.get("delay mode"), by_name.get("bypass")
+        return None, None
+
+    def _spot_defers(self, req):
+        """When the playhead is moved, the Control follows its own automation at places the user isn't at, and
+        reports it, even a little later: that must not bypass tracks that are being pinged. What it says once the playhead is back counts (see _poll_ipc)."""
+        if not self._spot_guarded() or _safe_str(req.get("cmd", "")) not in ("scan", "set_bypass"):
+            return False
+        try:
+            self._spot_deferred = (int(req.get("mode", 0)), int(req.get("bypass", 0)))
+        except Exception:
+            pass
+        return True
+
+    def _spot_move(self, beat):
+        song = self.song()
+        if self._spot_home is None:
+            self._spot_home = (float(song.current_song_time), getattr(song, "start_time", None))
+        song.current_song_time = beat
+
+    def _spot_restore(self):
+        """Puts the playhead (and the start marker, if it came along) back. True if it was away."""
+        home, self._spot_home = self._spot_home, None
+        self._spot_search = None
+        self._spot_beat = None
+        if home is None:
+            return False
+        try:
+            song = self.song()
+            if bool(getattr(song, "is_playing", False)):  # the user pressed play meanwhile: don't jump
+                return True
+            song.current_song_time = home[0]
+            if home[1] is not None and abs(float(song.start_time) - float(home[1])) > 1e-6:
+                song.start_time = home[1]
+        except Exception as exc:
+            self._log("couldn't put the playhead back: %s" % _safe_str(exc))
+        return True
+
+    def _spot_begin(self, targets):
+        """targets: [(track name, Chain End, devices between Start and End)]. True if a search was started."""
+        song = self.song()
+        found = []
+        for name, end, devs in targets:
+            ts = TrackSpots(devs)
+            if ts.searchable:
+                found.append((name, end, ts))
+        try:
+            beats = positions(float(getattr(song, "last_event_time", 0.0) or 0.0)) if found else []
+            float(song.current_song_time)
+        except Exception:
+            beats = []
+        if not beats:
+            return False
+        self._spot_active = True
+        self._spot_search = {"tracks": found, "beats": [None] + beats, "at": 0, "usable": [],
+                             "bypass": self._control_switches()[1]}
+        return True
+
+    def _spot_look(self, s):
+        """One position per call: read what's there, move on; after the last one, share out the pings.
+        The first look is at the playhead's own position."""
+        if s is None or s is not self._spot_search or not self._is_pinging:
+            return
+        try:
+            if bool(getattr(self.song(), "is_playing", False)):  # the user pressed play: leave the playhead alone
+                raise RuntimeError("playback started")
+            for _name, _end, ts in s["tracks"]:
+                ts.look()
+            # Under an automated BYPASS the listeners pass audio through: nothing can be measured there
+            s["usable"].append(s["at"] == 0 or s["bypass"] is None or _get_param_norm(s["bypass"]) < 0.5)
+            s["at"] += 1
+            if s["at"] < len(s["beats"]):
+                self._spot_move(s["beats"][s["at"]])
+                self.schedule_message(SPOT_LOOK_TICKS, lambda: self._spot_look(s))
+                return
+            picks = choose([ts.scores() for _n, _e, ts in s["tracks"]], s["usable"])
+            beat_of = {}
+            for (name, end, _ts), i in zip(s["tracks"], picks):
+                if i:
+                    beat_of[_obj_key(end)] = s["beats"][i]
+                    self._log("ping: '%s' is automated, measured at beat %.1f" % (name, s["beats"][i]))
+            steps = [(d, w, beat_of.get(_obj_key(d))) for d, w, _b in self._ping_devices]
+            self._ping_devices = sorted(steps, key=lambda x: -1.0 if x[2] is None else x[2])
+        except Exception as exc:
+            self._log("ping: no search for the best spot: %s" % _safe_str(exc))
+        self._spot_search = None
+        self._status = "Pinging %d channel(s)..." % len(self._ping_devices)
+        # Back to where the playhead was: the tracks that need no other spot come first
+        moved = self._spot_restore()
+        self.schedule_message(SPOT_SETTLE_TICKS if moved else 1, self._run_next_ping_step)
+
     def _handle_request(self, req):
         cmd = _safe_str(req.get("cmd", ""))
         if cmd == "ping_bridge":
@@ -395,6 +535,9 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             return self._cmd_set_bypass(int(req.get("bypass", 0)), int(req.get("mode", 0)))
         if cmd == "select_track":
             return self._cmd_select_track(int(req.get("track_id", 0)))
+        if cmd == "set_phase_fix":
+            return self._cmd_set_phase_fix(int(req.get("track_id", 0)), bool(req.get("on", False)),
+                                           mode=int(req.get("mode", 0)), bypass=int(req.get("bypass", 0)))
         if cmd == "describe":
             return self._cmd_describe()
         return {"ok": False, "error": "unknown cmd: " + cmd}
@@ -422,15 +565,26 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                         item["lomLatency"] = int(getattr(d, "latency_in_samples", -1))
                     except Exception:
                         item["lomLatency"] = -1
+                elif (_is_pdc_master(d) or _device_class(d).startswith(("autopan", "autofilter"))
+                      or _is_synced_ducker(d)):
+                    item["class"] = _device_class(d)
+                    item["synced"] = [bool(_is_synced_ducker(d)), _cycle_bars(d)]
+                    item["values"] = dict((_safe_str(getattr(prm, "name", "")), _safe_str(prm.str_for_value(prm.value)))
+                                          for prm in list(getattr(d, "parameters", []) or [])
+                                          if hasattr(prm, "str_for_value"))
                 devs.append(item)
             tracks.append({"name": _safe_str(getattr(tr, "name", "")), "devices": devs})
-        return {"ok": True, "tracks": tracks, "status": self._status}
+        song = self.song()
+        return {"ok": True, "tracks": tracks, "status": self._status,
+                "beat": round(float(getattr(song, "current_song_time", 0.0) or 0.0), 2),
+                "playing": bool(getattr(song, "is_playing", False))}
 
     def _cmd_stop(self):
         self._probe_stop_params()
         self._probe = None
         self._is_inserting = False
         self._is_pinging = False
+        self._spot_end()
         self._insert_steps = []
         self._ping_devices = []
         self._resume_playback = False
@@ -446,6 +600,33 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             except Exception as exc:
                 return {"ok": False, "error": _safe_str(exc)}
         return {"ok": False, "error": "track_not_found"}
+
+    def _cmd_set_phase_fix(self, tid, on, mode=0, bypass=0):
+        """P1-4: align every frequency of one VAR track (switching it on measures the track again, twice)."""
+        if self._is_inserting or self._is_pinging:
+            return {"ok": False, "busy": True, "status": "Still busy: wait for it or press STOP."}
+        tr = self._find_track_by_id(tid)
+        if tr is None:
+            return {"ok": False, "error": "track_not_found"}
+        end = _classify_listeners(list(getattr(tr, "devices", []) or []), self._intended)["end"]
+        p = _param_map(end).get("phaseFix") if end is not None else None
+        name = _safe_str(getattr(tr, "name", "Track"))
+        if p is None:
+            status = "Click AUTO ADD LISTENERS first: the listener on '%s' is from before Phase Fix." % name
+            res = self._cmd_scan(mode=mode, bypass=bypass)
+            res["status"] = self._status = status
+            return res
+        if on and any(e["isMaster"] and _obj_key(e["track"]) == _obj_key(tr) for e in self._all_entries()):
+            res = self._cmd_scan(mode=mode, bypass=bypass)
+            res["status"] = self._status = "Phase Fix lines tracks up with each other: the Main doesn't need it."
+            return res
+        _set_param_norm(p, 1.0 if on else 0.0)
+        if on and not bypass:
+            return self._cmd_ping_all(mode=mode, bypass=bypass, only_track=tr,
+                                      prefix_status="Phase Fix on '%s'." % name)
+        res = self._cmd_scan(mode=mode, bypass=bypass)
+        res["status"] = self._status = "Phase Fix %s on '%s'." % ("on" if on else "off", name)
+        return res
 
     def _cmd_set_bypass(self, bypass, mode=0):
         self._status = "BYPASS ON (0-latency passthrough)" if bypass else "BYPASS OFF (PDCFIX active)"
@@ -648,7 +829,8 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 meas = _param_samples(ep.get("measuredLat"), MAX_MANUAL_LAT)
                 manual = _param_samples(ep.get("manualLat"), MAX_MANUAL_LAT)
                 if meas > 0 and manual >= 0 and meas > manual:
-                    if meas - manual <= MAX_PING_UNREPORTED:
+                    # Phase Fix reports the delay it adds as part of the measured latency
+                    if meas - manual <= MAX_PING_UNREPORTED + (MAX_PHASE_DELAY if _phase_fix_on(end) else 0):
                         raw_unrep = meas - manual
                         prev = self._settled_unrep.get(node.key)
                         if prev is not None and prev[0] == manual and abs(raw_unrep - prev[1]) <= 1:
@@ -733,7 +915,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 _set_param_norm(pm.get("position"), _POS_NORM[lp["pos"]])
                 _set_param_norm(pm.get("channel"), ch_norm)
                 _set_param_norm(pm.get("mode"), 1.0 if lp["mode"] else 0.0)
-                _set_param_norm(pm.get("grid"), 0.5)
+                _set_param_norm(pm.get("grid"), lp.get("grid", 0.5))
                 if lp["pos"] != POS_START:
                     _set_samples(pm.get("manualLat"), lp["manual"], MAX_MANUAL_LAT)
                     _set_samples(pm.get("preLat"), lp["pre"], MAX_MANUAL_LAT)
@@ -813,6 +995,12 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                    "lv": min(codes) if codes else -1}
             if approx_null:
                 row["approx"] = True
+            if cls["end"] is not None and _phase_fix_on(cls["end"]):
+                row["phaseFix"] = True
+                auto = _automated_device(node.devs)
+                if auto:
+                    extra_warnings.append("'%s': '%s' is automated. Phase Fix only fits the setting it was measured at." % (
+                        raw_name, auto))
             if send_routes:
                 row["sends"] = send_routes
             rows.append(row)
@@ -820,6 +1008,8 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 scan_max_lat = max(scan_max_lat, model.out(node))
 
         ordered = [r for r in rows if r["type"] != "NONE"] + [r for r in rows if r["type"] == "NONE"]
+        if sum(1 for n in model.nodes for d in n.devs if _is_pdc_master(d)) > 1:
+            extra_warnings.insert(0, "More than one PDCFixer Control: keep only the one on the Master.")
         warnings = self._version_warnings(model) + list(model.warnings) + extra_warnings + list(self._probe_warnings)
         for node in model.nodes:
             if node.ping_rejected:
@@ -932,11 +1122,11 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             for _d in plan["missing"]:
                 steps.append({"track": tr, "role": "sync"})
                 sync_total += 1
-            # Live restores a saved plug-in with the parameters it had when the set was saved, so listeners from
-            # before v0.3.2 never show 'Listener Version' (nor, before v0.2.4, the probe parameters): replace them
-            # (same role; the layout re-places them; Listener ID and Probe Key carry over).
+            # Live restores a saved plug-in with the parameters it had when the set was saved, so older listeners
+            # miss the ones added since (see _needs_upgrade): replace them (same role; the layout re-places them;
+            # Listener ID and Probe Key carry over).
             for d in cls["all"]:
-                if _listener_version(d) == 0:
+                if _needs_upgrade(d):
                     pos = self._intended.get(_obj_key(d), _listener_position(d))
                     steps.append({"track": tr, "role": {POS_START: "start", POS_SYNC: "sync"}.get(pos, "end"),
                                   "replace": d})
@@ -1050,7 +1240,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         self._resume_playback_if_held()
 
     def _cmd_ping_all(self, with_returns=True, with_master=True, skip_groups=False, mode=0, bypass=0,
-                      drain_min_ticks=0, prefix_status=None, quiet_if_empty=False):
+                      drain_min_ticks=0, prefix_status=None, quiet_if_empty=False, only_track=None):
         if self._is_inserting:
             return {"ok": False, "error": "busy inserting"}
         if self._is_pinging:  # a second ping loop would race the first and corrupt both measurements
@@ -1061,7 +1251,11 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             return {"ok": False, "error": self._status, "status": self._status}
 
         entries = self._get_target_tracks(with_returns, with_master, skip_groups)
+        if only_track is not None:
+            entries = [e for e in entries if _same(e["track"], only_track)]
+        self._ping_probe_after = only_track is None
         ping_steps = []
+        spot_targets = []
         skipped = 0
         for entry in entries:
             tr = entry["track"]
@@ -1075,10 +1269,20 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             if cls["start"] is not None and cls["end"] is not None:
                 seg_lom = _sum_devices_latency(devs)
                 sr = self._sample_rate if self._sample_rate > 8000.0 else 48000.0
-                ping_sec = float(seg_lom + MAX_PING_UNREPORTED + 512) / sr + 0.45
+                ping_sec = float(seg_lom + MAX_PING_UNREPORTED + 512) / sr + 0.5  # incl. the 50 ms wake-up before it
                 wait_ticks = max(6, min(45, int(math.ceil(ping_sec / TICK_S))))
-                ping_steps.append((cls["end"], wait_ticks))
+                # Phase Fix needs two pings that agree (a phaser or chorus never gives the same phase twice)
+                fix = _phase_fix_on(cls["end"])
+                ping_steps += [(cls["end"], wait_ticks, None)] * (2 if fix else 1)
+                if not fix:  # Phase Fix fits one setting: the one at the playhead, which the user chose
+                    first, last = [next(i for i, d in enumerate(devs) if _same(d, x)) for x in (cls["start"], cls["end"])]
+                    spot_targets.append((_safe_str(getattr(tr, "name", "")), cls["end"], devs[first + 1:last]))
 
+        if not ping_steps and only_track is not None:
+            res = self._cmd_scan(mode=mode, bypass=bypass)
+            res["status"] = self._status = "Unmute '%s' and run PING ALL to align it." % _safe_str(
+                getattr(only_track, "name", "Track"))
+            return res
         if not ping_steps:
             # Nothing can be pinged (returns, reverb / delay chains), but their hidden sidechains can be probed
             self._ping_devices = []
@@ -1108,20 +1312,37 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         # Wait ~1.2s when playback was just stopped so latent plug-ins (linear-phase EQ, limiters)
         # completely drain their internal buffers before the first ping impulse fires.
         drain_ticks = max(int(drain_min_ticks), 12 if self._resume_playback else 3)
-        self.schedule_message(drain_ticks, self._run_next_ping_step)
+        if self._spot_begin(spot_targets):
+            self._status += " Finding where automation leaves the effects open first."
+            search = self._spot_search
+            self.schedule_message(drain_ticks, lambda: self._spot_look(search))
+        else:
+            self.schedule_message(drain_ticks, self._run_next_ping_step)
         return {"ok": True, "busy": True, "status": self._status}
 
     def _run_next_ping_step(self):
         if not self._is_pinging:
             return
         if not self._ping_devices:
-            if self._probe is None and self._probe_begin():
+            if self._spot_restore():
+                self.schedule_message(SPOT_SETTLE_TICKS, self._run_next_ping_step)
+                return
+            if self._ping_probe_after and self._probe is None and self._probe_begin():
                 return  # the sidechain probe runs next and finishes the ping
             self._finish_ping()
             return
 
-        dev, wait_ticks = self._ping_devices[0]
+        dev, wait_ticks, beat = self._ping_devices[0]
         p_ping = _param_map(dev).get("ping")
+        if self._ping_stage == 0 and beat is not None and beat != self._spot_beat:
+            if not bool(getattr(self.song(), "is_playing", False)):
+                try:
+                    self._spot_move(beat)
+                except Exception as exc:
+                    self._log("couldn't move the playhead: %s" % _safe_str(exc))
+            self._spot_beat = beat
+            self.schedule_message(SPOT_SETTLE_TICKS, self._run_next_ping_step)
+            return
         if self._ping_stage == 0:
             _set_param_norm(p_ping, 1.0, force=True)
             self._ping_stage = 1
@@ -1135,6 +1356,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
 
     def _finish_ping(self, notes=None):
         self._is_pinging = False
+        self._spot_end()
         mode = getattr(self, "_ping_mode", 0)
         bypass = getattr(self, "_ping_bypass", 0)
         if self._probed:

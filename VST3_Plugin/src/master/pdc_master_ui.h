@@ -142,6 +142,8 @@ public:
     // start()/stop() are reference counted per attached view; the IPC bridge runs while any view is open.
     void start();
     void stop();
+    // Tells the Remote Script Bypass / Delay Mode while no window is open (automation, a set being opened).
+    void postStateWithoutView();
     void shutdown(); // force-stop regardless of open views (controller terminate / destructor)
     void syncNullAnalysis();  // tracks emit the NULL residual for the DIFF panel while it is open
 
@@ -250,6 +252,10 @@ private:
     float scrollDragGrabY_ = 0.0f;
     WidgetId hoveredWidget_ = kNone;
     int hoveredRow_ = -1;
+    uint64_t lastPhaseSig_ = 0;
+    int64_t pendingFixTrack_ = 0;  // clicked VAR / FIX, waiting for the script to measure
+    bool pendingFixOn_ = false;
+    std::chrono::steady_clock::time_point pendingFixUntil_{};
     WidgetId flashWidget_ = kNone;
     std::chrono::steady_clock::time_point flashUntil_{};
     bool liveNull_ = false;

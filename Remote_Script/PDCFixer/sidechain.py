@@ -1,6 +1,8 @@
 from __future__ import absolute_import, division, unicode_literals
 
 import itertools
+import re
+from fractions import Fraction
 
 from .lom import (
     _dev_name, _device_latency, _is_instrument_device, _is_pdc_listener, _is_pdc_master,
@@ -40,6 +42,27 @@ def _device_names_lower(dev):
         _safe_str(getattr(dev, "class_display_name", "")),
         _safe_str(getattr(dev, "class_name", "")),
     ]).lower()
+
+
+def _device_class(dev):
+    return _safe_str(getattr(dev, "class_name", "")).lower()
+
+
+def _automated_device(devs):
+    """Name of the first device (racks included) with a parameter that Live is automating, or None."""
+    for d in devs:
+        if _is_pdc_listener(d) or _is_pdc_master(d):
+            continue
+        try:
+            if any(int(getattr(p, "automation_state", 0) or 0) == 1 for p in list(getattr(d, "parameters", []) or [])):
+                return _dev_name(d)
+        except Exception:
+            pass
+        for ch in _rack_chains(d):
+            name = _automated_device(list(getattr(ch, "devices", []) or []))
+            if name:
+                return name
+    return None
 
 
 def _find_param(dev, *needles):
@@ -109,13 +132,14 @@ def _is_synced_ducker(dev):
                 and not _is_hidden_key_sidechain(dev) and not _sidechain_sources(dev)):
             return True
         if cls.startswith("autopan") or cls.startswith("autofilter"):
-            synced = False
+            mode = _lfo_mode(dev)
+            synced = mode in _LFO_MODE_LENGTH
             amount = False
             for p in list(getattr(dev, "parameters", []) or []):
                 pn = _safe_str(getattr(p, "name", "")).strip().lower()
                 # Auto Pan calls its Frequency / Beats switch "LFO Type"
                 is_switch = ("sync" in pn and "rate" not in pn) or (pn == "lfo type" and cls.startswith("autopan"))
-                if is_switch and _get_param_norm(p) >= 0.5:
+                if mode is None and is_switch and _get_param_norm(p) >= 0.5:
                     synced = True
                 elif "amount" in pn and _get_param_norm(p) > 0.0:
                     amount = True
@@ -123,6 +147,56 @@ def _is_synced_ducker(dev):
     except Exception:
         pass
     return False
+
+
+# Auto Pan-Tremolo (Live 12.2+) has one "LFO Mode" instead of a sync switch: the time modes play the length shown by
+# "LFO Synced" (in bars: "1/16", "2") as it is, as triplets or dotted, and "16th" counts sixteenths in "LFO 16th".
+_LFO_MODE_LENGTH = {"synced": Fraction(1), "triplet": Fraction(2, 3), "dotted": Fraction(3, 2), "16th": Fraction(1)}
+
+
+def _lfo_mode(dev):
+    """Value of the device's LFO Mode in lower case; None when it has no such parameter."""
+    p = _find_param(dev, "lfo mode")
+    if p is None or not hasattr(p, "str_for_value"):
+        return None
+    mode = _safe_str(p.str_for_value(p.value)).strip().lower()
+    return "16th" if mode.startswith(("16th", "sixteenth")) else mode
+
+
+def _lfo_mode_bars(dev, mode):
+    """Whole bars after which an LFO with an LFO Mode is back at the same phase on a bar line (2 bars -> 2,
+    1/8 -> 1, dotted 1/4 = 3/8 of a bar -> 3)."""
+    p = _find_param(dev, "lfo 16th" if mode == "16th" else "lfo synced")
+    m = re.match(r"^\s*(\d+)\s*(?:/\s*(\d+))?\s*$", _safe_str(p.str_for_value(p.value))) if p is not None else None
+    if not m or int(m.group(1)) == 0 or int(m.group(2) or 1) == 0:
+        return 1
+    return (Fraction(int(m.group(1)), int(m.group(2) or 1)) * _LFO_MODE_LENGTH[mode]).numerator
+
+
+_BARS_RE = re.compile(r"^\s*(\d+)\s*(bars?)?\s*$", re.IGNORECASE)
+
+
+def _cycle_bars(dev):
+    """Length in bars of a synced device's LFO cycle as Live displays it ("2 Bars", or a plain "2" on a synced-rate
+    parameter, where fractions are parts of a bar); 1 when it is shorter or isn't shown."""
+    best = 1
+    try:
+        mode = _lfo_mode(dev)
+        if mode is not None:
+            bars = _lfo_mode_bars(dev, mode) if mode in _LFO_MODE_LENGTH else 1
+            return bars if bars <= 32 else 1
+        for p in list(getattr(dev, "parameters", []) or []):
+            pn = _safe_str(getattr(p, "name", "")).strip().lower()
+            if "rate" not in pn and "length" not in pn:
+                continue
+            if not hasattr(p, "str_for_value"):
+                continue
+            m = _BARS_RE.match(_safe_str(p.str_for_value(p.value)))
+            if m and (m.group(2) or ("sync" in pn and "rate" in pn)):
+                best = max(best, int(m.group(1)))
+    except Exception:
+        return 1
+    return best if best <= 32 else 1
 
 
 def _is_hidden_key_sidechain(dev):
@@ -135,14 +209,16 @@ def _is_hidden_key_sidechain(dev):
 
 def _tc_info(dev, ext_keys):
     """Time-critical info for one top-level device:
-    sc: [(source_track, tap, prefix_latency_inside_device)], synced: prefix or None, hidden: [names]."""
-    info = {"sc": [], "synced": None, "hidden": []}
+    sc: [(source_track, tap, prefix_latency_inside_device)], synced: prefix or None, hidden: [names],
+    bars: longest LFO cycle of the synced devices."""
+    info = {"sc": [], "synced": None, "hidden": [], "bars": 1}
     if _is_pdc_listener(dev) or _is_pdc_master(dev):
         return info
     for src, tap in _sidechain_sources(dev) + list(ext_keys.get(_obj_key(dev), [])):
         info["sc"].append((src, tap, 0))
     if _is_synced_ducker(dev):
         info["synced"] = 0
+        info["bars"] = _cycle_bars(dev)
     if getattr(dev, "can_have_chains", False):
         for ch in _rack_chains(dev):
             prefix = 0
@@ -153,6 +229,7 @@ def _tc_info(dev, ext_keys):
                 if sub["synced"] is not None:
                     sp = prefix + sub["synced"]
                     info["synced"] = sp if info["synced"] is None else min(info["synced"], sp)
+                    info["bars"] = max(info["bars"], sub["bars"])
                 info["hidden"].extend(sub["hidden"])
                 prefix += _device_latency(d)
     elif (not info["sc"]) and info["synced"] is None:

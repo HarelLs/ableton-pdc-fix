@@ -44,7 +44,8 @@ int PdcHub::liveNullStats(int& outMaxUnreported) const {
     for (const auto& ch : channels_) {
         if (!ch.hasEnd()) continue;
         const int u = ch.unreportedLat.load(std::memory_order_relaxed);
-        if (u > 0 && ch.hasMixGain()) {
+        const bool phaseOn = ch.phaseState.load(std::memory_order_relaxed) == static_cast<int>(PhaseState::Active);
+        if ((u > 0 || phaseOn) && ch.hasMixGain()) {
             ++count;
             if (u > maxU) maxU = u;
         }
@@ -117,6 +118,7 @@ void PdcHub::resetAll() {
     liveNullEnabled_.store(false, std::memory_order_release);
     nullAnalysis_.store(false, std::memory_order_release);
     masterFreePos_.store(0, std::memory_order_relaxed);
+    masterOwner_.store(0, std::memory_order_relaxed);
     nullStale_.store(false, std::memory_order_relaxed);
     liveNullRmsDb_.store(-120.0f, std::memory_order_relaxed);
     for (auto& v : nullAccL_) v.store(0, std::memory_order_relaxed);
@@ -138,6 +140,8 @@ void PdcHub::resetAll() {
         ch.pingVarBands.store(0, std::memory_order_relaxed);
         ch.pingVarLoHz.store(0, std::memory_order_relaxed);
         ch.pingVarHiHz.store(0, std::memory_order_relaxed);
+        ch.phaseState.store(0, std::memory_order_relaxed);
+        ch.phaseDelay.store(0, std::memory_order_relaxed);
         ch.setMixGain(1.0f);
         ch.clearSendRoutes();
         ch.nullDelay.store(0, std::memory_order_relaxed);

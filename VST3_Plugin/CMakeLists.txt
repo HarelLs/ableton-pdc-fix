@@ -138,6 +138,7 @@ if(PDCFIXER_BUILD_TESTS)
         src/master/pdc_master_processor.cpp
         src/master/pdc_remote_client.cpp
         src/listener/pdc_controller.cpp
+        src/master/pdc_master_controller.cpp
         src/master/pdc_master_ui.cpp
     )
     target_include_directories(pdc_null_test PRIVATE
