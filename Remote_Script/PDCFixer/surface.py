@@ -13,7 +13,7 @@ from .constants import (
 )
 from .ipc import get_ipc_dir
 from .layout import _classify_listeners, _layout_track, _ping_eligible, _plan_track
-from .lom import _is_pdc_listener, _is_pdc_master, _obj_key, _rack_chains, _safe_str, _sum_devices_latency
+from .lom import _is_pdc_listener, _is_pdc_master, _obj_key, _rack_chains, _safe_str, _same, _sum_devices_latency
 from .model import LatencyModel, _Node
 from .null_monitor import _effective_mix_matrix, _group_has_nontransparent_devices, _null_delays, _send_null_routes
 from .params import (
@@ -421,6 +421,9 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                         node.ping_rejected = meas - manual
                 else:
                     self._settled_unrep.pop(node.key, None)
+                for d in node.plan["cls"]["all"]:
+                    if not _same(d, end) and not _same(d, node.plan["cls"]["start"]):
+                        node.sync_raw[_obj_key(d)] = _param_samples(_param_map(d).get("measuredLat"), MAX_MANUAL_LAT)
             nodes.append(node)
 
         by_key = dict((n.key, n) for n in nodes)

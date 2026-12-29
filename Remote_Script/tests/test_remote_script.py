@@ -76,6 +76,7 @@ class MockDevice:
                 MockParam("Phase Fix", 0.0, 1.0, 0.0),
                 MockParam("Switch Delay", 0.0, 1.0, 0.0),
                 MockParam("Match Count", 0.0, 1.0, 0.0),
+                MockParam("Held Ahead", 0.0, 1.0, 0.0),
                 # the running build publishes its version code here (outputParameterChanges)
                 MockParam("Listener Version", 0.0, 1.0, constants.VERSION_CODE / float(constants.MAX_VERSION_CODE)),
             ]
@@ -524,6 +525,59 @@ class BestSpotTests(SurfaceCase):
             self.assertEqual([t > 100 for n, t in pinged if n == "Lead"], [False] * 2 + [True] * 2, late)
             self.assertEqual(self._switch_delay(), 446, late)
             surf.disconnect()
+
+    def _switched_before_ducker(self, on, after=0, sync_fails=lambda t: False):
+        """Bass: an effect that hides 446 samples while it's on, a compressor keyed by the kick, and 'after' more
+        hidden samples behind that. Returns (surface, Bass's Sync Point, its Chain End, the kick's Chain End)."""
+        kick = MockTrack(11, "Kick", devices=[MockDevice("Drum Buss", latency=131)])
+        bass = MockTrack(12, "Bass", devices=[
+            self._switched(on), MockDevice("Compressor", class_name="CompressorDevice", sc_source=kick)])
+        self.song = TimelineSong([kick, bass])
+        surf = self.surface(self.song)
+        self.insert(with_start=True)
+        self._song_data()
+        sync, end = by_pos(bass, 1.0)[0], listeners(bass)[-1]
+
+        def hidden(name, t):
+            if name != "Bass":
+                return 131
+            h = 446 if on(t) else 0
+            if not sync_fails(t):
+                param(sync, "Measured Latency").value = float(h) / constants.MAX_MANUAL_LAT
+                param(sync, "Match Count").value += 1.0 / constants.MAX_MATCH_COUNT
+            return h + (after(t) if callable(after) else after)
+        self._measure(surf, hidden)
+        return surf, sync, end, listeners(kick)[-1]
+
+    def _holding(self, d):
+        return tuple(int(round(pval(d, n) * constants.MAX_PING_UNREPORTED)) for n in ("Switch Delay", "Held Ahead"))
+
+    def test_hidden_latency_in_front_of_a_keyed_compressor(self):
+        surf, sync, end, kick = self._switched_before_ducker(lambda t: 1.0 if t > 100 else 0.0, after=20)
+        # The bass is 446 late at its compressor, the kick 131: the kick has to wait for the rest
+        self.assertEqual((psamples(sync, "Align Delay"), psamples(kick, "Align Delay")), (0, 446 - 131))
+        # Effect off (the playhead is at 10): made up for in front of the compressor, not behind it
+        self.assertEqual((self._holding(sync), self._holding(end)), ((446, 0), (0, 446)))
+        self._playhead(surf, 150.0)
+        self.assertEqual((self._holding(sync), self._holding(end)), ((0, 0), (0, 0)))
+        self.assertEqual((psamples(sync, "Align Delay"), psamples(kick, "Align Delay")), (0, 446 - 131))
+        self._playhead(surf, 50.0)
+        surf.disconnect()  # reopened: the same from the set
+        param(sync, "Switch Delay").value = param(end, "Held Ahead").value = 0.0
+        self.surface(self.song)
+        self.scan()
+        self.assertEqual((self._holding(sync), self._holding(end)), ((446, 0), (0, 446)))
+
+    def test_chain_end_makes_up_for_what_a_sync_point_cannot(self):
+        def on(t):
+            return 1.0 if t > 100 else 0.0
+        # The Sync Point finds nothing while the effect is off
+        surf, sync, end, _kick = self._switched_before_ducker(on, sync_fails=lambda t: t < 100)
+        self.assertEqual((self._holding(sync), self._holding(end)), ((0, 0), (446, 0)))
+        surf.disconnect()
+        # Something behind it hides more while the effect is off: holding all of it back there would be too much
+        surf, sync, end, _kick = self._switched_before_ducker(on, after=lambda t: 0 if t > 100 else 400)
+        self.assertEqual((self._holding(sync), self._holding(end)), ((0, 0), (46, 0)))
 
     def test_missed_and_unsteady_pings_are_repeated(self):
         for values, want in (([None, 0, 0], 446), ([7, 0, 0], 446), ([None] * 3, 0), ([0, 9, 0, 9, 0], 0)):

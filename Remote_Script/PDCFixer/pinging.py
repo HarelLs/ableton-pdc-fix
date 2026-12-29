@@ -3,20 +3,15 @@ from __future__ import absolute_import, division, unicode_literals
 
 import math
 
-from .constants import MAX_MATCH_COUNT, MAX_PING_UNREPORTED, TICK_S
+from .constants import MAX_PING_UNREPORTED, TICK_S
 from .layout import _classify_listeners, _ping_eligible
 from .lom import _is_pdc_listener, _live_latency, _obj_key, _safe_str, _same, _sum_devices_latency
-from .params import _get_param_norm, _param_map, _param_samples, _phase_fix_on, _set_param_norm
+from .params import _get_param_norm, _match_count, _param_map, _phase_fix_on, _set_param_norm
 from .spots import SPOT_SETTLE_TICKS
 
 RESULT_TICKS = 4       # how much longer than the ping itself to wait for its result
 UNWRAP_TICKS = 8       # Live rebuilds its delay compensation
 MAX_AHEAD_TICKS = 45
-
-
-def _match_count(end):
-    """Goes up when the Chain End has a result; -1: a listener too old to have it."""
-    return _param_samples(_param_map(end).get("matchCount"), MAX_MATCH_COUNT)
 
 
 class Pinging(object):

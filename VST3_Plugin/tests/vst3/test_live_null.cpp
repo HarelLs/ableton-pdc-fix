@@ -212,18 +212,23 @@ void runLiveNullTests() {
         {
             SimpleParamChanges off;
             off.add(PdcFixer::kParamSwitchDelay, 77.0 / PdcFixer::kMaxPingUnreported);
-            for (int b = 0; b < 2; ++b) {
-                const int64_t at = (1 + b) * blk;
+            // In the last two blocks a Sync Point in front holds the 77 samples back instead
+            SimpleParamChanges ahead;
+            ahead.add(PdcFixer::kParamSwitchDelay, 0.0);
+            ahead.add(PdcFixer::kParamHeldAhead, 77.0 / PdcFixer::kMaxPingUnreported);
+            for (int b = 0; b < 4; ++b) {
+                const int64_t at = (1 + b % 2) * blk;
                 runProcAt(tr1, s1L.data() + at, s1R.data() + at, o1L.data(), o1R.data(), at, nullptr);
-                runProcAt(tr2, s2L.data() + at, s2R.data() + at, o2L.data(), o2R.data(), at, b == 0 ? &off : nullptr);
+                runProcAt(tr2, s2L.data() + at, s2R.data() + at, o2L.data(), o2R.data(), at,
+                          b == 0 ? &off : (b == 2 ? &ahead : nullptr));
                 CHECK(tr2.getLatencySamples() == 77);
                 for (int i = 0; i < blk; ++i) {
                     mInL[i] = o1L[i] + 0.5f * o2L[i];
                     mInR[i] = o1R[i] + 0.5f * o2R[i];
                 }
                 runProcAt(mp, mInL.data(), mInR.data(), mOutL.data(), mOutR.data(), at, nullptr);
+                for (int i = 0; i < blk && b % 2 == 1; ++i) CHECK(mOutL[i] == 0.0f && mOutR[i] == 0.0f);
             }
-            for (int i = 0; i < blk; ++i) CHECK(mOutL[i] == 0.0f && mOutR[i] == 0.0f);
         }
 
         // Muting Track 2 (mixGain = 0) while Track 1 keeps playing -> exact 0.0f silence (free-running synth cancelled!)

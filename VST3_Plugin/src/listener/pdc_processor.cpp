@@ -216,6 +216,62 @@ void PdcFixerProcessor::notifyLatencyChanged(int newLatency, bool isPlaying) {
     }
 }
 
+// Audio thread, Sync Point: listens to the same ping as the Chain End. Its window can't end later than the Chain
+// End's (which has at least as much reported latency in front), so the ping is never over before this is done.
+void PdcFixerProcessor::measureAtSync(const ChannelSlot& slot, const float* inL, const float* inR, int n, double sr) {
+    if (!pingCorr_ || !slot.pingInFlight.load(std::memory_order_acquire)) return;
+    const int manual = manualLatency_.load(std::memory_order_relaxed);
+    const int declared = std::max(0, manual - slot.startLatency.load(std::memory_order_relaxed));
+    const int elapsed = slot.pingElapsed.load(std::memory_order_relaxed);
+    if (elapsed == 0) {
+        pingCorr_->reset(declared);
+        syncMeasured_.store(-1, std::memory_order_relaxed);
+        syncDone_ = false;
+    }
+    if (syncDone_) return;
+    const int last = declared + kMaxPingUnreported + PingCorrelator::kProbeLen + 128;
+    for (int i = 0; i < n; ++i) {
+        pingCorr_->push(elapsed + i, 0.5f * (inL[i] + inR[i]));
+        if (elapsed + i < last) continue;
+        syncDone_ = true;
+        const PingCorrelator::Result corr = pingCorr_->analyze(sr);
+        if (corr.matchedProbe && corr.lagSamples >= 0 && corr.lagSamples - declared <= kMaxPingUnreported) {
+            matchCount_ = matchCount_ >= kMaxMatchCount ? 1 : matchCount_ + 1;
+            syncManualAt_.store(manual, std::memory_order_relaxed);
+            syncMeasured_.store(corr.lagSamples, std::memory_order_relaxed);
+        }
+        return;
+    }
+}
+
+// Audio thread: tells the Remote Script a measured latency and that it is a new one (read-only parameters).
+void PdcFixerProcessor::publishResult(Steinberg::Vst::ProcessData& data, int latency) {
+    if (!data.outputParameterChanges) return;
+    Steinberg::int32 idx = 0;
+    if (latency != lastReportedMeasured_) {
+        if (auto* outQ = data.outputParameterChanges->addParameterData(kParamMeasuredLatency, idx)) {
+            outQ->addPoint(0, std::clamp(static_cast<double>(latency) / static_cast<double>(kMaxManualLatency), 0.0, 1.0),
+                           idx);
+            lastReportedMeasured_ = latency;
+        }
+    }
+    if (matchCount_ != lastPublishedMatch_) {
+        if (auto* outQ = data.outputParameterChanges->addParameterData(kParamMatchCount, idx)) {
+            outQ->addPoint(0, static_cast<double>(matchCount_) / static_cast<double>(kMaxMatchCount), idx);
+            lastPublishedMatch_ = matchCount_;
+        }
+    }
+}
+
+void PdcFixerProcessor::holdBack(const float* inL, const float* inR, int n, int most, bool restart, const float*& srcL,
+                                 const float*& srcR) {
+    if (lastSwitchBlock_ + 1 != procBlock_ || restart) switchLine_.reset();
+    lastSwitchBlock_ = procBlock_;
+    switchLine_.process(inL, inR, n, std::min(switchDelay_.load(std::memory_order_relaxed), most));
+    srcL = switchLine_.outL();
+    srcR = switchLine_.outR();
+}
+
 // Audio thread, right after a ping: turn the measured phase into the correction filter.
 void PdcFixerProcessor::updatePhaseFir(const PingCorrelator::Result& corr, double sr) {
     if (corr.dispersion < 3) {  // the same latency at every frequency: nothing to correct
@@ -364,6 +420,10 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                     switchDelay_.store(std::clamp(static_cast<int>(std::llround(val * kMaxPingUnreported)), 0,
                                                   kMaxPingUnreported), std::memory_order_relaxed);
                     break;
+                case kParamHeldAhead:
+                    heldAhead_.store(std::clamp(static_cast<int>(std::llround(val * kMaxPingUnreported)), 0,
+                                                kMaxPingUnreported), std::memory_order_relaxed);
+                    break;
                 case kParamListenerVersion:
                     versionPublished_ = false;  // the host wrote a (saved / stale) value: publish ours again
                     break;
@@ -475,6 +535,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
     // ROLE: START (transparent passthrough + injects 512-smp MLS ping on request)
     // -------------------------------------------------------------------------
     if (currentRole == static_cast<int>(Role::Start)) {
+        slot.startLatency.store(manualLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
         if (reportedPdc_.exchange(0, std::memory_order_relaxed) != 0) notifyLatencyChanged(0, isPlayingCtx);
 
         if (!slot.pingRequested.load(std::memory_order_acquire)) {
@@ -575,6 +636,15 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         // listener measures the raw Start->End chain (pads are added back by the Remote Script).
         bypassDelay = slot.pingRequested.load(std::memory_order_relaxed) ||
                       slot.pingInFlight.load(std::memory_order_acquire);
+        measureAtSync(slot, inL, inR, n, sr);
+        const int here = slot.hasStart() && syncManualAt_.load(std::memory_order_relaxed) ==
+                                                manualLatency_.load(std::memory_order_relaxed)
+                             ? std::max(0, syncMeasured_.load(std::memory_order_relaxed))
+                             : 0;
+        publishResult(data, here);
+        if (here > 0 && !bypassDelay && probeRoundsSeen_ == 0 && n <= switchLine_.maxBlock()) {
+            holdBack(inL, inR, n, here, contGap || (isPlaying && !wasPlaying_), srcL, srcR);
+        }
     } else {
         // ---------------------------------------------------------------------
         // ROLE: END @ CHAIN END (measures ping if Start is present, applies key-side Align Delay)
@@ -709,24 +779,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         slot.phaseDelay.store(phaseUsable ? phaseFir_.pre : 0, std::memory_order_relaxed);
         const int publishedLat = std::min(kMaxManualLatency, activeLat + phaseDelay);
 
-        // Publish active/measured latency back to the host/LOM via read-only parameter
-        if (data.outputParameterChanges && publishedLat != lastReportedMeasured_) {
-            Steinberg::int32 idx = 0;
-            if (auto* outQ = data.outputParameterChanges->addParameterData(kParamMeasuredLatency, idx)) {
-                const double norm = std::clamp(
-                    static_cast<double>(publishedLat) / static_cast<double>(kMaxManualLatency), 0.0, 1.0);
-                outQ->addPoint(0, norm, idx);
-                lastReportedMeasured_ = publishedLat;
-            }
-        }
-
-        if (data.outputParameterChanges && matchCount_ != lastPublishedMatch_) {
-            Steinberg::int32 idx = 0;
-            if (auto* outQ = data.outputParameterChanges->addParameterData(kParamMatchCount, idx)) {
-                outQ->addPoint(0, static_cast<double>(matchCount_) / static_cast<double>(kMaxMatchCount), idx);
-                lastPublishedMatch_ = matchCount_;
-            }
-        }
+        publishResult(data, publishedLat);
 
         // Unreported latency that Ableton's LOM didn't know about (measured ping minus LOM sum).
         // Reported (never applied) so Live's PDC compensates it like any well-behaved plug-in.
@@ -752,17 +805,15 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
             srcR = phaseConv_.outR();
         }
         phaseWasOn_ = phaseOn;
+        const int heldAhead = phaseOn ? 0 : std::min(heldAhead_.load(std::memory_order_relaxed), unreportedLat);
         // An effect whose hidden latency was measured is switched off: hold the track back by what is missing, so
         // it stays where the reported (longest) latency puts it. Never more than that; Phase Fix fits one state only.
         if (unreportedLat > 0 && !phaseOn && !pinging && probeRoundsSeen_ == 0 && n <= switchLine_.maxBlock()) {
-            if (lastSwitchBlock_ + 1 != procBlock_ || contGap || (isPlaying && !wasPlaying_)) switchLine_.reset();
-            lastSwitchBlock_ = procBlock_;
-            switchLine_.process(inL, inR, n, std::min(switchDelay_.load(std::memory_order_relaxed), unreportedLat));
-            srcL = switchLine_.outL();
-            srcR = switchLine_.outR();
+            holdBack(inL, inR, n, unreportedLat - heldAhead, contGap || (isPlaying && !wasPlaying_), srcL, srcR);
         }
         // Without the fix this track would arrive unreportedLat late, plus the time the correction takes
-        const int nullLag = unreportedLat + phaseDelay;
+        // (what a Sync Point holds back would have come early instead, so that much is no lag)
+        const int nullLag = unreportedLat + phaseDelay - heldAhead;
         const int nullWarmup = phaseOn ? std::max({nullLag, phaseFir_.taps, phaseFir_.pre + PhaseConvolver::kFadeLen}) : nullLag;
 
         // Same-pass live Null bus: keep the small input history warm whenever unreportedLat > 0, and
@@ -938,7 +989,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::getState(Steinberg::IBStream* s
     s.writeInt32(preLatency_.load(std::memory_order_relaxed));
     s.writeInt32(directDelay_.load(std::memory_order_relaxed));
     s.writeInt32(hasDirectDelay_.load(std::memory_order_relaxed) ? 1 : 0);
-    // Only a Chain End owns a ping result, and only one that still matches its chain is worth keeping
+    // Chain End and Sync Point keep their ping result, if it still matches the chain
     int measured = -1, pingManual = -1, pingPre = -1;
     if (position_.load(std::memory_order_relaxed) == static_cast<int>(Position::ChainEnd)) {
         readMeasurement(PdcHub::instance().channel(channel_.load(std::memory_order_relaxed)), measured, pingManual,
@@ -947,6 +998,9 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::getState(Steinberg::IBStream* s
                                 pingPre != preLatency_.load(std::memory_order_relaxed))) {
             measured = -1;
         }
+    } else if (position_.load(std::memory_order_relaxed) == static_cast<int>(Position::SyncPoint) &&
+               syncManualAt_.load(std::memory_order_relaxed) == manualLatency_.load(std::memory_order_relaxed)) {
+        measured = syncMeasured_.load(std::memory_order_relaxed);
     }
     s.writeInt32(measured);
     s.writeInt32(position_.load(std::memory_order_relaxed));
@@ -1044,6 +1098,9 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setState(Steinberg::IBStream* s
     ownMeasured_.store(restored, std::memory_order_relaxed);
     ownManualAtPing_.store(atManual, std::memory_order_relaxed);
     ownPreAtPing_.store(atPre, std::memory_order_relaxed);
+    const bool sync = meas >= 0 && position_.load(std::memory_order_relaxed) == static_cast<int>(Position::SyncPoint);
+    syncMeasured_.store(sync ? std::clamp<int>(meas, 0, kMaxManualLatency) : -1, std::memory_order_relaxed);
+    syncManualAt_.store(sync ? manualLatency_.load(std::memory_order_relaxed) : -1, std::memory_order_relaxed);
     if (keep) {
         auto& slot = PdcHub::instance().channel(channel_.load(std::memory_order_relaxed));
         slot.measuredLatency.store(restored, std::memory_order_relaxed);

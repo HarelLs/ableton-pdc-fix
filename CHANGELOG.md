@@ -9,6 +9,10 @@
 - Not covered: effects you switch by hand (run `PING ALL` again) and tracks with `Phase Fix` on.
 - Listeners from older sets don't have the new parameter: `AUTO ADD LISTENERS` upgrades them.
 
+### Compressors behind hidden latency duck in time
+- When a plug-in with hidden latency sat in front of a compressor keyed from another track, the compressor ducked too early by that latency: only the whole chain was measured. `Sync Points` now measure the ping as well, so the key (or the track) is delayed by the right amount, and tempo-synced effects snap to the right place in the bar.
+- While automation has such a plug-in switched off, the track is held back at the first `Sync Point` behind it, so the compressor stays in time then too.
+
 ### `PING ALL` measures at the right moment
 - Live hands a plug-in its parameters later by all the latency in front of it. With `MAX LATENCY` on, a ping behind a `Sync Point` that waits for whole bars (and every ping on the Main) started seconds late, when the next track was already being measured or the playhead was elsewhere. Nothing waits for a bar any more while `PING ALL` and the sidechain probe measure; the wait is set again right after.
 - `PING ALL` now waits for each result to arrive instead of a fixed time: usually shorter, and longer where a chain needs it.

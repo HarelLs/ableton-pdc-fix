@@ -48,6 +48,7 @@ struct ChannelSlot {
     std::atomic<int> pingElapsed{0};
     std::atomic<int> measuredLatency{-1};  // -1 = not pinged yet
     std::atomic<int> manualAtPing{-1};     // manualLatency snapshot at last completed ping
+    std::atomic<int> startLatency{0};      // reported latency in front of the Chain Start
     std::atomic<int> preAtPing{-1};        // preLatency snapshot at last completed ping
     std::atomic<uint32_t> measOwner{0};    // Chain End instance that stored the ping result (channels move
                                            // when tracks are added or deleted, so each End keeps its own)

@@ -38,6 +38,7 @@ public:
 
     // Test hook: true once process() reported a latency change the controller has not consumed yet.
     bool latencyChangePending() const { return mailbox_ && mailbox_->dirty.load(std::memory_order_acquire); }
+    int syncMeasured() const { return syncMeasured_.load(std::memory_order_relaxed); }
     int matchCount() const { return matchCount_; }  // for tests: pings that found a match
 
 private:
@@ -61,7 +62,8 @@ private:
     std::atomic<int> listenerId_{0};    // stable ID assigned by the Remote Script (persisted)
     std::atomic<int> probeKey_{0};      // Sync Point: Listener ID of its key track's Chain End (persisted)
     std::atomic<int> phaseFix_{0};      // Chain End: align every frequency of a VAR track (persisted)
-    std::atomic<int> switchDelay_{0};   // Chain End: hidden latency missing while an effect is off (samples)
+    std::atomic<int> switchDelay_{0};   // hidden latency missing while an effect is off (samples)
+    std::atomic<int> heldAhead_{0};     // Chain End: what the Sync Points in front already make up for
 
     // This Chain End's own copy of its last ping (see ChannelSlot::measOwner)
     const uint32_t serial_;
@@ -69,6 +71,17 @@ private:
     std::atomic<int> ownManualAtPing_{-1};
     std::atomic<int> ownPreAtPing_{-1};
     void readMeasurement(const ChannelSlot& slot, int& measured, int& manualAt, int& preAt) const;
+
+    // Sync Point: samples from the Chain Start to here in the last ping, and the Manual Latency it was measured at
+    // (persisted), so hidden latency in front of a sidechain or tempo-synced device counts there
+    std::atomic<int> syncMeasured_{-1};
+    std::atomic<int> syncManualAt_{-1};
+    bool syncDone_ = false;             // audio thread: this ping is measured
+    void measureAtSync(const ChannelSlot& slot, const float* inL, const float* inR, int n, double sr);
+    void publishResult(Steinberg::Vst::ProcessData& data, int latency);
+    // Holds the audio back by up to 'most' samples while an effect in front is off; srcL / srcR get the result
+    void holdBack(const float* inL, const float* inR, int n, int most, bool restart, const float*& srcL, const float*& srcR);
+
     int64_t pingWaitSamples_ = 0;       // how long some ping has been pending
 
     std::atomic_flag regBusy_ = ATOMIC_FLAG_INIT;  // setState (UI thread) vs process (audio thread)

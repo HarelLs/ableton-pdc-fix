@@ -14,8 +14,7 @@ In the order they should be done. Details are under the same name below.
 | **R-2** | Try the Windows build and the Audio Unit inside Live | Live on Windows; Live with the Audio Unit |
 | **R-4** | Check the disk image on a second Mac | Another Mac |
 | **R-1**, **R-5** | Publish the first release; create the plugins page repository and its key | The owner |
-| **V-1** – **V-3** | Three short checks inside Live: triplet / dotted / 16th LFO names, `Bypass` automation with the window closed, the sync switch of the new Auto Filter | Live |
-| **V-4** | Try the correction for switched effects inside Live; `Phase Fix` on automated filters | Live, then code |
+| **V-4** | Listen to the correction for switched effects inside Live once more; `Phase Fix` on automated filters | Live, then code |
 | **P2-1** | Hidden latency above 2048 samples, confirmed per track | Code |
 | **P1-1** | Do freeze, flatten and export use the same timing as playback? | Live, then maybe code |
 | **P1-3** | Track Delay: Live doesn't show it to scripts, a ping from the track to the Master could measure it | Code, then Live |
@@ -50,25 +49,28 @@ In the order they should be done. Details are under the same name below.
 **V-1 Long LFO cycles — Fixed where Live shows the length.** `MAX LATENCY` wraps to 2 or 4 bars when the synced
 device's rate reads as that many bars and the wrap fits `kMaxDelaySamples` (4 bars need about 176 BPM at 48 kHz),
 otherwise to one bar with a warning. Checked in Live 12.4.17 with Auto Pan-Tremolo at 2 bars (`LFO Mode` "Synced",
-`LFO Synced` "2"). Still open: third-party duckers don't show their pattern length to Live, and the names of the
-triplet / dotted / 16th modes are assumed.
+`LFO Synced` "2"). The names of all six modes were
+read from Auto Pan-Tremolo and the new Auto Filter. Still open: third-party duckers don't show their pattern length to
+Live.
 
 **V-2 Control window closed — Fixed.** The Control's controller posts `Bypass` / `Delay Mode` itself once the host
-plays audio (`PdcMasterController::pollPendingState`). Checked in Live 12.4.17: an automated `Bypass` reaches every listener. Still to try: the same with the window closed.
+plays audio (`PdcMasterController::pollPendingState`). Checked in Live 12.4.17: an automated `Bypass` reaches every listener, also in a set
+opened with the window closed.
 
-**V-4 Automated effects — Built; the first try in Live found results arriving too late (fixed), to be tried again.** Reported latency stays when a device is switched off (Live
+**V-4 Automated effects — Built, measures right in Live (0 / 446 smp); a compressor behind the effect ducked early, fixed, to be heard again.** Reported latency stays when a device is switched off (Live
 12.4.17, Limiter in a rack: `latency_in_samples` and the ping both stay at 131 smp), so it moves nothing in time. Latency
 a plug-in *hides* goes away with it: Shifter with a 10 ms delay read 758 smp while on, and nothing of it was left on
-another track where it was off. `PING ALL` therefore measures each on/off combination, and the Chain End's `Switch Delay`
+another track where it was off. `PING ALL` therefore measures each on/off combination, and the `Switch Delay` of the
+first Sync Point behind the effect, or of the Chain End,
 makes up the difference (`switches.py`). It measures filters and levels where automation leaves them most open
 (`spots.py`, looked up in the saved `.als` by `setfile.py`). Still open: third-party filters whose type can't be read and
 automation in Session clips are not searched, the correction follows a switch by up to 0.1 s, effects switched by hand
 need a new `PING ALL`, and `Phase Fix` on automated filters is only warned about.
 
-**V-3 Analyzer edge cases — Fixed, one check left.** Frames copied across a sample-rate reset are dropped; only one
+**V-3 Analyzer edge cases — Fixed.** Frames copied across a sample-rate reset are dropped; only one
 `PDCFixer Control` owns the null timeline and the analyzer (`PdcHub::ownsMaster`). Sync switches are matched by parameter
-name: Auto Pan-Tremolo's and the older Auto Filter's (`LFO Sync`) were checked in Live 12.4.17. Still open: the new Auto
-Filter's (Live 12.2+).
+name: Auto Pan-Tremolo's and the older Auto Filter's (`LFO Sync`) were checked in Live 12.4.17, and so was the
+new Auto Filter's (`LFO Mode`, Live 12.2+).
 
 ## Release and distribution
 

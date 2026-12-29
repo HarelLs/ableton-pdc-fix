@@ -24,6 +24,7 @@ class _Node(object):
         self.senders = []
         self.input_src = None
         self.unreported = 0
+        self.sync_raw = {}       # Sync Point key -> samples from the Chain Start to it, as pinged
         self.pingable = True     # see _ping_eligible
         self.ping_rejected = 0   # implausible ping result that was ignored (samples)
         self.sync_tc = {}   # listener key -> index into plan["tcs"]
@@ -239,6 +240,7 @@ class LatencyModel(object):
             cls = node.plan["cls"]
             run = self._in_lat(node, memo, visiting)
             seg_lom = 0
+            hidden = 0  # hidden latency in front of this place
             pads = 0
             pre_start_lom = None
             for d in node.devs:
@@ -261,8 +263,15 @@ class LatencyModel(object):
                             "align": p, "mode": 0,
                         }
                     pads += p
-                    run += p + node.unreported
+                    run += p + node.unreported - hidden
                     continue
+                if node.sync_raw.get(lk, 0) > 0 and pre_start_lom is not None:
+                    h = min(node.sync_raw[lk] - (seg_lom - pre_start_lom), node.unreported)
+                    if node.unreported - h <= 2:  # two readings of the same thing can differ by a sample or so
+                        h = node.unreported
+                    if h - hidden > 2 or h == node.unreported > hidden:
+                        run += h - hidden
+                        hidden = h
                 t = node.sync_tc.get(lk)
                 if t is None:
                     if record:

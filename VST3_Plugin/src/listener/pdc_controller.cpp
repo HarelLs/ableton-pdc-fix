@@ -99,6 +99,9 @@ Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown
         STR16("Switch Delay"), kParamSwitchDelay, STR16("smp"), 0.0, static_cast<double>(kMaxPingUnreported), 0.0,
         kMaxPingUnreported));
     parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Held Ahead"), kParamHeldAhead, STR16("smp"), 0.0, static_cast<double>(kMaxPingUnreported), 0.0,
+        kMaxPingUnreported, Steinberg::Vst::ParameterInfo::kCanAutomate));
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
         STR16("Match Count"), kParamMatchCount, STR16(""), 0.0, static_cast<double>(kMaxMatchCount), 0.0,
         kMaxMatchCount));
 

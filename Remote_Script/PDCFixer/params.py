@@ -1,6 +1,6 @@
 from __future__ import absolute_import, division, unicode_literals
 
-from .constants import MAX_VERSION_CODE, VERSION_CODE
+from .constants import MAX_MATCH_COUNT, MAX_VERSION_CODE, VERSION_CODE
 from .lom import _safe_str
 
 
@@ -33,6 +33,8 @@ def _param_map(dev):
                 out["phaseFix"] = p
             elif pn == "switch delay":
                 out["switchDelay"] = p
+            elif pn == "held ahead":
+                out["heldAhead"] = p
             elif pn == "match count":
                 out["matchCount"] = p
             elif pn == "listener version":
@@ -105,13 +107,13 @@ def _listener_version(dev):
 
 def _needs_upgrade(dev):
     """True for a listener Live restored with an older parameter list although this build is running: before v0.3.2
-    without 'Listener Version', before v0.4.2 without 'Phase Fix', before v0.4.3 without 'Switch Delay'. Replacing
+    without 'Listener Version', before v0.4.2 without 'Phase Fix', before v0.4.3 without 'Held Ahead'. Replacing
     it is the only way to get them."""
     code = _listener_version(dev)
     if code == 0:
         return True
     pm = _param_map(dev)
-    return code == VERSION_CODE and ("phaseFix" not in pm or "switchDelay" not in pm)
+    return code == VERSION_CODE and ("phaseFix" not in pm or "heldAhead" not in pm)
 
 
 def _phase_fix_on(dev):
@@ -131,3 +133,8 @@ def _listener_position(dev):
     if norm < 0.0:
         return None
     return int(round(norm * 2.0))
+
+
+def _match_count(listener):
+    """Goes up when it has a result of a ping; -1: a listener too old to have it."""
+    return _param_samples(_param_map(listener).get("matchCount"), MAX_MATCH_COUNT)

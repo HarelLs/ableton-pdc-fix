@@ -70,6 +70,8 @@ class TrackSpots(object):
         self._filters = []  # (frequency, type, on, place)
         self._levels = []   # (level, place)
         self._collect(devs, devs[first:last], ())
+        self.start = devs[first - 1] if first > 0 else None
+        self.syncs = [d for d in devs[first:last] if _is_pdc_listener(d)]  # Sync Points: they measure as well
         self._rows = []     # one per looked-at position: (states, openness of the rest)
 
     def _collect(self, chain, devs, path):

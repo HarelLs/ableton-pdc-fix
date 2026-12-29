@@ -110,6 +110,90 @@ void runPingProbeTests() {
         CHECK(e.terminate() == Steinberg::kResultOk);
     }
 
+    // 7c. A Sync Point measures what is hidden in front of it (300 of 400 samples here) in the same ping, keeps it with
+    //     the set, and makes up for it at its own place while the effect is off. The Chain End then does nothing more.
+    {
+        hub.resetAll();
+        PdcFixer::PdcFixerProcessor st, sy, en;
+        setupProc(st);
+        setupProc(sy);
+        setupProc(en);
+        const int blk = 256;
+        std::vector<float> a(blk), b(blk), z(blk, 0.0f), q1(300, 0.0f), q2(100, 0.0f);
+        auto lag = [](std::vector<float>& q, std::vector<float>& x) {  // a device with hidden latency
+            q.insert(q.end(), x.begin(), x.end());
+            std::copy(q.begin(), q.begin() + static_cast<long>(x.size()), x.begin());
+            q.erase(q.begin(), q.begin() + static_cast<long>(x.size()));
+        };
+        auto conf = [](double role, double pos, double manual) {
+            SimpleParamChanges c;
+            c.add(PdcFixer::kParamRole, role);
+            c.add(PdcFixer::kParamChannel, 0.0);
+            c.add(PdcFixer::kParamPosition, pos);
+            c.add(PdcFixer::kParamManualLatency, manual / PdcFixer::kMaxManualLatency);
+            return c;
+        };
+        // 64 samples are reported in front of the Chain Start, 32 more between it and the Sync Point
+        SimpleParamChanges cs = conf(0.5, 0.5, 64), cy = conf(0.0, 1.0, 96), ce = conf(0.0, 0.0, 96);
+        ce.add(PdcFixer::kParamPreLatency, 64.0 / PdcFixer::kMaxManualLatency);
+        runBlock(st, z.data(), z.data(), a.data(), b.data(), blk, &cs);
+        runBlock(sy, z.data(), z.data(), a.data(), b.data(), blk, &cy);
+        runBlock(en, z.data(), z.data(), a.data(), b.data(), blk, &ce);
+        SimpleParamChanges trig;
+        trig.add(PdcFixer::kParamPing, 1.0);
+        q1.assign(332, 0.0f);
+        for (int i = 0; i < 300 && (i == 0 || hub.isAnyPingInFlight()); ++i) {
+            runBlock(st, z.data(), z.data(), a.data(), b.data(), blk, nullptr);
+            lag(q1, a);
+            std::vector<float> m(blk), n(blk);
+            runBlock(sy, a.data(), a.data(), m.data(), n.data(), blk, nullptr);
+            lag(q2, m);
+            runBlock(en, m.data(), m.data(), a.data(), b.data(), blk, i == 0 ? &trig : nullptr);
+        }
+        CHECK(!hub.isAnyPingInFlight());
+        CHECK(sy.syncMeasured() == 332 && sy.matchCount() == 1);
+        CHECK(hub.channel(1).measuredLatency.load() == 432 && en.matchCount() == 1);
+        runBlock(en, z.data(), z.data(), a.data(), b.data(), blk, nullptr);
+        CHECK(en.getLatencySamples() == 400 && sy.getLatencySamples() == 0);
+
+        VecStream saved;
+        CHECK(sy.getState(&saved) == Steinberg::kResultOk);
+        saved.seek(0, Steinberg::IBStream::kIBSeekSet, nullptr);
+        PdcFixer::PdcFixerProcessor again;
+        setupProc(again);
+        CHECK(again.setState(&saved) == Steinberg::kResultOk && again.syncMeasured() == 332);
+        CHECK(again.terminate() == Steinberg::kResultOk);
+
+        // The first device (300 hidden) goes off at block 10: what leaves the Sync Point doesn't move
+        const int blocks = 24;
+        std::vector<float> src(static_cast<size_t>(blk * blocks)), dummy(src.size());
+        fillTestAudio(src, dummy, blk * blocks, 7);
+        auto at = [&](int t) { return t < 0 ? 0.0f : src[static_cast<size_t>(t)]; };
+        for (int k = 0; k < blocks; ++k) {
+            for (int i = 0; i < blk; ++i) a[static_cast<size_t>(i)] = at(k * blk + i - (k >= 10 ? 0 : 300));
+            SimpleParamChanges off, held;
+            off.add(PdcFixer::kParamSwitchDelay, 300.0 / PdcFixer::kMaxPingUnreported);
+            held.add(PdcFixer::kParamHeldAhead, 300.0 / PdcFixer::kMaxPingUnreported);
+            held.add(PdcFixer::kParamSwitchDelay, 1.0);  // too much: only 100 are left to make up for here
+            std::vector<float> m(blk), n(blk);
+            runBlock(sy, a.data(), a.data(), m.data(), n.data(), blk, k == 10 ? &off : nullptr);
+            for (int i = 0; i < blk && (k < 10 || k > 12); ++i) CHECK(m[static_cast<size_t>(i)] == at(k * blk + i - 300));
+            runBlock(en, m.data(), m.data(), a.data(), b.data(), blk, k == 10 ? &held : nullptr);
+            for (int i = 0; i < blk && k > 13; ++i) CHECK(a[static_cast<size_t>(i)] == at(k * blk + i - 400));
+            CHECK(en.getLatencySamples() == 400 && sy.getLatencySamples() == 0);
+        }
+        // Another chain in front: the measurement no longer counts, so nothing is held back
+        SimpleParamChanges moved;
+        moved.add(PdcFixer::kParamManualLatency, 80.0 / PdcFixer::kMaxManualLatency);
+        std::vector<float> m(blk), n(blk);
+        fillTestAudio(a, b, blk, 9);
+        runBlock(sy, a.data(), a.data(), m.data(), n.data(), blk, &moved);
+        CHECK(m[blk - 1] == a[blk - 1]);
+        CHECK(st.terminate() == Steinberg::kResultOk);
+        CHECK(sy.terminate() == Steinberg::kResultOk);
+        CHECK(en.terminate() == Steinberg::kResultOk);
+    }
+
     // 14a. Channels are numbered by track position: a track that moves keeps its own ping result and never
     //      inherits the one stored by the track that had the number before.
     {

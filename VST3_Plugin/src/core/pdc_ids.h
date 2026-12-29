@@ -35,8 +35,9 @@ enum ParamIds : Steinberg::Vst::ParamID {
     kParamProbeKey = 114,         // Sync Point: Listener ID of the key track's Chain End (persisted)
     kParamListenerVersion = 115,  // running build's version code (pdc_version.h); Master Control compares it
     kParamPhaseFix = 116,         // Chain End: 1 = align every frequency of a VAR track (phase_align.h; persisted)
-    kParamSwitchDelay = 117,      // Chain End: samples of its hidden latency missing now (effect switched off)
-    kParamMatchCount = 118        // Chain End output: goes up with every ping that found a match (wraps)
+    kParamSwitchDelay = 117,      // samples of the hidden latency in front that are missing now (effect switched off)
+    kParamMatchCount = 118,       // Chain End / Sync Point output: goes up with every ping that found a match (wraps)
+    kParamHeldAhead = 119         // Chain End: samples its track's Sync Points make up for now (their Switch Delays)
 };
 
 enum MasterParamIds : Steinberg::Vst::ParamID {
