@@ -3,13 +3,14 @@ from __future__ import absolute_import, division, unicode_literals
 
 import math
 
-from .constants import MAX_PING_UNREPORTED, TICK_S
+from .constants import MAX_LONG_UNREPORTED, TICK_S
 from .layout import _classify_listeners, _ping_eligible
 from .lom import (
     _is_pdc_listener, _listeners_inside, _live_latency, _obj_key, _safe_str, _same, _sum_devices_latency,
 )
 from .params import _get_param_norm, _match_count, _param_map, _phase_fix_on, _set_param_norm
 from .spots import SPOT_SETTLE_TICKS
+from .switches import _forget_long, _hidden
 
 RESULT_TICKS = 4       # how much longer than the ping itself to wait for its result
 UNWRAP_TICKS = 8       # Live rebuilds its delay compensation
@@ -107,7 +108,8 @@ class Pinging(object):
             if cls["start"] is not None and cls["end"] is not None:
                 seg_lom = _sum_devices_latency(devs)
                 sr = self._sample_rate if self._sample_rate > 8000.0 else 48000.0
-                ping_sec = float(seg_lom + MAX_PING_UNREPORTED + 512) / sr + 0.5  # incl. the 50 ms wake-up before it
+                # Only a ping that finds nothing takes this long. Incl. the 50 ms wake-up before it
+                ping_sec = float(seg_lom + MAX_LONG_UNREPORTED + 4 * 4096) / sr + 0.5
                 wait_ticks = max(6, min(45, int(math.ceil(ping_sec / TICK_S))))
                 # Phase Fix needs two pings that agree (a phaser or chorus never gives the same phase twice)
                 fix = _phase_fix_on(cls["end"])
@@ -210,6 +212,8 @@ class Pinging(object):
             self.schedule_message(1, self._run_next_ping_step)
             return
         _set_param_norm(p_ping, 0.0, force=True)
+        if combo is None and arrived and _hidden(dev) is not None:
+            _forget_long(dev, _hidden(dev)[0])
         if combo is None or self._switches.record(self._ping_devices[0], arrived):  # else it is pinged once more
             self._ping_devices.pop(0)
         self._ping_stage = 0

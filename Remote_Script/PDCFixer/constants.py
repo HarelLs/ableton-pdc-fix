@@ -4,10 +4,12 @@ MAX_CHANNELS = 128
 MAX_MANUAL_LAT = 240000
 MAX_DELAY_SAMPLES = 262143
 MAX_PING_UNREPORTED = 2048  # mirrors kMaxPingUnreported in pdc_ids.h
+MAX_LONG_UNREPORTED = 32768  # mirrors kMaxLongUnreported: hidden latency the user can confirm for a track (LONG)
+LONG_TOLERANCE = 64         # mirrors kLongTolerance in pdc_ids.h
 MAX_MATCH_COUNT = 1000      # mirrors kMaxMatchCount in pdc_ids.h
 MAX_PHASE_DELAY = 1024      # mirrors PhaseFir::kMaxPre in phase_align.h (delay Phase Fix adds on a VAR track)
 AUTO_SOLVE_INTERVAL_S = 2.0
-MAX_NULL_DELAY = 49152      # mirrors PdcHub::kMaxNullDelay (live NULL timeline: 65536 - 16384 samples)
+MAX_NULL_DELAY = 114688     # mirrors PdcHub::kMaxNullDelay (live NULL timeline: 131072 - 16384 samples)
 # Bars a Sync Point wraps to in MAX LATENCY -> normalized "Grid" value (mirrors wrapBarsFromGrid in pdc_hub.h)
 _GRID_FOR_BARS = {1: 0.5, 2: 0.75, 4: 1.0}
 MAX_PROBE_ROUNDS = 16       # mirrors kMaxProbeRounds in pdc_ids.h (incl. the silent warm-up and control rounds)

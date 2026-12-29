@@ -345,7 +345,7 @@ class RemoteScriptTests(SurfaceCase):
         T_meas.value = (100.0 + 12000.0) / constants.MAX_MANUAL_LAT
         res = self.scan()
         self.assertEqual(psamples(by_pos(bass, 1.0)[0], "Align Delay"), 100)
-        self.assertTrue(any("ignored" in w for w in res["warnings"]))
+        self.assertTrue(any("not used" in w for w in res["warnings"]))
         # Returns are never pinged; their Start is passthrough
         self.assertEqual(pval(listeners(ret)[0], "Role"), 1.0)
         ping = self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
@@ -414,10 +414,70 @@ class RemoteScriptTests(SurfaceCase):
         end = listeners(kick)[-1]
         # hidden 2000 smp + 900 smp the phase filter adds: over the ping limit alone, fine with Phase Fix on
         param(end, "Measured Latency").value = (100.0 + 2900.0) / constants.MAX_MANUAL_LAT
-        self.assertTrue(any("ignored" in w for w in self.scan()["warnings"]))
+        self.assertTrue(any("not used" in w for w in self.scan()["warnings"]))
         param(end, "Phase Fix").value = 1.0
-        self.assertFalse(any("ignored" in w for w in self.scan()["warnings"]))
+        self.assertFalse(any("not used" in w for w in self.scan()["warnings"]))
         self.assertEqual(psamples(by_pos(bass, 1.0)[0], "Align Delay"), 3000)
+
+    def test_long_hidden_latency_counts_once_confirmed(self):
+        surf, _song, kick, bass = self.phase_song()
+        tid, end, sync = layout._obj_key(kick), listeners(kick)[-1], by_pos(bass, 1.0)[0]
+        measured = param(end, "Measured Latency")
+        measured.value = 6100.0 / constants.MAX_MANUAL_LAT  # 100 reported, 6000 hidden
+
+        def row():
+            return next(r for r in self.scan()["rows"] if r["trackId"] == tid)
+        self.assertEqual((row()["long"], row().get("longOn")), (6000, None))
+        self.assertEqual(psamples(sync, "Align Delay"), 100)
+        res = self.rpc({"cmd": "set_long_latency", "track_id": tid, "samples": 6000, "mode": 0, "bypass": 0})
+        self.assertTrue(res["busy"])  # measures it again
+        self.assertFalse(self.rpc({"cmd": "set_long_latency", "track_id": tid, "samples": 0})["ok"])
+        surf.pump()
+        self.assertEqual((row()["long"], row()["longOn"]), (6000, True))
+        self.assertFalse(any("not used" in w for w in self.scan()["warnings"]))
+        self.assertEqual(psamples(sync, "Align Delay"), 6100)
+        # A little more is still the same thing, much more has to be confirmed again
+        for hidden, used in ((6000 + constants.LONG_TOLERANCE, True), (6001 + constants.LONG_TOLERANCE, False)):
+            measured.value = (100.0 + hidden) / constants.MAX_MANUAL_LAT
+            self.assertEqual((row()["long"], row().get("longOn", False)), (hidden, used))
+        measured.value = 6100.0 / constants.MAX_MANUAL_LAT
+        # Taken back: no new ping, Live's timing again, and the question is asked again
+        self.assertTrue(self.rpc({"cmd": "set_long_latency", "track_id": tid, "samples": 0})["ok"])
+        self.assertFalse(surf._is_pinging)
+        self.assertEqual((row()["long"], row().get("longOn")), (6000, None))
+        self.assertEqual(psamples(sync, "Align Delay"), 100)
+
+    def test_confirmed_long_latency_is_forgotten_when_it_is_gone(self):
+        for arrives, left in ((True, 0), (False, 6000)):  # a ping that finds nothing says nothing about it
+            surf, _song, kick, _bass = self.phase_song()
+            end = listeners(kick)[-1]
+            allowed = param(end, "Long Latency")
+            allowed.value = 6000.0 / constants.MAX_LONG_UNREPORTED
+            orig = surf._run_next_ping_step
+
+            def step():
+                if arrives and surf._ping_devices and surf._ping_devices[0][0] is end and surf._ping_stage == 3:
+                    param(end, "Measured Latency").value = 140.0 / constants.MAX_MANUAL_LAT
+                    param(end, "Match Count").value += 1.0 / constants.MAX_MATCH_COUNT
+                orig()
+            surf._run_next_ping_step = step
+            self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+            surf.pump()
+            self.assertEqual(int(round(pval(end, "Long Latency") * constants.MAX_LONG_UNREPORTED)), left)
+            surf.disconnect()
+
+    def test_long_latency_needs_a_listener_that_has_it(self):
+        _surf, _song, kick, _bass = self.phase_song()
+        end = listeners(kick)[-1]
+        param(end, "Phase Fix").value = 1.0
+        end.parameters = [p for p in end.parameters if p.name != "Long Latency"]  # set saved before v0.4.4
+        param(end, "Measured Latency").value = 2900.0 / constants.MAX_MANUAL_LAT
+        # (over 2048 only because of what Phase Fix adds: that is no LONG)
+        self.assertNotIn("long", next(r for r in self.scan()["rows"] if r["trackId"] == layout._obj_key(kick)))
+        res = self.rpc({"cmd": "set_long_latency", "track_id": layout._obj_key(kick), "samples": 6000})
+        self.assertIn("AUTO ADD LISTENERS", res["status"])
+        self.insert()
+        self.assertNotIn(end, kick.devices)
 
     def test_phase_fix_needs_a_listener_that_has_it(self):
         _surf, _song, kick, _bass = self.phase_song()

@@ -211,11 +211,11 @@ void runLiveNullTests() {
         // Without the fix the track would now be on time, so there is nothing to null.
         {
             SimpleParamChanges off;
-            off.add(PdcFixer::kParamSwitchDelay, 77.0 / PdcFixer::kMaxPingUnreported);
+            off.add(PdcFixer::kParamSwitchDelay, 77.0 / PdcFixer::kMaxLongUnreported);
             // In the last two blocks a Sync Point in front holds the 77 samples back instead
             SimpleParamChanges ahead;
             ahead.add(PdcFixer::kParamSwitchDelay, 0.0);
-            ahead.add(PdcFixer::kParamHeldAhead, 77.0 / PdcFixer::kMaxPingUnreported);
+            ahead.add(PdcFixer::kParamHeldAhead, 77.0 / PdcFixer::kMaxLongUnreported);
             for (int b = 0; b < 4; ++b) {
                 const int64_t at = (1 + b % 2) * blk;
                 runProcAt(tr1, s1L.data() + at, s1R.data() + at, o1L.data(), o1R.data(), at, nullptr);

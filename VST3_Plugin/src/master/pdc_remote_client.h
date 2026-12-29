@@ -33,6 +33,8 @@ struct TrackLatencyRow {
                               // -1: no listener)
     bool approxNull = false;  // P0-2/P0-3: group devices or non-linear return send makes NULL approximate
     bool phaseFix = false;    // P1-4: the track's Phase Fix is switched on (its state is in ChannelSlot::phaseState)
+    int longLat = 0;          // P2-1: hidden latency above the normal limit (samples), 0 = none ...
+    bool longOn = false;      // ... which the user has confirmed, so it is fixed
     std::vector<SendRoute> sendRoutes; // P0-2: linear return send contributions
 };
 
@@ -69,6 +71,7 @@ public:
     void requestSetBypass(int bypass, int mode);
     void requestSelectTrack(int64_t trackId);
     void requestPhaseFix(int64_t trackId, bool on, int mode, int bypass);
+    void requestLongLatency(int64_t trackId, int samples, int mode, int bypass);  // samples = 0: take it back
     void requestReadSet(bool on, int mode, int bypass);
 
     void setDesiredState(int mode, int bypass);

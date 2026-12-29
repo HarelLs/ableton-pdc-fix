@@ -15,7 +15,7 @@ In the order they should be done. Details are under the same name below.
 | **R-4** | Check the disk image on a second Mac | Another Mac |
 | **R-1**, **R-5** | Publish the first release; create the plugins page repository and its key | The owner |
 | **V-4** | Listen to the correction for switched effects inside Live once more; `Phase Fix` on automated filters | Live, then code |
-| **P2-1** | Hidden latency above 2048 samples, confirmed per track | Code |
+| **P2-1** | Try `LONG` (hidden latency above 2048 samples) with a real slow plug-in | Live |
 | **P1-1** | Do freeze, flatten and export use the same timing as playback? | Live, then maybe code |
 | **P1-3** | Track Delay is read from the saved set for `NULL`: does it also move what a sidechain hears? Do groups wait only for their own tracks? | Live |
 | **P0-2**, **P0-3** | Exact `NULL` through reverb / compressor returns and effects on groups (marked `~` today; timing itself is fixed) | A second copy of those effects: hard |
@@ -26,7 +26,7 @@ In the order they should be done. Details are under the same name below.
 
 | PDC case | Status | Notes |
 |---|---|---|
-| Unreported plug-in latency on audio / MIDI / group / return tracks | Fixed (PING ALL + reported to Live) | Capped at 2048 smp of *hidden* latency |
+| Unreported plug-in latency on audio / MIDI / group / return tracks | Fixed (PING ALL + reported to Live) | Up to 2048 smp of *hidden* latency by itself, up to 32768 after a click on `LONG` |
 | Sidechain key later or earlier than main input | Fixed (Sync Point + Chain End pads) | Hidden-key plug-ins found by the parallel probe |
 | Tempo-synced devices after latent devices | Fixed (Sync Point, MAX LATENCY) | Live's own FAQ lists this as uncompensated |
 | NULL monitor: direct track to Master path | Exact (oracle test, error < 5e-7) | |
@@ -40,7 +40,7 @@ In the order they should be done. Details are under the same name below.
 | Host skips `process()` calls (suspended plug-ins) | Fixed (oracle test) | P0-5 |
 | Freeze / offline export latency | Unverified | P1-1 |
 | Track Delay, negative delay, External Instrument/Effect, Delay Compensation off | External & Delay Comp off warned; Track Delay read from the saved set | P1-3 |
-| Ping limits (2048 smp, history 4096, null delay about 1 s) | Limitation | P2-1 |
+| Hidden latency above 32768 smp, `NULL` delays above 114688 smp | Limitation | P2-1 |
 | `Pre FX` keys, keys from inside racks | Lined up with a listener in the tapped chain (racks) or on a track in front (groups); other `Pre FX` keys only when the ducked track is early, else warned | P2-2 |
 
 ## Open from the v0.4.1 review
@@ -119,10 +119,11 @@ opens, `PING ALL` now finds the open spot by itself (V-4).
 
 ## P2: limits and structure
 
-**P2-1 Limits.** `kMaxPingUnreported = 2048` smp rejects larger hidden latencies (for example a linear-phase EQ in a
-large FFT mode), and `kUnrepHistSize = 4096` and `kMaxNullDelay` bound the NULL timeline. Raise them with buffers
-allocated off the audio thread (the `DelayBufferService` pattern) and keep the Python and C++ mirrors in sync (see
-`AGENTS.md`). Test: oracle with 6000 and 20000 smp hidden latency. The limit is also what keeps an unrecognised 100% wet delay from being "compensated" away, so anything above it must be confirmed per track (like `Phase Fix`), never applied on its own.
+**P2-1 Long hidden latency — Built, to try in Live.** Up to 2048 smp (`kMaxPingUnreported`) are applied by themselves, as
+before. When nothing arrives within that, the ping goes on in overlapping windows up to 32768 smp (`long_ping.h`) and the
+track shows `LONG`: only a click applies it, because a 100% wet delay looks the same. The confirmed amount is a listener
+parameter (`Long Latency`); the long buffers are allocated off the audio thread. Tested with up to 32768 smp in
+`test_ping_probe.cpp` and the oracle. Left: try it in Live with a real slow plug-in; latency above 32768 smp is not measured.
 
 **P2-2 Pre FX keys and rack chains — Built; a kick inside a nested Drum Rack works in Live 12.4.17 (its chain is held 446 smp, 5 of 5 sidechains exact, the same in three pings).** `AUTO ADD LISTENERS` puts listeners into rack chains: at
 the end of a chain that a sidechain listens at, and in front of duckers that one `Sync Point` before the rack can't serve.

@@ -535,6 +535,34 @@ void runMasterUiTests() {
         ui.setRowsForTest({varRow});
         ui.onMouseDown(typeX.first, typeX.second);
         CHECK(allText().find("... ") != std::string::npos);
+
+        // P2-1: LONG asks first, then says what was fixed; VAR and FIX come before the fixed one
+        ui.onMouseLeave();
+        hub.channel(2).pingConfidence.store(100);
+        hub.channel(2).phaseState.store(0);
+        PdcFixer::TrackLatencyRow longRow;
+        longRow.trackId = 3;  // (not the row the VAR click above is still waiting for)
+        longRow.name = "Vocal";
+        longRow.type = "PING";
+        longRow.channel = 3;
+        longRow.longLat = 6000;
+        auto hoverRow = [&]() {
+            ui.onMouseMove(340.0f * 1.5f, 34.0f * 1.5f);
+            return allText();
+        };
+        ui.setRowsForTest({longRow});
+        txt = hoverRow();
+        CHECK(txt.find("LONG ") != std::string::npos && txt.find("Click LONG to fix it") != std::string::npos);
+        longRow.longOn = true;
+        longRow.samples = 6000;
+        ui.setRowsForTest({longRow});
+        txt = hoverRow();
+        CHECK(txt.find("LONG ") != std::string::npos && txt.find("Click LONG to undo") != std::string::npos);
+        longRow.phaseFix = true;
+        ui.setRowsForTest({longRow});
+        txt = hoverRow();
+        CHECK(txt.find("FIX ") != std::string::npos && txt.find("LONG ") == std::string::npos);
+        CHECK(txt.find("Click LONG") == std::string::npos);
         hub.resetAll();
     }
 
