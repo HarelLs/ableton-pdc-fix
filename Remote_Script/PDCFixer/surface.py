@@ -28,6 +28,7 @@ from .mixer_watch import MixerWatch
 from .pinging import Pinging
 from .probe import SidechainProbe
 from .routes import SavedRoutes
+from .settings import Settings
 from .server import RequestServer
 from .spot_search import SpotSearch
 
@@ -115,6 +116,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         self._spot_deferred = None
         # Hidden latency of tracks whose effects are switched by automation (see switches.py)
         self._switches = SwitchTable(self)
+        self._settings = Settings()  # may the saved set be read (see settings.py)
         self._routes_reset()  # wiring only the saved set shows (see routes.py)
         self._last_model = None
         self._last_resp = {"ok": True, "seq": 0, "status": "Connected to Ableton Live. Ready.",
@@ -229,6 +231,21 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                                       prefix_status="Phase Fix on '%s'." % name)
         res = self._cmd_scan(mode=mode, bypass=bypass)
         res["status"] = self._status = "Phase Fix %s on '%s'." % ("on" if on else "off", name)
+        return res
+
+    def _cmd_set_read_set(self, on, mode=0, bypass=0):
+        """READ .ALS: may the script read the saved set? Off also forgets what it knows from there."""
+        saved = self._settings.set_read_set(on)
+        self._routes_close()
+        self._routes_reset()
+        status = ("READ .ALS on: the saved set is read on this computer only, and never changed." if on else
+                  "READ .ALS off: your saved set is not opened any more. PING ALL finds hidden sidechains without it.")
+        if not saved:
+            status += " This couldn't be stored, so it only holds until Live is closed."
+        if self._is_inserting or self._is_pinging:
+            return dict(self._last_resp, ok=True, busy=True, status=self._status)
+        res = self._cmd_scan(mode=mode, bypass=bypass)
+        res["status"] = self._status = status
         return res
 
     def _cmd_set_bypass(self, bypass, mode=0):

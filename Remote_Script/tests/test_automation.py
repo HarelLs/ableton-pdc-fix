@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 from live_mock import (  # noqa: E402
@@ -475,6 +476,15 @@ class BestSpotTests(SurfaceCase):
             self.song.file_path = path
             self.assertGreater(self._run(surf)["Keys"], 200)
             surf.disconnect()
+
+    def test_read_als_off_steps_through_the_song_instead(self):
+        surf = self._setup(("Keys", self._live_filter(self._line)))
+        self._saved((self.FILTER % "", self._env(11, *self.LINE)))
+        surf._settings.set_read_set(False)
+        with mock.patch.object(setfile.gzip, "open", side_effect=AssertionError("the set was opened")):
+            at = self._run(surf)
+        self.assertGreater(at["Keys"], 80)  # found all the same, by moving the playhead
+        self.assertGreater(len(self.song.moves), 20)
 
     def test_saved_bypass_automation_is_avoided(self):
         surf = self._setup(("Keys", self._live_filter(lambda t: 1.0 if t > 60 else 0.0)))

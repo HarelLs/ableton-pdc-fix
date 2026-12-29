@@ -42,7 +42,8 @@ constexpr MasterUiController::Rect kRcPingAll      { 12.f,  78.f, 129.f, 17.f};
 constexpr MasterUiController::Rect kRcScan         {147.f,  78.f, 129.f, 17.f};
 constexpr MasterUiController::Rect kRcRemoveAll    { 12.f,  99.f, 129.f, 17.f};
 constexpr MasterUiController::Rect kRcStop         {147.f,  99.f, 129.f, 17.f};
-constexpr MasterUiController::Rect kRcLogHeader    { 12.f, 120.f, 264.f, 13.f};
+constexpr MasterUiController::Rect kRcLogHeader    { 12.f, 120.f, 202.f, 13.f};
+constexpr MasterUiController::Rect kRcReadSet      {213.f, 120.f,  63.f, 13.f};
 constexpr float kScrollbarW = 12.f;
 
 float clampF(float v, float lo, float hi) {
@@ -317,6 +318,7 @@ MasterUiController::Layout MasterUiController::computeLayout() const {
     lay.nullBtn = kRcNull;
     lay.bypass = kRcBypass;
     lay.logHeader = kRcLogHeader;
+    lay.readSet = kRcReadSet;
     if (model_.showLog) {
         lay.statusBox = {12.f, 133.f, 264.f, std::max(26.f, lay.h - 146.f)};
     } else {
@@ -455,6 +457,7 @@ bool MasterUiController::tick() {
         snap.missCount != cachedSnap_.missCount ||
         snap.status != cachedSnap_.status ||
         snap.scriptVersion != cachedSnap_.scriptVersion ||
+        snap.readSet != cachedSnap_.readSet ||
         snap.rows.size() != cachedSnap_.rows.size()) {
         needsRepaint = true;
     } else {
@@ -609,6 +612,7 @@ MasterUiController::WidgetId MasterUiController::hitTest(float x, float y, const
     if (kRcScan.contains(x, y)) return kBtnScan;
     if (kRcRemoveAll.contains(x, y)) return kBtnRemoveAll;
     if (kRcStop.contains(x, y)) return kBtnStop;
+    if (lay.readSet.contains(x, y)) return kChkReadSet;
     if (lay.logHeader.contains(x, y)) return kBtnToggleLog;
     if (lay.toggleTracks.contains(x, y)) return kBtnToggleTracks;
     if (lay.showDiff.contains(x, y)) return kBtnShowDiff;
@@ -677,6 +681,10 @@ bool MasterUiController::onMouseDown(float x, float y) {
         case kBtnStop:
             flash(kBtnStop);
             remote_.requestStop();
+            break;
+        case kChkReadSet:
+            // Nothing to switch while the script isn't running: it isn't reading anything then
+            if (readSetKnown()) remote_.requestReadSet(cachedSnap_.readSet == 0, model_.mode, model_.bypass);
             break;
         case kBtnToggleLog: {
             const float prevScale = uiScale();
@@ -967,11 +975,11 @@ void MasterUiController::drawCollapseToggle(IDrawContext& ctx, Rect r, const std
 }
 
 void MasterUiController::drawCheckbox(IDrawContext& ctx, Rect r, const std::string& label,
-                                      bool checked, UiColor accentCol, UiColor fillOnCol) const {
+                                      bool checked, bool known, UiColor accentCol, UiColor fillOnCol, float fontSize) const {
     ctx.fillRect(r.x, r.y, r.w, r.h, checked ? fillOnCol : kColBtnOff);
     ctx.strokeRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, accentCol, 1.0f);
-    const std::string text = (checked ? "✓ " : "[ ] ") + label;
-    ctx.drawText(text, r.x + 2.0f, r.y, r.w - 4.0f, r.h, 7.2f, checked,
+    const std::string text = (checked ? "✓ " : (known ? "[ ] " : "[?] ")) + label;
+    ctx.drawText(text, r.x + 2.0f, r.y, r.w - 4.0f, r.h, fontSize, checked,
                  checked ? accentCol : kColTextDim, TextAlign::Center);
 }
 
@@ -1103,6 +1111,9 @@ void MasterUiController::paint(IDrawContext& ctx) {
 
     // Collapsible Log / Status section
     drawCollapseToggle(ctx, lay.logHeader, "LOG", model_.showLog, hoveredWidget_ == kBtnToggleLog, true, 6.9f);
+    const bool readsSet = readSetKnown() && cachedSnap_.readSet == 1;
+    drawCheckbox(ctx, lay.readSet, "READ .ALS", readsSet, readSetKnown(),
+                 readSetKnown() && (readsSet || hoveredWidget_ == kChkReadSet) ? kColBlue : kColNavyBorder, kColBlueFill, 6.4f);
     char statsBuf[128];
     char bufNotice[64];
     int minBuf = kMinBufferSize;
@@ -1222,12 +1233,34 @@ void MasterUiController::paint(IDrawContext& ctx) {
         statusCol = kColBlue;
     }
 
+    const bool readSetHover = hoveredWidget_ == kChkReadSet;
+    if (readSetHover) {
+        if (!cachedSnap_.connected) {
+            statusLine = "READ .ALS: may PDCFIX read your saved set? You can choose once the PDCFixer Remote Script is running: only the script reads it.";
+        } else if (!readSetKnown()) {
+            statusLine = "READ .ALS: the installed Remote Script is older and can't switch this off. Run the installer.";
+        } else if (readsSet) {
+            statusLine = "READ .ALS is on: your saved set is read on this computer only, never changed or sent, for what Live hides from scripts: sidechain sources, automation, Track Delays, sends. Click to turn it off.";
+        } else {
+            statusLine = "READ .ALS is off: your saved set is never opened. PING ALL finds hidden sidechains without it, but NULL / DIFF don't know Track Delays. Click to turn it on.";
+        }
+        statusCol = kColBlue;
+    }
+
+    const float noticeX = lay.logHeader.x + 30.f;
+    const float noticeW = lay.logHeader.w - 35.f;
     if (!model_.showLog) {
-        ctx.drawText(lowBuffer ? bufNotice : statsBuf,
-                     lay.logHeader.x + 52.f, lay.logHeader.y, lay.logHeader.w - 58.f, lay.logHeader.h,
-                     lowBuffer ? 6.4f : 6.8f, lowBuffer, lowBuffer ? kColOrange : statsCol, TextAlign::Right);
+        const std::string line = readSetHover ? (!cachedSnap_.connected ? "Remote Script isn't running"
+                                                 : !readSetKnown() ? "Older Remote Script: run the installer"
+                                                 : readsSet      ? "Saved set: read here only, never sent"
+                                                                 : "Your saved set is never opened")
+                                              : std::string(lowBuffer ? bufNotice : statsBuf);
+        const bool warnBuf = lowBuffer && !readSetHover;
+        const float size = ctx.measureTextWidth(line, 6.8f, warnBuf) <= noticeW ? 6.8f : 6.2f;
+        ctx.drawText(line, noticeX, lay.logHeader.y, noticeW, lay.logHeader.h, warnBuf ? 6.4f : size, warnBuf,
+                     warnBuf ? kColOrange : (readSetHover ? kColBlue : statsCol), TextAlign::Right);
     } else {
-        ctx.drawText(bufNotice, lay.logHeader.x + 52.f, lay.logHeader.y, lay.logHeader.w - 58.f, lay.logHeader.h,
+        ctx.drawText(bufNotice, noticeX, lay.logHeader.y, noticeW, lay.logHeader.h,
                      6.4f, lowBuffer, lowBuffer ? kColOrange : kColTextDim, TextAlign::Right);
         ctx.fillRect(lay.statusBox.x, lay.statusBox.y, lay.statusBox.w, lay.statusBox.h, kColBgInset);
         ctx.strokeRect(lay.statusBox.x + 0.5f, lay.statusBox.y + 0.5f, lay.statusBox.w - 1.0f, lay.statusBox.h - 1.0f, kColNavyBorder, 1.0f);
@@ -1341,9 +1374,9 @@ void MasterUiController::paint(IDrawContext& ctx) {
         ctx.strokeRect(lay.diffPanel.x + 0.5f, 0.5f, lay.diffPanel.w - 1.0f, lay.diffPanel.h - 1.0f, kColNavyBorder, 1.0f);
         ctx.drawText("SPECTRUM  [ORIG / FIXED / DIFF]", lay.fftPlot.x, 4.f, lay.fftPlot.w, 14.f, 7.3f, false, kColTextDim, TextAlign::Center);
         drawSpectrum(ctx, lay);
-        drawCheckbox(ctx, lay.chkOrig,  "ORIG",  model_.showOrig != 0,      kColTextWhite, kColWhiteFill);
-        drawCheckbox(ctx, lay.chkFixed, "FIXED", model_.showFixed != 0,     kColBlue,      kColBlueFill);
-        drawCheckbox(ctx, lay.chkDiff,  "DIFF",  model_.showDiffTrace != 0, kColOrange,    kColOrangeFill);
+        drawCheckbox(ctx, lay.chkOrig,  "ORIG",  model_.showOrig != 0,      true, kColTextWhite, kColWhiteFill);
+        drawCheckbox(ctx, lay.chkFixed, "FIXED", model_.showFixed != 0,     true, kColBlue,      kColBlueFill);
+        drawCheckbox(ctx, lay.chkDiff,  "DIFF",  model_.showDiffTrace != 0, true, kColOrange,    kColOrangeFill);
         ctx.drawText("METERING MODE", lay.meterTitle.x, lay.meterTitle.y, lay.meterTitle.w, lay.meterTitle.h,
                      6.2f, false, kColTextDim, TextAlign::Center);
         drawButton(ctx, lay.btnMeterRms,  "RMS",  model_.meterMode == 0, false, hoveredWidget_ == kBtnMeterRms,  false, false, 6.5f);

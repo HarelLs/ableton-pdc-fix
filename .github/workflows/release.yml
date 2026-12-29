@@ -121,6 +121,8 @@ jobs:
           ### Privacy
           PDCFIX runs only on your computer. It needs no internet connection to run, collects nothing about you and sends nothing to anyone. It only writes small working files on your computer and status lines in Live's log.
 
+          Some fixes need things that Live only writes into the set file (`.als`): sidechain sources, automation, Track Delays and sends. So the script reads the set that is open. It never changes the file. To switch this off, untick `READ .ALS` in PDCFixer Control: the file is not opened any more.
+
           ### From the source code
           Download **Source code (zip)** below, unzip it and run the install script from inside the folder. It builds the plug-in on your computer and installs it with the Ableton Remote Script.
           - **macOS** (needs the Xcode Command Line Tools and CMake): `bash scripts/install_mac.sh`, or `bash scripts/install_mac.sh --au` for the Audio Unit

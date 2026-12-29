@@ -2,6 +2,11 @@
 
 ## v0.4.4 (in development)
 
+### `READ .ALS`: you decide whether your saved set is read
+- Some fixes read the saved set (`.als`) for what Live doesn't show to scripts: sidechain sources, automation, Track Delays and sends. The Privacy notes didn't say so; now they do, in the README, the install notes and in `PDCFixer Control` itself (hover over the box).
+- The new checkbox `READ .ALS` at the right end of the `LOG` bar switches it off. The file is then not opened, nor its date looked at, in any set and after a restart. What was known from it is forgotten. The fixes go on without it: `PING ALL` finds hidden sidechains with its silent test and looks for the open place of a filter by moving the playhead.
+- As before, the file is never changed and nothing leaves the computer.
+
 ### Engineering (P2-3)
 - The Remote Script tests are one file per topic (`Remote_Script/tests/test_*.py`) on a shared stand-in for Live (`live_mock.py`). `ctest` runs every file as its own test, so `ctest -j4` runs them side by side.
 - The Audio Unit also builds with the Xcode generator (it looked for the VST3 under the wrong name). CI builds it that way and checks the finished component.

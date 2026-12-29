@@ -1,15 +1,18 @@
 # pyright: reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 # (mock objects get Live attributes assigned per test; self._surf is created in each test)
 """Wiring that only the saved set shows."""
+import builtins
 import gzip
+import io
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 from live_mock import (  # noqa: E402
     LISTENER, MockParam, MockChain, MockDevice, psamples, listeners, by_pos, MockTrack, MockSong, SurfaceCase, pint)
-from PDCFixer import constants, null_monitor, sidechain  # noqa: E402
+from PDCFixer import settings, constants, null_monitor, sidechain  # noqa: E402
 
 
 class SavedRoutesTests(SurfaceCase):
@@ -78,6 +81,84 @@ class SavedRoutesTests(SurfaceCase):
             self._read(surf)
             self.scan()
             self.assertEqual(sum(psamples(d, "Align Delay") for d in listeners(lead)), want or 0, xml)
+
+    def _watch_opens(self):
+        """Every path anything opens or looks at the date of from here on."""
+        seen = []
+        real_open, real_gzip, real_time = io.open, gzip.open, os.path.getmtime
+        for target, name, real in ((builtins, "open", real_open), (gzip, "open", real_gzip), (os.path, "getmtime", real_time)):
+            def spy(path, *a, _real=real, **kw):
+                seen.append(str(path))
+                return _real(path, *a, **kw)
+            p = mock.patch.object(target, name, spy)
+            p.start()
+            self.addCleanup(p.stop)
+        return lambda: [x for x in seen if x.endswith(".als")]
+
+    def test_read_als_off_never_touches_the_saved_set(self):
+        song, kick, lead = self._duck_song([MockDevice("Simpler", dev_type=1, latency=300)])
+        surf = self.surface(song)
+        self.insert(with_start=True)
+        self._save(song, [self.OURS, self._plug("AudioIn/Track.50/PostFxOut") + self.OURS])
+        opened = self._watch_opens()
+        self._read(surf)
+        self.assertTrue(opened())  # the spy works, and reading is on until it is switched off
+        self.assertTrue(self.scan()["readSet"])
+        self.assertTrue(surf._saved_keys)
+
+        surf._routes_file = None  # as if about to read it again
+        res = self.rpc({"cmd": "set_read_set", "on": False, "mode": 0, "bypass": 0})
+        self.assertFalse(res["readSet"])
+        self.assertIn("not opened", res["status"])
+        self.assertEqual((surf._saved_keys, surf._saved_delays, surf._saved_sends), ({}, {}, {}))
+        before = len(opened())
+        self._read(surf)
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        surf.pump()
+        self._read(surf)
+        self.assertEqual(len(opened()), before)
+        with self.assertRaises(settings.ReadingIsOff):
+            surf._settings.open_set(song.file_path)
+
+        # After a restart, with any set, it is still off
+        surf.disconnect()
+        surf = self.surface(song)
+        self._read(surf)
+        self.assertEqual(len(opened()), before)
+        self.assertFalse(self.scan()["readSet"])
+        self.assertTrue(self.rpc({"cmd": "set_read_set", "on": True, "mode": 0, "bypass": 0})["readSet"])
+        self._read(surf)
+        self.assertGreater(len(opened()), before)
+        self.assertTrue(surf._saved_keys)
+
+    def test_reading_stops_at_once_and_an_unclear_choice_means_off(self):
+        song, _kick, _lead = self._duck_song([MockDevice("Simpler", dev_type=1)])
+        surf = self.surface(song)
+        self.insert()
+        self._save(song, [self.OURS, self._plug("AudioIn/Track.50/PostFxOut") + self.OURS])
+        for _ in range(20):
+            surf._routes_next = 0.0
+            surf.update_display()
+            if surf._routes_job is not None:
+                break
+        reader = surf._routes_job["reader"]
+        self.rpc({"cmd": "set_read_set", "on": False})
+        self.assertIsNone(surf._routes_job)
+        self.assertIsNone(reader._file)
+        path = os.path.join(self._tmp.name, "settings.json")
+        for text in ("", "{", "[]", '{"readSet":"yes"}', '{"readSet":1}', "{}"):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            self.assertFalse(settings.Settings().read_set, text)
+        os.remove(path)
+        self.assertTrue(settings.Settings().read_set)
+
+    def test_choice_that_cannot_be_stored_still_holds(self):
+        surf = self.surface(MockSong([MockTrack(1, "A")]))
+        with mock.patch.object(settings, "_atomic_write_json", side_effect=OSError):
+            res = self.rpc({"cmd": "set_read_set", "on": False})
+        self.assertFalse(res["readSet"])
+        self.assertIn("until Live is closed", res["status"])
 
     def test_saved_set_that_does_not_match_is_not_used(self):
         for chains in (['<Eq8 Id="1"/>'], ['<Eq8 Id="1"/>', '<Eq8 Id="2"/>' + self._plug("AudioIn/Track.50/PostFxOut")],
