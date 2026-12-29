@@ -35,6 +35,9 @@ public:
         validSamples_ = 0;
     }
 
+    // The interleaved buffer (kCapacity frames), for users that keep their own place in it; nullptr until it is ready.
+    float* data() const { return buf_.load(std::memory_order_acquire); }
+
     bool isReady() const { return buf_.load(std::memory_order_acquire) != nullptr; }
 
     // RT-safe: asks the background service to allocate the buffer.

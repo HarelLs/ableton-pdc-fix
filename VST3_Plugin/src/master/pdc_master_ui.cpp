@@ -103,6 +103,10 @@ bool rowIsVar(const TrackLatencyRow& r, PhaseState& state) {
 }
 
 // Phase Fix lines tracks up with each other; the Main has nothing to line up with and would only delay everything.
+// P2-1: LONG. Orange while the user has to say whether so much hidden latency is real; blue once it is fixed (then VAR
+// and FIX, which are about the same track, come first).
+bool rowLongOpen(const TrackLatencyRow& r) { return r.longLat > 0 && !r.longOn; }
+
 bool rowIsMain(const TrackLatencyRow& r) { return r.channel >= PdcHub::kNumChannels; }
 
 std::vector<std::string> wrapLogText(IDrawContext& ctx, const std::string& text,
@@ -468,6 +472,8 @@ bool MasterUiController::tick() {
                 snap.rows[i].channel != cachedSnap_.rows[i].channel ||
                 snap.rows[i].listenerVersion != cachedSnap_.rows[i].listenerVersion ||
                 snap.rows[i].approxNull != cachedSnap_.rows[i].approxNull ||
+                snap.rows[i].longLat != cachedSnap_.rows[i].longLat ||
+                snap.rows[i].longOn != cachedSnap_.rows[i].longOn ||
                 snap.rows[i].phaseFix != cachedSnap_.rows[i].phaseFix) {
                 needsRepaint = true;
                 break;
@@ -479,7 +485,7 @@ bool MasterUiController::tick() {
         // The click is done once the script reports the new setting and has finished measuring
         bool waiting = false;
         for (const auto& row : cachedSnap_.rows) {
-            if (row.trackId == pendingFixTrack_) waiting = cachedSnap_.busy || row.phaseFix != pendingFixOn_;
+            if (row.trackId == pendingFixTrack_) waiting = cachedSnap_.busy || (pendingIsLong_ ? row.longOn : row.phaseFix) != pendingFixOn_;
         }
         if (!waiting || std::chrono::steady_clock::now() >= pendingFixUntil_) {
             pendingFixTrack_ = 0;
@@ -802,11 +808,23 @@ bool MasterUiController::onMouseDown(float x, float y) {
                     const auto& row = cachedSnap_.rows[static_cast<size_t>(rowIdx)];
                     PhaseState ps = PhaseState::None;
                     if (relX >= lay.colTrackW && !rowListenerOutdated(row)) {
+                        const bool longClick = rowLongOpen(row) || (row.longOn && !row.phaseFix && !rowIsVar(row, ps));
+                        if (longClick && !model_.bypass) {
+                            if (cachedSnap_.busy || pendingFixTrack_ != 0) break;  // still measuring
+                            pendingFixTrack_ = row.trackId;
+                            pendingFixOn_ = !row.longOn;
+                            pendingIsLong_ = true;
+                            pendingFixUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+                            remote_.requestLongLatency(row.trackId, row.longOn ? 0 : row.longLat, model_.mode, model_.bypass);
+                            break;
+                        }
+                        if (longClick) break;
                         const bool canFix = row.phaseFix || (rowIsVar(row, ps) && !rowIsMain(row));
                         if (canFix && !model_.bypass) {
                             if (cachedSnap_.busy || pendingFixTrack_ != 0) break;  // still measuring
                             pendingFixTrack_ = row.trackId;
                             pendingFixOn_ = !row.phaseFix;
+                            pendingIsLong_ = false;
                             pendingFixUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
                             remote_.requestPhaseFix(row.trackId, pendingFixOn_, model_.mode, model_.bypass);
                             break;
@@ -1189,7 +1207,15 @@ void MasterUiController::paint(IDrawContext& ctx) {
                                              ? &cachedSnap_.rows[static_cast<size_t>(hoveredRow_)] : nullptr;
             PhaseState hovState = PhaseState::None;
             const bool hovVar = hov && rowIsVar(*hov, hovState);
-            if (hov && !hovVar && !rowListenerOutdated(*hov) && (hov->phaseFix || hov->approxNull)) {
+            if (hov && !rowListenerOutdated(*hov) && (rowLongOpen(*hov) || (hov->longOn && !hovVar && !hov->phaseFix))) {
+                if (hov->longOn) {
+                    statusLine = hov->name + ": " + formatLat(hov->longLat, sampleRate_) + " of hidden latency fixed, as you confirmed. Click LONG to undo.";
+                    statusCol = kColBlue;
+                } else {
+                    statusLine = hov->name + ": " + formatLat(hov->longLat, sampleRate_) + " later than Live knows. Is it a slow plug-in, like a linear-phase EQ? Click LONG to fix it. If it is an echo or a reverb, leave it.";
+                    statusCol = kColOrange;
+                }
+            } else if (hov && !hovVar && !rowListenerOutdated(*hov) && (hov->phaseFix || hov->approxNull)) {
                 if (hov->phaseFix) {
                     statusLine = hov->name + ": Phase Fix is on, but all frequencies are already aligned. Click FIX to switch it off.";
                 } else {
@@ -1341,18 +1367,21 @@ void MasterUiController::paint(IDrawContext& ctx) {
             ctx.drawText(row.name,                            lay.table.x + 4.f,                          ry, lay.colTrackW - 4.f, 16.f, 7.3f, false, rFg, TextAlign::Left);
             const bool oldListener = rowListenerOutdated(row);  // AUTO ADD LISTENERS upgrades them
             PhaseState phase = PhaseState::None;
-            const bool isVar = !oldListener && rowIsVar(row, phase);
+            const bool longOpen = !oldListener && rowLongOpen(row);
+            const bool isVar = !oldListener && !longOpen && rowIsVar(row, phase);
             const bool phaseFixed = isVar && phase == PhaseState::Active;
             const bool varLatency = isVar && !phaseFixed;
-            const bool approx = !oldListener && !varLatency && row.approxNull;
-            const bool fixIdle = !oldListener && !isVar && row.phaseFix;  // on, with nothing to correct
+            const bool approx = !oldListener && !longOpen && !varLatency && row.approxNull;
+            const bool longFixed = !oldListener && !isVar && !row.phaseFix && row.longLat > 0 && row.longOn;
+            const bool fixIdle = !oldListener && !longOpen && !isVar && row.phaseFix;  // on, with nothing to correct
             const std::string typeText = (pendingFixTrack_ != 0 && row.trackId == pendingFixTrack_) ? std::string("...")
                                        : oldListener ? std::string("OLD")
+                                       : longOpen    ? std::string("LONG")
                                        : (varLatency ? std::string("VAR")
-                                                     : ((phaseFixed || fixIdle ? std::string("FIX") : row.type) + (approx ? "~" : "")));
+                                                     : ((phaseFixed || fixIdle ? std::string("FIX") : longFixed ? std::string("LONG") : row.type) + (approx ? "~" : "")));
             ctx.drawText(typeText, lay.table.x + lay.colTrackW, ry, lay.colTypeW, 16.f, 7.3f,
-                         false, (oldListener || varLatency) ? kColOrange
-                                : (phaseFixed ? kColBlue : (fixIdle ? kColTextDim : (approx ? kColOrange : rFg))), TextAlign::Left);
+                         false, (oldListener || longOpen || varLatency) ? kColOrange
+                                : (phaseFixed || longFixed ? kColBlue : (fixIdle ? kColTextDim : (approx ? kColOrange : rFg))), TextAlign::Left);
             ctx.drawText(formatLat(row.samples, sampleRate_), lay.table.x + lay.colTrackW + lay.colTypeW, ry, lay.colLatW - 2.f,   16.f, 7.3f, false, rFg, TextAlign::Left);
         }
 

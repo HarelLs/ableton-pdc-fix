@@ -79,6 +79,7 @@ class MockDevice:
                 MockParam("Switch Delay", 0.0, 1.0, 0.0),
                 MockParam("Match Count", 0.0, 1.0, 0.0),
                 MockParam("Held Ahead", 0.0, 1.0, 0.0),
+                MockParam("Long Latency", 0.0, 1.0, 0.0),
                 # the running build publishes its version code here (outputParameterChanges)
                 MockParam("Listener Version", 0.0, 1.0, constants.VERSION_CODE / float(constants.MAX_VERSION_CODE)),
             ]

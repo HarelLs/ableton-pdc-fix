@@ -2,6 +2,13 @@
 
 ## v0.4.4 (in development)
 
+### Hidden latency above 2048 samples (P2-1)
+- A track that arrives more than 2048 samples later than Live knows was ignored. Now `PING ALL` keeps listening, up to 32768 samples, and the track shows an orange `LONG` with the length. Click it if it is real latency (a linear-phase EQ, for example) and not an echo: the track is measured again and fixed. Click the blue `LONG` to undo. Nothing this long is ever applied without that click.
+- The choice is saved with the set. A longer arrival than the confirmed one is asked about again, and the choice is forgotten when a later `PING ALL` finds the latency gone.
+- `NULL` / `DIFF` and effects switched by automation work with the longer delays. The `NULL` timeline is twice as long; the extra buffers in a listener are only made for a track that needs them.
+- A ping that gets no answer now takes up to about 0.7 s longer (at 44.1 kHz).
+- Listeners from older sets don't have the new parameter: `AUTO ADD LISTENERS` upgrades them.
+
 ### `READ .ALS`: you decide whether your saved set is read
 - Some fixes read the saved set (`.als`) for what Live doesn't show to scripts: sidechain sources, automation, Track Delays and sends. The Privacy notes didn't say so; now they do, in the README, the install notes and in `PDCFixer Control` itself (hover over the box).
 - The new checkbox `READ .ALS` at the right end of the `LOG` bar switches it off. The file is then not opened, nor its date looked at, in any set and after a restart. What was known from it is forgotten. The fixes go on without it: `PING ALL` finds hidden sidechains with its silent test and looks for the open place of a filter by moving the playhead.

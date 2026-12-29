@@ -7,8 +7,8 @@ import random
 import time
 
 from .constants import (
-    LISTENER_NAME, MAX_CHANNELS, MAX_DELAY_SAMPLES, MAX_LISTENER_ID, MAX_MANUAL_LAT, MAX_PHASE_DELAY,
-    MAX_PING_UNREPORTED, POS_START, ROLE_BYPASS, ROLE_END, ROLE_START, VERSION, VERSION_CODE, _POS_NORM,
+    LISTENER_NAME, MAX_CHANNELS, MAX_DELAY_SAMPLES, MAX_LISTENER_ID, MAX_LONG_UNREPORTED, MAX_MANUAL_LAT,
+    MAX_PHASE_DELAY, MAX_PING_UNREPORTED, POS_START, ROLE_BYPASS, ROLE_END, ROLE_START, VERSION, VERSION_CODE, _POS_NORM,
     _STANDARD_RATES, _version_str,
 )
 from .ipc import get_ipc_dir
@@ -17,7 +17,8 @@ from .lom import _is_pdc_listener, _is_pdc_master, _obj_key, _rack_chains, _safe
 from .model import LatencyModel, _Node
 from .null_monitor import _effective_mix_matrix, _group_has_nontransparent_devices, _null_delays, _send_null_routes
 from .params import (
-    _get_param_norm, _listener_version, _param_map, _param_samples, _phase_fix_on, _set_param_norm, _set_samples,
+    _get_param_norm, _listener_version, _long_allowed, _most_hidden, _param_map, _param_samples, _phase_fix_on,
+    _set_param_norm, _set_samples,
 )
 from .sidechain import (
     _automated_device, _collect_ext_keys, _hears_its_input, _output_bus, _routing_source, _tap_place, _tc_info,
@@ -231,6 +232,31 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                                       prefix_status="Phase Fix on '%s'." % name)
         res = self._cmd_scan(mode=mode, bypass=bypass)
         res["status"] = self._status = "Phase Fix %s on '%s'." % ("on" if on else "off", name)
+        return res
+
+    def _cmd_set_long_latency(self, tid, samples, mode=0, bypass=0):
+        """P2-1: the user says that this much hidden latency on a track is real (0: take that back)."""
+        if self._is_inserting or self._is_pinging:
+            return {"ok": False, "busy": True, "status": "Still busy: wait for it or press STOP."}
+        tr = self._find_track_by_id(tid)
+        if tr is None:
+            return {"ok": False, "error": "track_not_found"}
+        end = _classify_listeners(list(getattr(tr, "devices", []) or []), self._intended)["end"]
+        p = _param_map(end).get("longLat") if end is not None else None
+        name = _safe_str(getattr(tr, "name", "Track"))
+        if p is None:
+            res = self._cmd_scan(mode=mode, bypass=bypass)
+            res["status"] = self._status = "Click AUTO ADD LISTENERS first: the listener on '%s' is too old." % name
+            return res
+        samples = max(0, min(MAX_LONG_UNREPORTED, samples))
+        _set_samples(p, samples, MAX_LONG_UNREPORTED)
+        self._settled_unrep.clear()
+        if samples and not bypass:  # measured again, so an echo that isn't the same twice is noticed
+            return self._cmd_ping_all(mode=mode, bypass=bypass, only_track=tr,
+                                      prefix_status="%d smp of hidden latency confirmed on '%s'." % (samples, name))
+        res = self._cmd_scan(mode=mode, bypass=bypass)
+        res["status"] = self._status = "'%s' %s." % (
+            name, "is fixed by %d smp once BYPASS is off" % samples if samples else "keeps the timing that Live knows about")
         return res
 
     def _cmd_set_read_set(self, on, mode=0, bypass=0):
@@ -449,7 +475,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                 manual = _param_samples(ep.get("manualLat"), MAX_MANUAL_LAT)
                 if meas > 0 and manual >= 0 and meas > manual:
                     # Phase Fix reports the delay it adds as part of the measured latency
-                    if meas - manual <= MAX_PING_UNREPORTED + (MAX_PHASE_DELAY if _phase_fix_on(end) else 0):
+                    if meas - manual <= _most_hidden(end) + (MAX_PHASE_DELAY if _phase_fix_on(end) else 0):
                         raw_unrep = meas - manual
                         prev = self._settled_unrep.get(node.key)
                         if prev is not None and prev[0] == manual and abs(raw_unrep - prev[1]) <= 1:
@@ -632,6 +658,10 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                 if auto:
                     extra_warnings.append("'%s': '%s' is automated. Phase Fix only fits the setting it was measured at." % (
                         raw_name, auto))
+            if node.ping_rejected:
+                row["long"] = node.ping_rejected
+            elif node.unreported > MAX_PING_UNREPORTED and _long_allowed(cls["end"]):
+                row["long"], row["longOn"] = node.unreported, True
             if send_routes:
                 row["sends"] = send_routes
             rows.append(row)
@@ -644,7 +674,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         warnings = self._version_warnings(model) + list(model.warnings) + extra_warnings + list(self._probe_warnings)
         for node in model.nodes:
             if node.ping_rejected:
-                warnings.append("Ping on '%s' measured %d smp more than Live reports - ignored (echo/reverb tail?)." % (
+                warnings.append("'%s' arrives %d smp later than Live knows - not used: is it latency or an echo? See LONG." % (
                     _safe_str(getattr(node.track, "name", "")), node.ping_rejected))
         if on_count == 0 and (not self._is_inserting):
             self._status = "Click AUTO ADD LISTENERS to insert PDCFixer Listener across tracks."

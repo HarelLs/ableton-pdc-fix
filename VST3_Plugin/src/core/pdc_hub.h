@@ -135,7 +135,7 @@ struct ChannelSlot {
 class PdcHub {
 public:
     static constexpr int kNumChannels = 128;
-    // Lock-free same-pass live null timeline (65536 stereo frames, 1 MB), addressed by Master Control's own
+    // Lock-free same-pass live null timeline (131072 stereo frames, 2 MB), addressed by Master Control's own
     // free-running sample counter (masterFreePos), not by projectTimeSamples (frozen while stopped).
     // On each DAW audio callback, all tracks run before Master: a Chain End with unreportedLat > 0 adds
     // (x(t) - x(t - unreportedLat)) * mixGain at timeline position masterFreePos + i + nullDelay, where
@@ -145,10 +145,10 @@ public:
     // Master drains its block on every callback (NULL or DIFF on or off); a track only writes when Master ran since
     // its own last block. Anything that could leave data on the timeline that Master won't consume in order
     // (Master skipped a callback, a track's nullDelay changed) marks it stale and Master clears it first.
-    static constexpr size_t kNullBusFrames = 65536;
+    static constexpr size_t kNullBusFrames = 131072;
     static constexpr size_t kNullBusMask = kNullBusFrames - 1;
     static constexpr int kMaxNullBlock = 16384;  // longest block written / read (longer blocks: the rest is skipped)
-    static constexpr int kMaxNullDelay = static_cast<int>(kNullBusFrames) - kMaxNullBlock;  // ~1 s at 48 kHz
+    static constexpr int kMaxNullDelay = static_cast<int>(kNullBusFrames) - kMaxNullBlock;  // ~2.4 s at 48 kHz
     static constexpr float kNullFixedScale = 8388608.0f; // 2^23: 24-bit precision
     static constexpr float kNullMaxAbs = 8.0f;           // +18 dBFS per contribution and per summed sample
 
@@ -211,7 +211,7 @@ public:
     uint64_t masterFreePos() const { return masterFreePos_.load(std::memory_order_relaxed); }
     void markNullStale() { nullStale_.store(true, std::memory_order_relaxed); }
     // Master (audio thread, before it reads): clear the whole timeline if a track flagged it stale.
-    // Bounded work (2 x 65536 stores), only after such an event.
+    // Bounded work (2 x 131072 stores), only after such an event.
     void clearNullIfStale() {
         if (!nullStale_.exchange(false, std::memory_order_relaxed)) return;
         for (auto& v : nullAccL_) v.store(0, std::memory_order_relaxed);

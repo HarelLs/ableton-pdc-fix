@@ -172,6 +172,15 @@ void runScenario(const char* label, const std::vector<TrackSpec>& specs, const s
         setup[k].add(PdcFixer::kParamChannel, static_cast<double>(specs[k].ch - 1) / (PdcFixer::kMaxChannels - 1));
         setup[k].add(PdcFixer::kParamManualLatency,
                      static_cast<double>(specs[k].declared) / static_cast<double>(PdcFixer::kMaxManualLatency));
+        if (specs[k].unreported > PdcFixer::kMaxPingUnreported) {
+            // More than a ping may claim by itself: the user confirmed it (LONG). The background thread then gets
+            // the longer buffer; here it is done at once.
+            setup[k].add(PdcFixer::kParamLongLatency,
+                         static_cast<double>(specs[k].unreported) / PdcFixer::kMaxLongUnreported);
+            float z = 0.0f, a = 0.0f, b = 0.0f;
+            runBlock(*procs[k], &z, &z, &a, &b, 1, &setup[k], false);
+            PdcFixer::DelayBufferService::instance().serviceNow();
+        }
     }
     PdcFixer::PdcMasterProcessor mp;
     CHECK(mp.initialize(nullptr) == Steinberg::kResultOk);
@@ -420,6 +429,12 @@ void runNullOracleTests() {
     }
     // F. a single track
     runScenario("single track", {{9, 0, 1500, 1.0f}}, {480, 480, 960}, 24000, {{0, true, true}}, true);
+
+    // F2. P2-1: hidden latency far above what a ping may claim by itself, once the user has confirmed it
+    runScenario("long hidden latency", {{1, 0, 6000, 0.8f}, {2, 500, 20000, 1.0f}, {3, 131, 300, 0.7f}, {4, 64, 0, 1.0f}},
+                mixedBlocks, 60000, {{0, true, true}}, true);
+    runScenario("longest hidden latency", {{1, 0, PdcFixer::kMaxLongUnreported, 1.0f}, {2, 9555, 0, 1.0f}},
+                {512, 4096, 77}, 90000, {{0, true, true}}, true);
 
     // H. P0-1 stereo balance pan, split-stereo pan (L<->R swap & mono collapse), and A/B crossfader
     const std::vector<TrackSpec> stereoPanned = {

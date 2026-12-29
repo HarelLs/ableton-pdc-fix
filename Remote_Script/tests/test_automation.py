@@ -169,7 +169,7 @@ class BestSpotTests(SurfaceCase):
         return pinged
 
     def _switch_delay(self, i=0):
-        return int(round(pval(listeners(self.song.tracks[i])[-1], "Switch Delay") * constants.MAX_PING_UNREPORTED))
+        return int(round(pval(listeners(self.song.tracks[i])[-1], "Switch Delay") * constants.MAX_LONG_UNREPORTED))
 
     def _playhead(self, surf, t):
         self.song._time = t
@@ -277,7 +277,7 @@ class BestSpotTests(SurfaceCase):
         return surf, sync, end, listeners(kick)[-1]
 
     def _holding(self, d):
-        return tuple(int(round(pval(d, n) * constants.MAX_PING_UNREPORTED)) for n in ("Switch Delay", "Held Ahead"))
+        return tuple(int(round(pval(d, n) * constants.MAX_LONG_UNREPORTED)) for n in ("Switch Delay", "Held Ahead"))
 
     def test_hidden_latency_in_front_of_a_keyed_compressor(self):
         surf, sync, end, kick = self._switched_before_ducker(lambda t: 1.0 if t > 100 else 0.0, after=20)
@@ -321,6 +321,18 @@ class BestSpotTests(SurfaceCase):
             self.assertEqual(len([t for _n, t in pinged if t < 100]), len(values))
             self.assertEqual(self._switch_delay(), want, values)
             surf.disconnect()
+
+    def test_long_hidden_latency_of_a_switched_effect(self):
+        surf = self._setup(("Lead", self._switched(lambda t: 1.0 if t > 100 else 0.0)))
+        self._song_data()
+        hidden = lambda name, t: 6000 if t > 100 else 0
+        self._measure(surf, hidden)
+        self.assertEqual(self._switch_delay(), 0)  # not confirmed: nothing is held back for it
+        param(listeners(self.song.tracks[0])[-1], "Long Latency").value = 6000.0 / constants.MAX_LONG_UNREPORTED
+        self._measure(surf, hidden)
+        self.assertEqual(self._switch_delay(), 6000)
+        self._playhead(surf, 150.0)
+        self.assertEqual(self._switch_delay(), 0)
 
     def test_two_switched_effects_and_no_set_data(self):
         a, b = self._switched(lambda t: 1.0 if t > 60 else 0.0), self._switched(lambda t: 1.0 if t > 180 else 0.0)

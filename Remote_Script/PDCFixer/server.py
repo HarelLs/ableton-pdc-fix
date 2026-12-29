@@ -150,6 +150,9 @@ class RequestServer(object):
         if cmd == "set_phase_fix":
             return self._cmd_set_phase_fix(int(req.get("track_id", 0)), bool(req.get("on", False)),
                                            mode=int(req.get("mode", 0)), bypass=int(req.get("bypass", 0)))
+        if cmd == "set_long_latency":
+            return self._cmd_set_long_latency(int(req.get("track_id", 0)), int(req.get("samples", 0)),
+                                              mode=int(req.get("mode", 0)), bypass=int(req.get("bypass", 0)))
         if cmd == "set_read_set":
             return self._cmd_set_read_set(req.get("on") is True, mode=int(req.get("mode", 0)),
                                           bypass=int(req.get("bypass", 0)))

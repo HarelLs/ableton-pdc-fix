@@ -1,6 +1,8 @@
 from __future__ import absolute_import, division, unicode_literals
 
-from .constants import MAX_MATCH_COUNT, MAX_VERSION_CODE, VERSION_CODE
+from .constants import (
+    LONG_TOLERANCE, MAX_LONG_UNREPORTED, MAX_MATCH_COUNT, MAX_PING_UNREPORTED, MAX_VERSION_CODE, VERSION_CODE,
+)
 from .lom import _safe_str
 
 
@@ -35,6 +37,8 @@ def _param_map(dev):
                 out["switchDelay"] = p
             elif pn == "held ahead":
                 out["heldAhead"] = p
+            elif pn == "long latency":
+                out["longLat"] = p
             elif pn == "match count":
                 out["matchCount"] = p
             elif pn == "listener version":
@@ -107,22 +111,33 @@ def _listener_version(dev):
 
 def _needs_upgrade(dev):
     """True for a listener Live restored with an older parameter list although this build is running: before v0.3.2
-    without 'Listener Version', before v0.4.2 without 'Phase Fix', before v0.4.3 without 'Held Ahead'. Replacing
-    it is the only way to get them."""
+    without 'Listener Version', before v0.4.2 without 'Phase Fix', before v0.4.3 without 'Held Ahead',
+    before v0.4.4 without 'Long Latency'. Replacing it is the only way to get them."""
     code = _listener_version(dev)
     if code == 0:
         return True
     pm = _param_map(dev)
-    return code == VERSION_CODE and ("phaseFix" not in pm or "heldAhead" not in pm)
+    return code == VERSION_CODE and ("phaseFix" not in pm or "heldAhead" not in pm or "longLat" not in pm)
 
 
 def _phase_fix_on(dev):
     return _get_param_norm(_param_map(dev).get("phaseFix")) >= 0.5
 
 
+def _long_allowed(end):
+    """Hidden latency above the normal limit that the user confirmed for this Chain End's track (0 = none)."""
+    return max(0, _param_samples(_param_map(end).get("longLat"), MAX_LONG_UNREPORTED))
+
+
+def _most_hidden(end):
+    """The most hidden latency a ping of this track may claim. More could be an echo, and isn't used."""
+    allowed = _long_allowed(end)
+    return max(MAX_PING_UNREPORTED, allowed + LONG_TOLERANCE if allowed else 0)
+
+
 # Listener state no scan can rebuild: an upgraded listener takes it over from the one it replaces
 # (everything else is rewritten by the next scan).
-_CARRIED_PARAMS = ("listenerId", "probeKey", "phaseFix")
+_CARRIED_PARAMS = ("listenerId", "probeKey", "phaseFix", "longLat")
 
 
 def _listener_position(dev):

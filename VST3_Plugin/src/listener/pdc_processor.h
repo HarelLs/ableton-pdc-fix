@@ -7,6 +7,7 @@
 #include "core/switch_delay.h"
 #include "core/ping_correlator.h"
 #include "core/sidechain_probe.h"
+#include "core/long_ping.h"
 #include "core/ping_pick.h"
 #include "core/tail_gate.h"
 #include "public.sdk/source/vst/vstaudioeffect.h"
@@ -64,6 +65,7 @@ private:
     std::atomic<int> probeKey_{0};      // Sync Point: Listener ID of its key track's Chain End (persisted)
     std::atomic<int> phaseFix_{0};      // Chain End: align every frequency of a VAR track (persisted)
     std::atomic<int> switchDelay_{0};   // hidden latency missing while an effect is off (samples)
+    std::atomic<int> longLatency_{0};   // Chain End: hidden latency above the normal limit the user allowed (persisted)
     std::atomic<int> heldAhead_{0};     // Chain End: what the Sync Points in front already make up for
 
     // This Chain End's own copy of its last ping (see ChannelSlot::measOwner)
@@ -97,9 +99,12 @@ private:
     StereoDelayLine delayLine_;
     // Preallocated (setupProcessing, non-RT) circular input history for same-pass live nulling
     // of unreported latency: Chain End emits (in(t) - in(t - unreportedLat)) * mixGain into PdcHub.
+    // Interleaved. A track with an allowed Long Latency uses longHist_, which the background service allocates.
     static constexpr uint32_t kUnrepHistSize = 4096; // power of 2 > kMaxPingUnreported (2048)
-    std::vector<float> unrepHistL_;
-    std::vector<float> unrepHistR_;
+    std::vector<float> unrepHist_;
+    StereoDelayLine longHist_;
+    StereoDelayLine longSwitch_;        // the same for switchLine_
+    const float* histInUse_ = nullptr;
     uint32_t unrepWp_ = 0;
     uint32_t unrepFilled_ = 0;          // contiguous history samples (a gap would read stale audio)
     uint64_t procBlock_ = 0;            // audio blocks processed (detects history gaps from any early return)
@@ -116,6 +121,10 @@ private:
     int pingWake_ = 0;                // audio thread only: samples of wake-up noise sent before the requested ping
     uint32_t wakeSeed_ = 1;
     PingCorrelator::ProbeEmitter probeEmitter_; // audio thread only: O(1) MLS burst transmitter for Chain Start
+    LongPing longPing_;                 // audio thread only: a ping that found nothing within the normal limit goes on
+    bool longDone_ = false;             // ... and is over, but Sync Points in front may still need a moment
+    int longDoneAt_ = 0;
+    PingCorrelator::Result longResult_{};
     std::unique_ptr<PingCorrelator> pingCorr_;  // preallocated in initialize() (non-RT): zero-alloc GCC-PHAT
     // Phase alignment (phase_align.h). phaseFir_ is the audio thread's copy of what phaseStore_ holds.
     void updatePhaseFir(const PingCorrelator::Result& corr, double sr);
@@ -128,7 +137,8 @@ private:
     bool phasePublishPending_ = false;
     PhaseState phaseFail_ = PhaseState::None;
     PhaseConvolver phaseConv_;
-    static_assert(SwitchDelay::kMaxDelay == kMaxPingUnreported);
+    static_assert(SwitchDelay::kSize > kMaxPingUnreported);
+    static_assert(StereoDelayLine::kCapacity > static_cast<size_t>(kMaxLongUnreported) + PhaseFir::kMaxTaps);
     SwitchDelay switchLine_;
     uint64_t lastSwitchBlock_ = 0;
     int matchCount_ = 0;

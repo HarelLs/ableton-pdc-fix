@@ -86,14 +86,16 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setupProcessing(Steinberg::Vst:
     wasPlaying_ = false;
     tailGate_.reset();
     fadeGain_ = 1.0f;
-    unrepHistL_.assign(kUnrepHistSize, 0.0f);
-    unrepHistR_.assign(kUnrepHistSize, 0.0f);
+    unrepHist_.assign(static_cast<size_t>(kUnrepHistSize) * 2, 0.0f);
+    histInUse_ = nullptr;
     unrepWp_ = 0;
     unrepFilled_ = 0;
     hasLastContTime_ = false;
     expectedNextContTime_ = 0;
     pingArmAt_ = -1;
     pingPick_.reset();
+    longPing_.reset();
+    longDone_ = false;
     if (pingCorr_) pingCorr_->reset(0);
     phaseConv_.allocate(std::max<int>(newSetup.maxSamplesPerBlock, 1024));
     switchLine_.prepare(std::max<int>(newSetup.maxSamplesPerBlock, 1024));
@@ -103,6 +105,8 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setupProcessing(Steinberg::Vst:
                           (directDelay_.load(std::memory_order_relaxed) > 0 ||
                            mode_.load(std::memory_order_relaxed) == 1);
     if (mayDelay || delayLine_.allocationRequested()) delayLine_.allocate();
+    if (longLatency_.load(std::memory_order_relaxed) > 0 || longHist_.allocationRequested()) longHist_.allocate();
+    if (longSwitch_.allocationRequested()) longSwitch_.allocate();
     return AudioEffect::setupProcessing(newSetup);
 }
 
@@ -220,12 +224,24 @@ void PdcFixerProcessor::notifyLatencyChanged(int newLatency, bool isPlaying) {
 // Audio thread, Sync Point: listens to the same ping as the Chain End. Its window can't end later than the Chain
 // End's (which has at least as much reported latency in front), so the ping is never over before this is done.
 void PdcFixerProcessor::measureAtSync(const ChannelSlot& slot, const float* inL, const float* inR, int n, double sr) {
-    if (!pingCorr_ || !slot.pingInFlight.load(std::memory_order_acquire)) return;
+    if (!pingCorr_) return;
+    auto found = [&](const PingCorrelator::Result& corr, int declaredHere) {
+        syncDone_ = true;
+        if (!corr.matchedProbe || corr.lagSamples < 0 || corr.lagSamples - declaredHere > kMaxLongUnreported) return;
+        matchCount_ = matchCount_ >= kMaxMatchCount ? 1 : matchCount_ + 1;
+        syncManualAt_.store(manualLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        syncMeasured_.store(corr.lagSamples, std::memory_order_relaxed);
+    };
+    if (!slot.pingInFlight.load(std::memory_order_acquire)) {
+        longPing_.reset();
+        return;
+    }
     const int manual = manualLatency_.load(std::memory_order_relaxed);
     const int declared = std::max(0, manual - slot.startLatency.load(std::memory_order_relaxed));
     const int elapsed = slot.pingElapsed.load(std::memory_order_relaxed);
     if (elapsed == 0) {
         pingCorr_->reset(declared);
+        longPing_.reset();
         syncMeasured_.store(-1, std::memory_order_relaxed);
         syncDone_ = false;
     }
@@ -233,15 +249,19 @@ void PdcFixerProcessor::measureAtSync(const ChannelSlot& slot, const float* inL,
     const int last = declared + kMaxPingUnreported + PingCorrelator::kProbeLen + 128;
     for (int i = 0; i < n; ++i) {
         pingCorr_->push(elapsed + i, 0.5f * (inL[i] + inR[i]));
-        if (elapsed + i < last) continue;
-        syncDone_ = true;
-        const PingCorrelator::Result corr = pingCorr_->analyze(sr);
-        if (corr.matchedProbe && corr.lagSamples >= 0 && corr.lagSamples - declared <= kMaxPingUnreported) {
-            matchCount_ = matchCount_ >= kMaxMatchCount ? 1 : matchCount_ + 1;
-            syncManualAt_.store(manual, std::memory_order_relaxed);
-            syncMeasured_.store(corr.lagSamples, std::memory_order_relaxed);
+        if (longPing_.active()) {
+            PingCorrelator::Result corr{};
+            if (!longPing_.step(*pingCorr_, declared + kMaxLongUnreported, sr, corr)) continue;
+            found(corr, declared);
+            return;
         }
-        return;
+        if (elapsed + i < last) continue;
+        const PingCorrelator::Result corr = pingCorr_->analyze(sr);
+        if (corr.matchedProbe && corr.lagSamples - declared <= kMaxPingUnreported) {
+            found(corr, declared);
+            return;
+        }
+        longPing_.begin();
     }
 }
 
@@ -266,6 +286,12 @@ void PdcFixerProcessor::publishResult(Steinberg::Vst::ProcessData& data, int lat
 
 void PdcFixerProcessor::holdBack(const float* inL, const float* inR, int n, int most, bool restart, const float*& srcL,
                                  const float*& srcR) {
+    float* store = nullptr;
+    if (most >= SwitchDelay::kSize) {  // more than its own buffer holds
+        store = longSwitch_.data();
+        if (store == nullptr) longSwitch_.requestAllocation();  // until then it holds back what it can
+    }
+    switchLine_.useStore(store, static_cast<int>(StereoDelayLine::kCapacity));
     if (lastSwitchBlock_ + 1 != procBlock_ || restart) switchLine_.reset();
     lastSwitchBlock_ = procBlock_;
     switchLine_.process(inL, inR, n, std::min(switchDelay_.load(std::memory_order_relaxed), most));
@@ -418,12 +444,16 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                     phaseFix_.store((val >= 0.5) ? 1 : 0, std::memory_order_relaxed);
                     break;
                 case kParamSwitchDelay:
-                    switchDelay_.store(std::clamp(static_cast<int>(std::llround(val * kMaxPingUnreported)), 0,
-                                                  kMaxPingUnreported), std::memory_order_relaxed);
+                    switchDelay_.store(std::clamp(static_cast<int>(std::llround(val * kMaxLongUnreported)), 0,
+                                                  kMaxLongUnreported), std::memory_order_relaxed);
                     break;
                 case kParamHeldAhead:
-                    heldAhead_.store(std::clamp(static_cast<int>(std::llround(val * kMaxPingUnreported)), 0,
-                                                kMaxPingUnreported), std::memory_order_relaxed);
+                    heldAhead_.store(std::clamp(static_cast<int>(std::llround(val * kMaxLongUnreported)), 0,
+                                                kMaxLongUnreported), std::memory_order_relaxed);
+                    break;
+                case kParamLongLatency:
+                    longLatency_.store(std::clamp(static_cast<int>(std::llround(val * kMaxLongUnreported)), 0,
+                                                  kMaxLongUnreported), std::memory_order_relaxed);
                     break;
                 case kParamListenerVersion:
                     versionPublished_ = false;  // the host wrote a (saved / stale) value: publish ours again
@@ -659,20 +689,30 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         if (!inFlight || elapsed == 0) {
             pingArmAt_ = -1;  // a new ping (the Start rewinds pingElapsed)
             pingPick_.reset();
+            longPing_.reset();
+            longDone_ = false;
             if (pingCorr_) pingCorr_->reset(declared);
         }
         if (inFlight) {
             const int minExpected = std::max(0, declared - 128);
             const int pingTimeout = std::max(
                 static_cast<int>(std::lround(2.0 * (sr > 8000.0 ? sr : 48000.0))),
-                declared + kMaxPingUnreported + PingCorrelator::kProbeLen + 256);
+                declared + kMaxLongUnreported + 4 * PingCorrelator::kFftN);  // (the last window and the wait after it)
             const int quietEnd = std::min(
                 pingTimeout,
                 declared + kMaxPingUnreported + PingCorrelator::kProbeLen + 128);
             bool done = false;
             auto finalizePing = [&]() {
-                PingCorrelator::Result corr{};
-                if (pingCorr_) corr = pingCorr_->analyze(sr);
+                PingCorrelator::Result corr = longResult_;
+                if (!longDone_) {
+                    // (a match that is cut off by the end of the window may be wrong: the long search looks again)
+                    corr = pingCorr_ ? pingCorr_->analyze(sr) : PingCorrelator::Result{};
+                    const int normal = declared + kMaxPingUnreported;
+                    if (pingCorr_ && (!corr.matchedProbe || corr.lagSamples > normal) && (pingArmAt_ < 0 || pingArmAt_ > normal)) {
+                        longPing_.begin();
+                        return;
+                    }
+                }
                 if (corr.matchedProbe) {
                     matchCount_ = matchCount_ >= kMaxMatchCount ? 1 : matchCount_ + 1;
                     slot.pingConfidence.store(corr.confidence, std::memory_order_relaxed);
@@ -686,7 +726,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                     updatePhaseFir(corr, sr);
                     slot.manualAtPing.store(manualLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
                     slot.preAtPing.store(preLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-                } else if (pingArmAt_ >= 0) {
+                } else if (pingArmAt_ >= 0 && !longDone_) {
                     // Fallback to impulse arrival picker (e.g. synthetic 1-sample spike)
                     slot.measuredLatency.store(pingPick_.pick(), std::memory_order_relaxed);
                     clearPhaseFir();
@@ -714,7 +754,23 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
             };
             for (int i = 0; i < n; ++i) {
                 const float mono = 0.5f * (inL[i] + inR[i]);
+                if (longDone_) {  // the result is in, and Sync Points in front have had their time too
+                    if (elapsed >= longDoneAt_) {
+                        finalizePing();
+                        break;
+                    }
+                    ++elapsed;
+                    continue;
+                }
                 if (pingCorr_) pingCorr_->push(elapsed, mono);
+                if (longPing_.active()) {
+                    if (longPing_.step(*pingCorr_, declared + kMaxLongUnreported, sr, longResult_)) {
+                        longDone_ = true;
+                        longDoneAt_ = elapsed + PingCorrelator::kHop + 64;
+                    }
+                    ++elapsed;
+                    continue;
+                }
                 const float peak = std::max(std::fabs(inL[i]), std::fabs(inR[i]));
                 if (pingArmAt_ < 0) {
                     // Before the chain's declared LOM latency only a strong spike (> 0.35) arms the ping.
@@ -726,19 +782,17 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                 }
                 if (pingArmAt_ >= 0) {
                     pingPick_.add(elapsed, elapsed < minExpected ? 0.5f * peak : peak);
-                    const int searchEnd = std::min(
+                    // (later than the normal limit: the long search takes over in time, before the window is full)
+                    const int searchEnd = pingArmAt_ > declared + kMaxPingUnreported ? quietEnd : std::min(
                         pingTimeout,
                         std::max(pingArmAt_ + PingCorrelator::kProbeLen + 128,
                                  declared + kMaxPingUnreported + PingCorrelator::kProbeLen + 128));
-                    if (elapsed >= searchEnd) {
-                        finalizePing();
-                        break;
-                    }
+                    if (elapsed >= searchEnd) finalizePing();
                 } else if (elapsed >= quietEnd) {
                     // Even if attenuated below PingPick's threshold, GCC-PHAT can lock onto -30 dB MLS bursts.
                     finalizePing();
-                    break;
                 }
+                if (done) break;
                 ++elapsed;
                 if (elapsed > pingTimeout) {
                     finalizePing();
@@ -757,7 +811,14 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         const int manualLat = manualLatency_.load(std::memory_order_relaxed);
         const int preLat = preLatency_.load(std::memory_order_relaxed);
         const bool pingFresh = (pingManual < 0) || (pingManual == manualLat && pingPre == preLat);
-        const bool pingPlausible = (measured + preLat) - manualLat <= kMaxPingUnreported;
+        const int claimed = (measured + preLat) - manualLat;
+        const int allowed = longLatency_.load(std::memory_order_relaxed);
+        bool pingPlausible = claimed <= kMaxPingUnreported;
+        if (!pingPlausible && allowed > 0 && claimed <= allowed + kLongTolerance) {
+            // The user confirmed that this much is latency. It counts as soon as there is a buffer for it.
+            pingPlausible = longHist_.isReady();
+            if (!pingPlausible) longHist_.requestAllocation();
+        }
         const int pingTotal = (slot.hasStart() && measured >= 0 && pingFresh && pingPlausible)
                                   ? std::min(kMaxManualLatency, measured + preLat)
                                   : -1;
@@ -779,7 +840,9 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                                                        : (phaseUsable ? PhaseState::Available : phaseFail_)),
                               std::memory_order_relaxed);
         slot.phaseDelay.store(phaseUsable ? phaseFir_.pre : 0, std::memory_order_relaxed);
-        const int publishedLat = std::min(kMaxManualLatency, activeLat + phaseDelay);
+        // One that isn't used is published all the same: the Remote Script asks the user what it is (LONG).
+        const bool unconfirmed = slot.hasStart() && measured >= 0 && pingFresh && !pingPlausible;
+        const int publishedLat = std::min(kMaxManualLatency, unconfirmed ? measured + preLat : activeLat + phaseDelay);
 
         publishResult(data, publishedLat);
 
@@ -822,10 +885,12 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         // Same-pass live Null bus: keep the small input history warm whenever unreportedLat > 0, and
         // while Master's NULL button or its DIFF panel is engaged emit (out(t) - in(t - nullLag)) * mixGain into the
         // current callback's block accumulator — zero bypass, zero loop capture, LFO/synth safe.
-        if ((unreportedLat > 0 || phaseOn) && nullWarmup < static_cast<int>(kUnrepHistSize) &&
-            probeRoundsSeen_ == 0 && !ringing &&
-            unrepHistL_.size() == kUnrepHistSize) {
-            if (lastHistBlock_ + 1 != procBlock_) unrepFilled_ = 0;  // a block skipped the history
+        const bool longHist = nullWarmup >= static_cast<int>(kUnrepHistSize);
+        float* hist = longHist ? longHist_.data() : (unrepHist_.empty() ? nullptr : unrepHist_.data());
+        const uint32_t histSize = longHist ? static_cast<uint32_t>(StereoDelayLine::kCapacity) : kUnrepHistSize;
+        if ((unreportedLat > 0 || phaseOn) && hist != nullptr && probeRoundsSeen_ == 0 && !ringing) {
+            if (lastHistBlock_ + 1 != procBlock_ || hist != histInUse_) unrepFilled_ = 0;  // a block skipped the history
+            histInUse_ = hist;
             lastHistBlock_ = procBlock_;
             // Write on the null timeline (pdc_hub.h) at Master's next block start + i + nullDelay, and only
             // while Master Control keeps consuming (it advanced masterFreePos since our last block).
@@ -888,17 +953,17 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                 }
                 lastNullDelay_ = nullDelay;
             }
-            constexpr uint32_t kMask = kUnrepHistSize - 1;
+            const uint32_t mask = histSize - 1;
             for (int i = 0; i < n; ++i) {
-                unrepHistL_[unrepWp_ & kMask] = inL[i];
-                unrepHistR_[unrepWp_ & kMask] = inR[i];
+                hist[2 * static_cast<size_t>(unrepWp_ & mask)] = inL[i];
+                hist[2 * static_cast<size_t>(unrepWp_ & mask) + 1] = inR[i];
                 // in(t - nullLag) must come from this unbroken run, not from before a gap (ping, probe)
                 const bool histValid = unrepFilled_ >= static_cast<uint32_t>(nullWarmup);
-                if (unrepFilled_ < kUnrepHistSize) ++unrepFilled_;
+                if (unrepFilled_ < histSize) ++unrepFilled_;
                 if (emitNull && histValid && i < PdcHub::kMaxNullBlock) {
-                    const uint32_t rp = (unrepWp_ - static_cast<uint32_t>(nullLag)) & kMask;
-                    const float rawL = srcL[i] - unrepHistL_[rp];
-                    const float rawR = srcR[i] - unrepHistR_[rp];
+                    const size_t rp = 2 * static_cast<size_t>((unrepWp_ - static_cast<uint32_t>(nullLag)) & mask);
+                    const float rawL = srcL[i] - hist[rp];
+                    const float rawR = srcR[i] - hist[rp + 1];
                     if (hasDirectGain) {
                         const float dL = rawL * gLL + rawR * gLR;
                         const float dR = rawL * gRL + rawR * gRR;
@@ -1009,6 +1074,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::getState(Steinberg::IBStream* s
     s.writeInt32(position_.load(std::memory_order_relaxed));
     s.writeInt32(listenerId_.load(std::memory_order_relaxed));
     s.writeInt32(probeKey_.load(std::memory_order_relaxed));
+    s.writeInt32(longLatency_.load(std::memory_order_relaxed));
     // The correction filter goes with the ping it came from, so a reopened set plays aligned without a new ping
     const bool phaseFix = phaseFix_.load(std::memory_order_relaxed) != 0;
     s.writeInt32(phaseFix ? 1 : 0);
@@ -1073,6 +1139,8 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setState(Steinberg::IBStream* s
         probeKey_.store(0, std::memory_order_relaxed);
     }
 
+    Steinberg::int32 longLat = 0;
+    if (ver >= 7 && !s.readInt32(longLat)) longLat = 0;
     auto fir = std::make_unique<PhaseFir>();
     Steinberg::int32 phaseFix = 0;
     if (ver >= 6 && s.readInt32(phaseFix)) {
@@ -1090,6 +1158,8 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setState(Steinberg::IBStream* s
         fir->sampleRate = rate;
         if (!fir->valid()) fir->taps = 0;
     }
+    longLatency_.store(std::clamp<int>(longLat, 0, kMaxLongUnreported), std::memory_order_relaxed);
+    if (longLat > 0) longHist_.requestAllocation();
     phaseFix_.store(phaseFix ? 1 : 0, std::memory_order_relaxed);
     while (!phaseStore_.tryPublish(*fir)) std::this_thread::yield();
 

@@ -96,14 +96,18 @@ Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown
     // Neither is saved with the set: the Remote Script sets the first again, the second is an output.
     // (Names without "ping", "align", "manual" or "measured": the script matches those by substring.)
     parameters.addParameter(new Steinberg::Vst::RangeParameter(
-        STR16("Switch Delay"), kParamSwitchDelay, STR16("smp"), 0.0, static_cast<double>(kMaxPingUnreported), 0.0,
-        kMaxPingUnreported));
+        STR16("Switch Delay"), kParamSwitchDelay, STR16("smp"), 0.0, static_cast<double>(kMaxLongUnreported), 0.0,
+        kMaxLongUnreported));
     parameters.addParameter(new Steinberg::Vst::RangeParameter(
-        STR16("Held Ahead"), kParamHeldAhead, STR16("smp"), 0.0, static_cast<double>(kMaxPingUnreported), 0.0,
-        kMaxPingUnreported, Steinberg::Vst::ParameterInfo::kCanAutomate));
+        STR16("Held Ahead"), kParamHeldAhead, STR16("smp"), 0.0, static_cast<double>(kMaxLongUnreported), 0.0,
+        kMaxLongUnreported, Steinberg::Vst::ParameterInfo::kCanAutomate));
     parameters.addParameter(new Steinberg::Vst::RangeParameter(
         STR16("Match Count"), kParamMatchCount, STR16(""), 0.0, static_cast<double>(kMaxMatchCount), 0.0,
         kMaxMatchCount));
+    // Set by the Remote Script when the user confirms a hidden latency above the normal limit (LONG).
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Long Latency"), kParamLongLatency, STR16("smp"), 0.0, static_cast<double>(kMaxLongUnreported), 0.0,
+        kMaxLongUnreported));
 
     return Steinberg::kResultOk;
 }
@@ -239,6 +243,9 @@ Steinberg::tresult PLUGIN_API PdcFixerController::setComponentState(Steinberg::I
     }
     setParamNormalized(kParamListenerId, static_cast<double>(std::clamp<int>(lid, 0, kMaxListenerId)) / kMaxListenerId);
     setParamNormalized(kParamProbeKey, static_cast<double>(std::clamp<int>(key, 0, kMaxListenerId)) / kMaxListenerId);
+    Steinberg::int32 longLat = 0;
+    if (ver >= 7) (void)s.readInt32(longLat);
+    setParamNormalized(kParamLongLatency, static_cast<double>(std::clamp<int>(longLat, 0, kMaxLongUnreported)) / kMaxLongUnreported);
     Steinberg::int32 phaseFix = 0;
     if (ver >= 6) (void)s.readInt32(phaseFix);
     setParamNormalized(kParamPhaseFix, phaseFix ? 1.0 : 0.0);

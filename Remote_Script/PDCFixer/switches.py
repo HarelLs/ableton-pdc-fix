@@ -12,9 +12,11 @@ from __future__ import absolute_import, division, unicode_literals
 
 import json
 
-from .constants import MAX_LISTENER_ID, MAX_MANUAL_LAT, MAX_PING_UNREPORTED
+from .constants import MAX_LISTENER_ID, MAX_LONG_UNREPORTED, MAX_MANUAL_LAT, MAX_PING_UNREPORTED
 from .lom import _obj_key, _same
-from .params import _get_param_norm, _match_count, _param_map, _param_samples, _phase_fix_on, _set_samples
+from .params import (
+    _get_param_norm, _match_count, _most_hidden, _param_map, _param_samples, _phase_fix_on, _set_samples,
+)
 from .spots import TrackSpots
 
 _DATA_KEY = "PDCFixerSwitches"
@@ -31,6 +33,12 @@ def _hidden(end):
     if measured < 0 or manual < 0:
         return None
     return max(0, measured - manual), manual
+
+
+def _forget_long(end, hidden):
+    """The long latency the user once confirmed is gone: something new that is as late has to be confirmed again."""
+    if 0 <= hidden <= MAX_PING_UNREPORTED:
+        _set_samples(_param_map(end).get("longLat"), 0, MAX_LONG_UNREPORTED)
 
 
 def _hidden_at(sync, start):
@@ -151,6 +159,9 @@ class SwitchTable(object):
                 continue
             del self._running[key]
             lid = _listener_id(r["end"])
+            _forget_long(r["end"], longest)
+            if longest > _most_hidden(r["end"]):
+                continue  # not used unless the user confirms it (LONG), which measures the track again
             if longest - shortest <= _JITTER or now is None or abs(now[0] - longest) > _JITTER or lid <= 0:
                 continue
             for i in range(len(r["syncs"])):  # one that couldn't always measure doesn't take part
@@ -218,8 +229,8 @@ class SwitchTable(object):
     @staticmethod
     def _hold(listener, samples, ahead=0):
         pm = _param_map(listener)
-        _set_samples(pm.get("switchDelay"), samples, MAX_PING_UNREPORTED)
-        _set_samples(pm.get("heldAhead"), ahead, MAX_PING_UNREPORTED)
+        _set_samples(pm.get("switchDelay"), samples, MAX_LONG_UNREPORTED)
+        _set_samples(pm.get("heldAhead"), ahead, MAX_LONG_UNREPORTED)
 
     def _on_switch(self):
         self.apply()
@@ -239,7 +250,8 @@ class SwitchTable(object):
         most = max((h for _s, h in entry["table"]), key=lambda h: h[-1])
         nothing = [0] * len(most)
         # The chain's latency or its ping result has changed since: the table no longer belongs to it
-        if now is None or now[1] != entry["manual"] or abs(now[0] - most[-1]) > _JITTER or _phase_fix_on(end):
+        if now is None or now[1] != entry["manual"] or abs(now[0] - most[-1]) > _JITTER or _phase_fix_on(end) or (
+                now[0] > _most_hidden(end)):
             return nothing
         states = [_get_param_norm(p) >= 0.5 for p in params]
         return next((_holds(most, h) or nothing for s, h in entry["table"] if list(s) == states), nothing)

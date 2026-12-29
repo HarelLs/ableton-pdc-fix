@@ -37,7 +37,8 @@ enum ParamIds : Steinberg::Vst::ParamID {
     kParamPhaseFix = 116,         // Chain End: 1 = align every frequency of a VAR track (phase_align.h; persisted)
     kParamSwitchDelay = 117,      // samples of the hidden latency in front that are missing now (effect switched off)
     kParamMatchCount = 118,       // Chain End / Sync Point output: goes up with every ping that found a match (wraps)
-    kParamHeldAhead = 119         // Chain End: samples its track's Sync Points make up for now (their Switch Delays)
+    kParamHeldAhead = 119,        // Chain End: samples its track's Sync Points make up for now (their Switch Delays)
+    kParamLongLatency = 120       // Chain End: hidden latency above kMaxPingUnreported the user allowed (persisted)
 };
 
 enum MasterParamIds : Steinberg::Vst::ParamID {
@@ -57,13 +58,17 @@ constexpr int kMaxManualLatency = 240000;
 // A ping can't tell latency from a 100%-wet delay echo or reverb pre-delay (measured in Live: a Delay return
 // "measured" 11025 smp). Pings claiming more unreported latency than this are ignored (LOM is used instead).
 constexpr int kMaxPingUnreported = 2048;
+// ... unless the user confirms for this track that it really is latency (Long Latency; mirrors MAX_LONG_UNREPORTED in
+// the Remote Script). The allowance is for the amount that was measured, give or take kLongTolerance.
+constexpr int kMaxLongUnreported = 32768;
+constexpr int kLongTolerance = 64;  // mirrors LONG_TOLERANCE in the Remote Script
 constexpr int kMaxMatchCount = 1000;  // kParamMatchCount runs 0..this, then starts over at 1
 constexpr int kMaxProbeRounds = 16;     // mirrors MAX_PROBE_ROUNDS in the Remote Script
 constexpr int kMaxProbeMask = 65535;    // one bit per round
 constexpr int kMaxListenerId = 65535;
 constexpr uint32_t kStateMagic = 0x50444346;       // 'PDCF'
-constexpr uint32_t kStateVersion = 6;              // v4: Position + Align Delay is an applied delay; v5: Listener ID + Probe Key;
-                                                   // v6: Phase Fix + its filter
+constexpr uint32_t kStateVersion = 7;              // v4: Position + Align Delay is an applied delay; v5: Listener ID + Probe Key;
+                                                   // v6: Phase Fix + its filter; v7: Long Latency
 constexpr uint32_t kMasterStateMagic = 0x50444D53; // 'PDMS'
 constexpr uint32_t kMasterStateVersion = 2;              // v2: Meter Mode (RMS / True Peak / LUFS)
 

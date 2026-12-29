@@ -288,6 +288,9 @@ void RemoteBridgeClient::requestSelectTrack(int64_t trackId) {
     if (trackId >= 1 && trackId <= kTrackCount) js_selected_track(kTracks[trackId - 1].name);
 }
 
+// (no track of the preview hides that much)
+void RemoteBridgeClient::requestLongLatency(int64_t, int, int mode, int bypass) { setDesiredState(mode, bypass); }
+
 void RemoteBridgeClient::requestReadSet(bool on, int mode, int bypass) {
     setDesiredState(mode, bypass);
     demo.readSet = on;

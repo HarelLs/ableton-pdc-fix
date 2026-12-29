@@ -1,5 +1,6 @@
 #include "master/pdc_remote_client.h"
 #include "core/pdc_hub.h"
+#include "core/pdc_ids.h"
 #include "core/pdc_version.h"
 
 #ifdef _WIN32
@@ -392,6 +393,12 @@ bool parseRowObject(const std::string& s, size_t& i, TrackLatencyRow& row) {
         } else if (key == "approx") {
             bool b = false;
             if (parseBoolOrSkip(s, i, b)) row.approxNull = b;
+        } else if (key == "long") {
+            int64_t v = 0;
+            if (parseIntOrSkip(s, i, v)) row.longLat = static_cast<int>(std::clamp<int64_t>(v, 0, kMaxLongUnreported));
+        } else if (key == "longOn") {
+            bool b = false;
+            if (parseBoolOrSkip(s, i, b)) row.longOn = b;
         } else if (key == "phaseFix") {
             bool b = false;
             if (parseBoolOrSkip(s, i, b)) row.phaseFix = b;
@@ -587,6 +594,14 @@ void RemoteBridgeClient::requestPhaseFix(int64_t trackId, bool on, int mode, int
     std::ostringstream os;
     os << "{\"cmd\":\"set_phase_fix\",\"track_id\":" << trackId << ",\"on\":" << (on ? "true" : "false")
        << ",\"mode\":" << mode << ",\"bypass\":" << bypass << "}";
+    enqueueCommand(os.str(), true);
+}
+
+void RemoteBridgeClient::requestLongLatency(int64_t trackId, int samples, int mode, int bypass) {
+    setDesiredState(mode, bypass);
+    std::ostringstream os;
+    os << "{\"cmd\":\"set_long_latency\",\"track_id\":" << trackId << ",\"samples\":" << samples << ",\"mode\":" << mode
+       << ",\"bypass\":" << bypass << "}";
     enqueueCommand(os.str(), true);
 }
 
