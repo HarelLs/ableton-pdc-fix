@@ -30,7 +30,16 @@
 #   layout.py        per-track listener planning and device ordering
 #   model.py         latency graph + exact integer pad solver
 #   null_monitor.py  mixer gain + per-track delay data for the live NULL monitor
-#   surface.py       the Control Surface (IPC server, auto-insert, ping, probe, solve loop)
+#   spots.py         where in the song automation leaves a track's effects open
+#   setfile.py       automation lines from the saved .als (read-only)
+#   switches.py      hidden latency of effects that automation switches on and off
+#   surface.py       the Control Surface: state, solve loop, listener parameters; its other methods are in
+#     server.py        requests from PDCFixer Control
+#     mixer_watch.py   fader / pan / mute / send changes -> gains.json
+#     auto_insert.py   AUTO ADD LISTENERS
+#     pinging.py       PING ALL
+#     spot_search.py   moving the playhead for a ping, and back
+#     probe.py         sidechain probe
 
 from __future__ import absolute_import, division, unicode_literals
 

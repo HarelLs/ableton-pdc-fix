@@ -84,7 +84,8 @@ VST3_Plugin/
   tests/{core,vst3}/      pdc_core_test & pdc_null_test (incl. simulated-host NULL/DIFF oracle)
 Remote_Script/PDCFixer/   Live 11/12 Control Surface package (constants, ipc, lom, params,
                           timing, sidechain, layout, model, null_monitor, spots, setfile, switches,
-                          surface)
+                          surface and its parts: server, mixer_watch, auto_insert, pinging,
+                          spot_search, probe)
 scripts/                  install_mac.sh, install_win.ps1, release.sh, verify_ab_export.py
 web/                      the plug-in's UI as a web preview, with made-up tracks
 ```

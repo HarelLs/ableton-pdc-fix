@@ -21,7 +21,7 @@ In the order they should be done. Details are under the same name below.
 | **P1-3** | Track Delay: Live doesn't show it to scripts, a ping from the track to the Master could measure it | Code, then Live |
 | **P0-2**, **P0-3** | Exact `NULL` through reverb / compressor returns and effects on groups (marked `~` today; timing itself is fixed) | A second copy of those effects: hard |
 | **P2-2** | `Pre FX` keys and sidechains inside racks | Code, then Live |
-| **P2-3** | Split `surface.py` into parts; Audio Unit build under Xcode | Code (good first issues) |
+| **P2-3** | Split the Remote Script tests into one file per topic; Audio Unit build under Xcode | Code (good first issues) |
 | **R-3** | Notarize for macOS | Apple Developer Program (paid) |
 
 ## Coverage matrix
@@ -126,8 +126,8 @@ allocated off the audio thread (the `DelayBufferService` pattern) and keep the P
 Plan: probe inside racks by loading a listener into the chain, then align at the rack output.
 
 **P2-3 Engineering.**
-- `surface.py` is about 1700 lines; split it by concern (IPC server, auto-insert, ping, probe, solve loop) behind the
-  same class, one test module each.
+- `surface.py` is split by topic (server, mixer_watch, auto_insert, pinging, spot_search, probe). Still open: the tests
+  are one file of about 1800 lines.
 - ASan/UBSan and TSan builds of `pdc_core_test` and `pdc_null_test` added to CI (`sanitizer-tests` in `.github/workflows/build.yml`).
 - Randomized latency sets and stereo gains with a fixed seed list added to `test_null_oracle.cpp`.
 - The Audio Unit target only builds with the Makefile or Ninja generators: under Xcode it looks for the VST3 as
