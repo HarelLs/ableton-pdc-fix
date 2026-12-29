@@ -31,6 +31,11 @@
 - `Pre FX` of a group or bus is lined up by delaying a track that plays into it.
 - A compressor keyed from a return, or on a return behind latency, no longer makes the delays grow. It gets the closest delay possible and a warning with the samples that remain and what to do about them.
 
+### `PING ALL` is silent to the end
+- The test signals themselves were muted, but each `Chain End` opened again the moment they stopped, so what still rang in a reverb, a delay or a resonant filter could come out loudly, the lows longest. Now every `Chain End` stays silent until its chain has rung out (at most 10 s, at once when you press play).
+- When `PING ALL` stopped playback, it starts again 2 s after the last measurement.
+- [`docs/TESTING.md`](docs/TESTING.md) explains every test, the test signals and how Live's own timing was measured.
+
 ### `PING ALL` measures at the right moment
 - Live hands a plug-in its parameters later by all the latency in front of it. With `MAX LATENCY` on, a ping behind a `Sync Point` that waits for whole bars (and every ping on the Main) started seconds late, when the next track was already being measured or the playhead was elsewhere. Nothing waits for a bar any more while `PING ALL` and the sidechain probe measure; the wait is set again right after.
 - `PING ALL` now waits for each result to arrive instead of a fixed time: usually shorter, and longer where a chain needs it.

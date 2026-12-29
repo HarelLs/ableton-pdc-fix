@@ -5,7 +5,7 @@ Rules and platform constraints for any coding agent working in `ableton-pdc-fix`
 ## 1. Repository Layout
 - `VST3_Plugin/` — Apache-2.0 C++17 zero-JUCE VST3 (`PDCFixer.vst3`, vendor tag **`HL-Plugins`**) exporting **`PDCFixer Listener`** (headless track listener) and **`PDCFixer Control`** (resizable native Cocoa/GDI+ UI + lock-free `MasterSpectrumRing` + `SpectrumDiffAnalyzer` + portless `RemoteBridgeClient` + `"fixed by HL"` footer):
   - `src/pdc_entry.cpp` — VST3 factory.
-  - `src/core/` — shared state & DSP (`pdc_ids.h`, `pdc_version.h`, `pdc_hub.*`, `delay_line.h`, `ping_pick.h`, `ping_correlator.h`, `phase_align.h`, `switch_delay.h`, `sidechain_probe.h`).
+  - `src/core/` — shared state & DSP (`pdc_ids.h`, `pdc_version.h`, `pdc_hub.*`, `delay_line.h`, `ping_pick.h`, `ping_correlator.h`, `phase_align.h`, `switch_delay.h`, `sidechain_probe.h`, `tail_gate.h`).
   - `src/listener/` — `PDCFixer Listener` processor and controller (`pdc_processor.*`, `pdc_controller.*`).
   - `src/master/` — `PDCFixer Control` processor, controller, UI model, spectrum ring/FFT, and IPC client (`pdc_master_*`, `pdc_fft.h`, `pdc_remote_client.*`).
   - `src/platform/` — native resizable views (`pdc_view.h`, `pdc_view_mac.mm`, `pdc_view_win.cpp`).
@@ -33,6 +33,8 @@ Rules and platform constraints for any coding agent working in `ableton-pdc-fix`
 - **Verify changes before committing**: Run `ctest --test-dir VST3_Plugin/build-mac --output-on-failure` (runs `pdc_core_test`, `pdc_null_test`, `test_remote_script.py`, `test_wiring.py`), the Steinberg VST3 `validator`, and `./scripts/install_mac.sh`.
 - **Always update docs when committing and pushing**: Update `CHANGELOG.md` and `README.md` with every release/feature/bugfix commit.
 - **Safe git commits**: Stage specific paths with `--` and double quotes; never commit `.DS_Store`, `__pycache__/`, `*.pyc`, `VST3_Plugin/build-mac/`, `VST3_Plugin/build-win/`, or temporary binaries.
+- **Explain the tests**: `docs/TESTING.md` describes every test method. A new kind of test, test signal or measurement in Live is added there in the same commit.
+- **Nobody may hear a measurement**: every Chain End stays silent through pings and probes and until its chain has rung out (`tail_gate.h`). Before measuring by hand in the owner's Live, turn the Main volume of the test copy all the way down.
 
 ## 4. Branches
 [`CONTRIBUTING.md`](CONTRIBUTING.md) has the full table. In short:

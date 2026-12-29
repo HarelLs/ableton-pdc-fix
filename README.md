@@ -107,6 +107,8 @@ All 32 stems of a 35-track production set (47.4 s, 112 kick hits, 6 sidechained 
 
 ### Five-Layer Verification Protocol
 
+**[`docs/TESTING.md`](docs/TESTING.md) explains every test**: what it does, what it proves and what it can't, how Live's own timing was measured, and which test signals `PING ALL` sends (you don't hear them: every `Chain End` stays silent until the effects have rung out).
+
 Run Layers 1, 2, and 4 together via CTest:
 ```bash
 cmake -S VST3_Plugin -B VST3_Plugin/build-mac -DCMAKE_BUILD_TYPE=Release

@@ -84,6 +84,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setupProcessing(Steinberg::Vst:
     delayLine_.reset();
     lastDelayApplied_ = -1;
     wasPlaying_ = false;
+    tailGate_.reset();
     fadeGain_ = 1.0f;
     unrepHistL_.assign(kUnrepHistSize, 0.0f);
     unrepHistR_.assign(kUnrepHistSize, 0.0f);
@@ -526,6 +527,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         if (reportedPdc_.exchange(0, std::memory_order_relaxed) != 0) notifyLatencyChanged(0, isPlayingCtx);
         if (!slot.hasEnd()) slot.unreportedLat.store(0, std::memory_order_relaxed);
         lastDelayApplied_ = -1; // Force clean delay-line re-lock when restored from A/B bypass
+        tailGate_.reset();
         copyThrough(inL, outL, n);
         if (outR != outL) copyThrough(inR, outR, n);
         return Steinberg::kResultOk;
@@ -787,6 +789,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         slot.unreportedLat.store(unreportedLat, std::memory_order_relaxed);
 
         const bool pinging = inFlight || hub.isAnyPingInFlight();
+        const bool ringing = tailGate_.process(inL, inR, n, sr, pinging || probeRoundsSeen_ > 0, isPlaying);
         if (phaseOn != phaseWasOn_) {
             // The audio jumps in time: restart the pad too, or the step would come out of it (its delay) later
             delayLine_.reset();
@@ -820,7 +823,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         // while Master's NULL button or its DIFF panel is engaged emit (out(t) - in(t - nullLag)) * mixGain into the
         // current callback's block accumulator — zero bypass, zero loop capture, LFO/synth safe.
         if ((unreportedLat > 0 || phaseOn) && nullWarmup < static_cast<int>(kUnrepHistSize) &&
-            probeRoundsSeen_ == 0 && !pinging &&
+            probeRoundsSeen_ == 0 && !ringing &&
             unrepHistL_.size() == kUnrepHistSize) {
             if (lastHistBlock_ + 1 != procBlock_) unrepFilled_ = 0;  // a block skipped the history
             lastHistBlock_ = procBlock_;
@@ -924,8 +927,8 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         }
         // The unreported part isn't buffered here, so the delay line's capacity doesn't limit it
         pdcToReport = std::max(0, delayToApply + unreportedLat + phaseDelay);
-        // Do not output audio while ANY channel is pinging/calibrating
-        muteOutput = pinging;
+        // Do not output audio while ANY channel is pinging/calibrating, nor what that leaves ringing in the chain
+        muteOutput = pinging || ringing;
     }
 
     if (reportedPdc_.exchange(pdcToReport, std::memory_order_relaxed) != pdcToReport) {

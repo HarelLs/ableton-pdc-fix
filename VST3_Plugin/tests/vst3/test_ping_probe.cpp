@@ -73,6 +73,58 @@ void runPingProbeTests() {
         CHECK(endProc.terminate() == Steinberg::kResultOk);
     }
 
+    // 7a. Nobody hears what a measurement leaves behind in the effects: a Chain End stays silent until its chain has
+    //     rung out, after a ping of any track and after the sidechain probe. Playing the set opens it at once.
+    for (int kind = 0; kind < 2; ++kind) {
+        hub.resetAll();
+        PdcFixer::PdcFixerProcessor e;
+        setupProc(e);
+        SimpleParamChanges p;
+        p.add(PdcFixer::kParamRole, 0.0);
+        p.add(PdcFixer::kParamChannel, 0.0);
+        const int blk = 480;  // 10 ms
+        std::vector<float> in(blk), oL(blk), oR(blk);
+        int64_t t = 0;
+        // Feeds a 40 Hz tone for that long and returns the loudest thing that came out
+        auto feed = [&](double sec, double amp, double decaySec, bool playing = false, SimpleParamChanges* prm = nullptr) {
+            float peak = 0.0f;
+            for (int b = 0; b < static_cast<int>(sec * 100.0); ++b) {
+                for (int i = 0; i < blk; ++i, ++t) {
+                    const double age = (b * blk + i) / 48000.0;
+                    in[static_cast<size_t>(i)] = static_cast<float>(
+                        amp * std::exp(-age / decaySec) * std::sin(2.0 * 3.141592653589793 * 40.0 * static_cast<double>(t) / 48000.0));
+                }
+                runBlock(e, in.data(), in.data(), oL.data(), oR.data(), blk, b == 0 ? prm : nullptr, playing);
+                for (float v : oL) peak = std::max(peak, std::fabs(v));
+            }
+            return peak;
+        };
+        auto measure = [&] {  // some other track is pinged, or the probe runs
+            SimpleParamChanges on, off;
+            on.add(PdcFixer::kParamProbeRounds, 2.0 / PdcFixer::kMaxProbeRounds);
+            off.add(PdcFixer::kParamProbeRounds, 0.0);
+            if (kind == 0) hub.channel(9).pingInFlight.store(true);
+            CHECK(feed(0.3, 0.5, 1e9, false, kind == 1 ? &on : nullptr) == 0.0f);
+            if (kind == 0) hub.channel(9).pingInFlight.store(false);
+            else CHECK(feed(0.01, 0.5, 1e9, false, &off) == 0.0f);
+        };
+        CHECK(feed(1.0, 0.0, 1.0, false, &p) == 0.0f);
+        measure();
+        CHECK(feed(6.0, 0.5, 0.8) <= 1.0e-3f);     // -60 dB after 5 s: only then it opens
+        CHECK(feed(1.0, 0.4, 1e9) > 0.39f);        // back to normal
+        measure();                                 // someone is playing a synth while the set is stopped:
+        CHECK(feed(1.0, 0.4, 1e9) < 0.41f);        // that isn't taken for a tail
+        CHECK(feed(0.5, 0.4, 1e9) > 0.39f);
+        CHECK(feed(3.0, 0.0, 1.0) < 0.41f);
+        measure();
+        CHECK(feed(9.0, 0.5, 1e9) == 0.0f);        // an effect that never stops by itself isn't kept off for good
+        CHECK(feed(2.0, 0.5, 1e9) > 0.49f);
+        CHECK(feed(3.0, 0.0, 1.0) < 0.51f);
+        measure();
+        CHECK(feed(0.5, 0.5, 1e9, true) > 0.49f);  // play
+        CHECK(e.terminate() == Steinberg::kResultOk);
+    }
+
     // 7b. Switch Delay: an effect with 500 hidden samples is switched off and on again. The track stays where the
     //     reported latency puts it, that latency never changes, and it is never held back by more than is hidden.
     {
@@ -322,6 +374,9 @@ void runPingProbeTests() {
         SimpleParamChanges stop;
         stop.add(PdcFixer::kParamProbeRounds, 0.0);
         runBlock(end, sigL.data(), sigR.data(), oL.data(), oR.data(), n, &stop, false);
+        for (int i = 0; i < n; ++i) CHECK(oL[i] == 0.0f && oR[i] == 0.0f);  // the chain may still ring (7a)
+        for (int b = 0; b < 100; ++b) runBlock(end, zL.data(), zR.data(), oL.data(), oR.data(), n, nullptr, false);
+        runBlock(end, sigL.data(), sigR.data(), oL.data(), oR.data(), n, nullptr, false);
         for (int i = 0; i < n; ++i) CHECK(oL[i] == sigL[i] && oR[i] == sigR[i]);
 
         VecStream v5;

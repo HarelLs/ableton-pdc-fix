@@ -8,6 +8,7 @@
 #include "core/ping_correlator.h"
 #include "core/sidechain_probe.h"
 #include "core/ping_pick.h"
+#include "core/tail_gate.h"
 #include "public.sdk/source/vst/vstaudioeffect.h"
 
 #include <atomic>
@@ -136,6 +137,7 @@ private:
     uint64_t lastPhaseBlock_ = 0;       // procBlock_ of the last block the convolver ran in
     int pingArmAt_ = -1;                // elapsed sample the current ping armed at, -1 = not armed
     SidechainProbe probe_;              // audio thread only
+    TailGate tailGate_;                 // audio thread only: silent until what a measurement left behind has rung out
     int probeRoundsSeen_ = 0;
     int lastPublishedProbe_ = -1;
     std::shared_ptr<LatencyMailbox> mailbox_;

@@ -14,6 +14,7 @@ from .spots import SPOT_SETTLE_TICKS
 RESULT_TICKS = 4       # how much longer than the ping itself to wait for its result
 UNWRAP_TICKS = 8       # Live rebuilds its delay compensation
 MAX_AHEAD_TICKS = 45
+RESUME_TICKS = 20      # the listeners stay silent until the effects have rung out; playing opens them at once
 
 
 class Pinging(object):
@@ -31,10 +32,15 @@ class Pinging(object):
     def _resume_playback_if_held(self):
         if not self._resume_playback or self._is_inserting or self._is_pinging:
             return
+        self.schedule_message(RESUME_TICKS, self._resume_playback_now)
+
+    def _resume_playback_now(self):
+        if not self._resume_playback or self._is_inserting or self._is_pinging:
+            return  # stopped, or the next measurement resumes it
         self._resume_playback = False
         try:
             song = self.song()
-            if song is not None:
+            if song is not None and not bool(getattr(song, "is_playing", False)):
                 song.start_playing()
         except Exception:
             pass

@@ -2036,6 +2036,25 @@ class ReviewFixTests(SurfaceCase):
         self.assertFalse(self._surf._mixer_dirty)
         Gone.dead = False
 
+    def test_playback_resumes_after_the_effects_have_rung_out(self):
+        song = MockSong([MockTrack(1, "T", devices=[MockDevice("EQ")])])
+        surf = self.surface(song)
+        self.insert(with_start=True)
+        waits = []
+        surf.schedule_message = lambda ticks, cb: (waits.append((ticks, cb)), surf._scheduled.append(cb))
+        for stop in (False, True):
+            song.is_playing = True
+            self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+            self.assertFalse(song.is_playing)
+            while surf._is_pinging:
+                surf._scheduled.pop(0)()
+            self.assertFalse(song.is_playing)
+            self.assertGreaterEqual(waits[-1][0] * constants.TICK_S, 1.5)
+            if stop:
+                self.rpc({"cmd": "stop"})
+            surf.pump()
+            self.assertEqual(song.is_playing, not stop)
+
     def test_second_ping_is_ignored_while_one_runs(self):
         self.surface(MockSong([MockTrack(1, "T", devices=[MockDevice("EQ")])]))
         self.scan()

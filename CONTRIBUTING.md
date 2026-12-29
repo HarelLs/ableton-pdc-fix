@@ -29,7 +29,7 @@ One topic per branch. Delete the branch once it is merged.
    - Never allocate, lock or read / write files on the audio thread.
    - Never open network ports or ask for special permissions.
    - Constants that exist in both Python and C++ must stay equal.
-3. Add a test that fails without your change, then run the checks:
+3. Add a test that fails without your change and describe it in [`docs/TESTING.md`](docs/TESTING.md), then run the checks:
    ```bash
    # Remote Script only: no build needed
    python3 -B Remote_Script/tests/test_remote_script.py
