@@ -32,6 +32,7 @@ constexpr DemoTrack kTracks[] = {
 };
 constexpr int kTrackCount = static_cast<int>(sizeof(kTracks) / sizeof(kTracks[0]));
 constexpr int kPingable = 7;
+constexpr int kPhaseFixDelay = 212;  // samples Phase Fix adds on the 'V' track
 
 struct Demo {
     enum Job { kIdle, kInserting, kPinging };
@@ -40,6 +41,7 @@ struct Demo {
     int measured = kPingable;
     int mode = 1;
     int bypass = 0;
+    bool phaseFix = false;  // on the 'V' track
     Job job = kIdle;
     double since = 0.0;
     std::string message;  // overrides the "Synced..." line until the next action
@@ -99,7 +101,16 @@ std::vector<TrackLatencyRow> rows() {
             if (done && t.align && !demo.bypass) row.name += "  [ALIGN +" + std::to_string(t.align) + "]";
             confidence = done ? (t.kind == 'V' ? 30 : 100) : -1;
         }
-        PdcHub::instance().channel(row.channel).pingConfidence.store(confidence);
+        const bool varies = confidence >= 0 && t.kind == 'V';
+        const bool aligned = varies && demo.phaseFix && !demo.bypass;
+        row.phaseFix = t.kind == 'V' && demo.phaseFix;
+        if (aligned) row.samples += kPhaseFixDelay;
+        auto& slot = PdcHub::instance().channel(row.channel);
+        slot.pingConfidence.store(confidence);
+        slot.phaseDelay.store(varies ? kPhaseFixDelay : 0);
+        slot.phaseState.store(static_cast<int>(aligned  ? PhaseState::Active
+                                               : varies ? PhaseState::Available
+                                                        : PhaseState::None));
         out.push_back(row);
     }
     return out;
@@ -201,6 +212,11 @@ void RemoteBridgeClient::setDesiredState(int mode, int bypass) {
     demo.bypass = bypass;
 }
 
+bool RemoteBridgeClient::postState(int mode, int bypass) {
+    setDesiredState(mode, bypass);
+    return true;
+}
+
 void RemoteBridgeClient::requestScan(int mode, int bypass) {
     setDesiredState(mode, bypass);
     if (demo.job == Demo::kIdle) demo.message.clear();
@@ -240,7 +256,12 @@ void RemoteBridgeClient::requestPingAll(int mode, int bypass) {
 void RemoteBridgeClient::requestRemoveAll(int mode, int bypass) {
     setDesiredState(mode, bypass);
     const int removed = demo.added + (demo.starts ? kPingable : 0);
-    demo = Demo{0, false, 0, mode, bypass, Demo::kIdle, 0.0, ""};
+    demo = Demo{};
+    demo.added = 0;
+    demo.starts = false;
+    demo.measured = 0;
+    demo.mode = mode;
+    demo.bypass = bypass;
     demo.message = "Removed " + std::to_string(removed) + " PDCFixer Listener VST3(s).";
 }
 
@@ -253,6 +274,13 @@ void RemoteBridgeClient::requestStop() {
 void RemoteBridgeClient::requestSetBypass(int bypass, int mode) {
     setDesiredState(mode, bypass);
     demo.message = bypass ? "BYPASS ON (0-latency passthrough)" : "BYPASS OFF (PDCFIX active)";
+}
+
+void RemoteBridgeClient::requestPhaseFix(int64_t trackId, bool on, int mode, int bypass) {
+    setDesiredState(mode, bypass);
+    if (demo.job != Demo::kIdle || trackId < 1 || trackId > kTrackCount || kTracks[trackId - 1].kind != 'V') return;
+    demo.phaseFix = on;
+    demo.message = std::string("Phase Fix ") + (on ? "on" : "off") + " on '" + kTracks[trackId - 1].name + "'.";
 }
 
 void RemoteBridgeClient::requestSelectTrack(int64_t trackId) {
