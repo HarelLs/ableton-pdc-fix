@@ -181,3 +181,12 @@ python3 scripts/verify_ab_export.py ab/on ab/bypass --key kick --ducked bass syn
 It measures how far each track moved, what is left after lining the two up, when the ducking starts after each kick
 (in 0.5 ms steps), and the spectrum in 31 bands. The results in the [README](../README.md#proof--test-methodology-third-party-reproducible) come from it.
 Synths whose oscillators start at a random phase never null, and need their phase locked.
+
+### Freeze, flatten and export against playback (P1-1, not run yet)
+
+On a copy of a set with one track of short clicks or drum hits through a plug-in that hides latency, after `PING ALL`:
+1. Record the track's playback on a second audio track (`Audio From` that track, `Post Mixer`, monitoring `Off`), from 1.1.1.
+2. Export that track from 1.1.1, then freeze it and take the file from the project's `Samples/Processed/Freeze` folder.
+3. `python3 scripts/verify_ab_export.py --pair recorded.wav export.wav freeze.wav`
+
+A lag of 0 means freeze and export use the same timing as playback. Any other number is how far they are off.

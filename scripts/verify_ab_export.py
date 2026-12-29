@@ -15,6 +15,7 @@ Requirements:
 Usage:
   python3 scripts/verify_ab_export.py --self-test
   python3 scripts/verify_ab_export.py <dir_on> <dir_bypass> [--key kick] [--ducked vital piano group]
+  python3 scripts/verify_ab_export.py --pair <reference.wav> <other.wav> [...]
 """
 import argparse
 import os
@@ -223,6 +224,22 @@ def analyze_folders(dir_on, dir_bypass, key_sub="kick", ducked_subs=None, show_b
     return summary
 
 
+def compare_pair(reference, others):
+    """How late each file is against the reference (playback recorded in Live, against a freeze or an export of the same
+    track from the same start). Returns {path: (lag in samples, correlation, null dB)}."""
+    ref, sr = load_wav(reference)
+    out = {}
+    print("Reference: %s" % os.path.basename(reference))
+    print("%-44s %8s %7s %8s" % ("File", "Lag smp", "Corr", "Null dB"))
+    for path in others:
+        x, sr2 = load_wav(path)
+        if sr2 != sr:
+            raise ValueError("Sample rate mismatch on %s: %d vs %d" % (path, sr, sr2))
+        out[path] = gcc_phat_lag(ref.mean(axis=1), x.mean(axis=1), sr)
+        print("%-44s %+8d %7.3f %8.1f" % ((os.path.basename(path)[:44],) + out[path]))
+    return out
+
+
 def run_self_test():
     """Verify the measurement script on known synthetic ground truth."""
     sr = 44100
@@ -272,6 +289,11 @@ def run_self_test():
             mix = kick * 0.6 + pr + bs + dry
             sf.write(os.path.join(d, "00 Main.wav"), np.c_[mix, mix] * 0.5, sr, subtype="PCM_24")
 
+        late = os.path.join(tmp, "late.wav")
+        sf.write(late, np.roll(np.c_[perc_on, perc_on], 446, axis=0), sr, subtype="PCM_24")
+        lag, _corr, null_db = compare_pair(os.path.join(d_on, "02 Perc.wav"), [late])[late]
+        assert lag == 446 and null_db < -100.0, (lag, null_db)
+
         res = analyze_folders(d_on, d_by, key_sub="kick", ducked_subs=["bass"], show_bands=False)
         assert res["01 Kick.wav"]["lag"] == 0, res["01 Kick.wav"]
         assert res["02 Perc.wav"]["lag"] == -78, res["02 Perc.wav"]
@@ -289,10 +311,16 @@ def main():
     ap.add_argument("--key", default="kick", help="Substring identifying the key/kick stem (default: kick)")
     ap.add_argument("--ducked", nargs="*", help="Substrings identifying ducked stems")
     ap.add_argument("--no-bands", action="store_true", help="Skip printing the 31-band spectrum table")
+    ap.add_argument("--pair", nargs="+", metavar="WAV", help="A reference file, then files to compare with it")
     ap.add_argument("--self-test", action="store_true", help="Run synthetic ground-truth self-test")
     args = ap.parse_args()
     if args.self_test:
         run_self_test()
+        return
+    if args.pair:
+        if len(args.pair) < 2:
+            ap.error("--pair needs a reference and at least one other file")
+        compare_pair(args.pair[0], args.pair[1:])
         return
     if not args.dir_on or not args.dir_bypass:
         ap.print_help()
