@@ -2,30 +2,71 @@
 # The one way to release PDCFIX. See "Releasing" in AGENTS.md.
 #
 #   bash scripts/release.sh          check the release and run the tests; changes nothing on GitHub
-#   bash scripts/release.sh --push   also archive the last release, push main, tag, and wait for the DRAFT release
-#   bash scripts/release.sh --archive <git ref> <vX.Y.Z>   snapshot an old release into "deprecated versions/"
+#   bash scripts/release.sh --push   also archive the last release onto deprecated-versions, push main, tag, and wait for the DRAFT release
+#   bash scripts/release.sh --archive <git ref> <vX.Y.Z>   snapshot an old release onto branch "deprecated-versions"
 #
 # It never publishes the draft release: the owner does that on GitHub.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+ARCHIVE_BRANCH="deprecated-versions"
 ARCHIVE="deprecated versions"
+ARCHIVE_WT=""
+
+cleanup() {
+    if [ -n "$ARCHIVE_WT" ]; then
+        git worktree remove --force "$ARCHIVE_WT" >/dev/null 2>&1 || rm -rf "$ARCHIVE_WT"
+        ARCHIVE_WT=""
+    fi
+}
+trap cleanup EXIT
 
 fail() { echo "release: $*" >&2; exit 1; }
 step() { printf '\n== %s\n' "$*"; }
 
-# archive <git ref> <vX.Y.Z>: the release exactly as committed, plus a row in the archive's table
+# Ensure local $ARCHIVE_BRANCH exists and fast-forwards to origin/$ARCHIVE_BRANCH when available.
+sync_archive_branch() {
+    if git show-ref --verify --quiet "refs/heads/$ARCHIVE_BRANCH"; then
+        if git show-ref --verify --quiet "refs/remotes/origin/$ARCHIVE_BRANCH"; then
+            if ! git merge-base --is-ancestor "origin/$ARCHIVE_BRANCH" "$ARCHIVE_BRANCH"; then
+                git merge-base --is-ancestor "$ARCHIVE_BRANCH" "origin/$ARCHIVE_BRANCH" ||
+                    fail "$ARCHIVE_BRANCH has diverged from origin/$ARCHIVE_BRANCH"
+                git branch -f "$ARCHIVE_BRANCH" "origin/$ARCHIVE_BRANCH"
+            fi
+        fi
+    elif git show-ref --verify --quiet "refs/remotes/origin/$ARCHIVE_BRANCH"; then
+        git branch "$ARCHIVE_BRANCH" "origin/$ARCHIVE_BRANCH"
+    else
+        fail "branch $ARCHIVE_BRANCH does not exist (fetch origin $ARCHIVE_BRANCH first)"
+    fi
+}
+
+archive_exists() {
+    git rev-parse -q --verify "$ARCHIVE_BRANCH:$ARCHIVE/$1" >/dev/null 2>&1
+}
+
+# archive <git ref> <vX.Y.Z> [--push]: snapshot <git ref> onto $ARCHIVE_BRANCH alone (never main or develop)
 archive() {
-    local ref="$1" name="$2" out="$ARCHIVE/$2" paths summary
-    [ -e "$out" ] && fail "$out already exists"
+    local ref="$1" name="$2" do_push="${3:-}" out paths summary
+    sync_archive_branch
+    archive_exists "$name" && fail "$ARCHIVE/$name already exists on $ARCHIVE_BRANCH"
     paths=$(git ls-tree --name-only "$ref" | grep -E '^(LICENSE|NOTICE|README\.md|CHANGELOG\.md|VST3_Plugin|Remote_Script|scripts)$')
+    summary=$(git log -1 --format=%s "$ref" | sed -E 's/^v[0-9.]+: *//; s/\|/\//g')
+    ARCHIVE_WT=$(mktemp -d "${TMPDIR:-/tmp}/pdcfixer-archive.XXXXXX")
+    git worktree add -q "$ARCHIVE_WT" "$ARCHIVE_BRANCH"
+    out="$ARCHIVE_WT/$ARCHIVE/$name"
     mkdir -p "$out"
     # shellcheck disable=SC2086  # the names above never contain spaces
     git archive "$ref" -- $paths | tar -x -C "$out"
-    summary=$(git log -1 --format=%s "$ref" | sed -E 's/^v[0-9.]+: *//; s/\|/\//g')
     printf '| **[`%s`](./%s/)** | %s | Run `./scripts/install_mac.sh` or `.\\scripts\\install_win.ps1` inside `%s/`. |\n' \
-        "$name" "$name" "$summary" "$name" >> "$ARCHIVE/README.md"
-    echo "archived $name"
+        "$name" "$name" "$summary" "$name" >> "$ARCHIVE_WT/$ARCHIVE/README.md"
+    git -C "$ARCHIVE_WT" add -- "$ARCHIVE/$name" "$ARCHIVE/README.md"
+    git -C "$ARCHIVE_WT" commit -q -m "Archive $name in $ARCHIVE/"
+    if [ "$do_push" = --push ]; then
+        git -C "$ARCHIVE_WT" push -q origin "$ARCHIVE_BRANCH"
+    fi
+    cleanup
+    echo "archived $name on branch $ARCHIVE_BRANCH"
 }
 
 # last_run <workflow file> <commit> <event>: id of the newest such run, 0 if there is none
@@ -67,8 +108,10 @@ grep -qE "^VERSION *= *\"${VERSION//./\\.}\"" Remote_Script/PDCFixer/constants.p
 grep -m1 '^## v' CHANGELOG.md | grep -qE "^## v${VERSION//./\\.}( |$)" || fail "the top CHANGELOG.md entry is not $TAG"
 sed -n 1p README.md | grep -qF "$TAG" || fail "the README.md title does not say $TAG"
 [ "$(git branch --show-current)" = main ] || fail "release from main (merge develop into it first, see AGENTS.md)"
+[ ! -e "$ARCHIVE" ] || fail "$ARCHIVE/ belongs only on branch $ARCHIVE_BRANCH, not main"
 [ -z "$(git status --porcelain)" ] || fail "commit (or remove) your local changes first"
-git fetch -q --tags origin main
+git fetch -q --tags origin main "$ARCHIVE_BRANCH"
+sync_archive_branch
 git merge-base --is-ancestor origin/main HEAD || fail "main is behind GitHub: pull first"
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && fail "$TAG is already released: bump the version"
 
@@ -83,11 +126,9 @@ if [ "${1:-}" != --push ]; then
 fi
 
 PREVIOUS=$(git tag -l 'v*' --sort=-v:refname | sed -n 1p)
-if [ -n "$PREVIOUS" ] && [ ! -d "$ARCHIVE/$PREVIOUS" ]; then
-    step "Archiving $PREVIOUS"
-    archive "$PREVIOUS" "$PREVIOUS"
-    git add -- "$ARCHIVE"
-    git commit -q -m "Archive $PREVIOUS in deprecated versions/"
+if [ -n "$PREVIOUS" ] && ! archive_exists "$PREVIOUS"; then
+    step "Archiving $PREVIOUS onto $ARCHIVE_BRANCH"
+    archive "$PREVIOUS" "$PREVIOUS" --push
 fi
 
 step "Pushing main"

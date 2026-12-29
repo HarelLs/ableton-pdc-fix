@@ -8,6 +8,7 @@ Fixes, ideas and bug reports are welcome. You can work on your own copy (fork) w
 |---|---|---|
 | `main` | The released version, or the one about to be released. Always builds and passes every test. | Only the owner, by merging `develop` or a `hotfix/` branch |
 | `develop` | The next version. **Pull requests go here.** | Pull requests, and the owner |
+| `deprecated-versions` | Archived snapshots of older releases (`deprecated versions/` alone). | Only `scripts/release.sh` |
 | `feature/<topic>` | One new feature, made from `develop` | Whoever builds it |
 | `fix/<topic>` | One bug fix, made from `develop` | Whoever fixes it |
 | `docs/<topic>` | Only text | Whoever writes it |
