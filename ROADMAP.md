@@ -17,9 +17,9 @@ In the order they should be done. Details are under the same name below.
 | **V-4** | Listen to the correction for switched effects inside Live once more; `Phase Fix` on automated filters | Live, then code |
 | **P2-1** | Hidden latency above 2048 samples, confirmed per track | Code |
 | **P1-1** | Do freeze, flatten and export use the same timing as playback? | Live, then maybe code |
-| **P1-3** | Track Delay: Live doesn't show it to scripts, a ping from the track to the Master could measure it | Code, then Live |
+| **P1-3** | Track Delay is read from the saved set for `NULL`: does it also move what a sidechain hears? | Live |
 | **P0-2**, **P0-3** | Exact `NULL` through reverb / compressor returns and effects on groups (marked `~` today; timing itself is fixed) | A second copy of those effects: hard |
-| **P2-2** | `Pre FX` keys and sidechains inside racks | Code, then Live |
+| **P2-2** | Delay a key taken from inside a rack (a kick in a Drum Rack) with a listener in that chain; `Pre FX` keys | Code, then Live |
 | **P2-3** | Split the Remote Script tests into one file per topic; Audio Unit build under Xcode | Code (good first issues) |
 | **R-3** | Notarize for macOS | Apple Developer Program (paid) |
 
@@ -40,9 +40,9 @@ In the order they should be done. Details are under the same name below.
 | Devices on a group bus in NULL | Approximate marker (`~`) + warning | P0-3 (group output null open) |
 | Host skips `process()` calls (suspended plug-ins) | Fixed (oracle test) | P0-5 |
 | Freeze / offline export latency | Unverified | P1-1 |
-| Track Delay, negative delay, External Instrument/Effect, Delay Compensation off | External & Delay Comp off warned; Track Delay open | P1-3 |
+| Track Delay, negative delay, External Instrument/Effect, Delay Compensation off | External & Delay Comp off warned; Track Delay read from the saved set | P1-3 |
 | Ping limits (2048 smp, history 4096, null delay about 1 s) | Limitation | P2-1 |
-| `Pre FX` keys, plug-ins inside racks | Not fixable today | P2-2 |
+| `Pre FX` keys, keys from inside racks | Known exactly and lined up when the ducked track is early; not when the key is early (warned) | P2-2 |
 
 ## Open from the v0.4.1 review
 
@@ -104,7 +104,8 @@ that freeze, flatten and Export Audio use the same compensation as playback. Tes
 with a freeze-vs-live comparison and log `processMode`. If Live ignores the change offline, lock the solution during
 export.
 
-**P1-3 Track Delay, negative delay, External devices, Delay Compensation off (partial).** Live's `delay_compensation = False` and 0-latency `External Instrument` / `External Audio Effect` devices are now detected and warned about. Track Delay is not in the documented Live Object Model (Track and MixerDevice pages, checked 2026-12-29), and `PING ALL` measures inside a track, before the mixer's delay. Still open: detecting it would take a ping from each track to the Master.
+**P1-3 Track Delay, negative delay, External devices, Delay Compensation off (partial).** Live's `delay_compensation = False` and 0-latency `External Instrument` / `External Audio Effect` devices are now detected and warned about. Track Delay is not in the documented Live Object Model (Track and MixerDevice pages, checked 2026-12-29), and `PING ALL` measures inside a track, before the mixer's delay. It is now read from the saved set
+(`routes.py`) and counted in the `NULL` timeline. Still open: whether Live's sidechains hear a track before or after its Track Delay.
 
 **P1-4 Frequency-dependent latency — Fixed (try it inside Live).** Minimum-phase filters and IIR oversamplers delay
 different frequencies by different amounts, so one integer cannot align every band

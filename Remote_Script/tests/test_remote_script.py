@@ -1289,6 +1289,154 @@ def pint(dev, name, mx):
     return int(round(pval(dev, name) * mx))
 
 
+class SavedRoutesTests(SurfaceCase):
+    """Wiring that only the saved set shows (routes.py)."""
+    OURS = ('<PluginDevice Id="90"><PluginDesc><Vst3PluginInfo><Name Value="%s"/></Vst3PluginInfo></PluginDesc>'
+            '</PluginDevice>' % LISTENER)
+
+    @staticmethod
+    def _plug(target, on="true", tag="PluginDevice"):
+        return ('<%s Id="3"><SideChain><OnOff><Manual Value="%s"/></OnOff><RoutedInput><Routable><Target Value="%s"/>'
+                '<LowerDisplayString Value="an old name"/></Routable></RoutedInput></SideChain></%s>') % (tag, on, target, tag)
+
+    @staticmethod
+    def _rack(tag, dev_id, *chains):
+        return '<%s Id="%d"><Branches>%s</Branches></%s>' % (tag, dev_id, "".join(
+            '<Branch Id="%d"><DeviceChain><AudioToAudioDeviceChain><Devices>%s</Devices></AudioToAudioDeviceChain>'
+            '</DeviceChain></Branch>' % c for c in chains), tag)
+
+    def _save(self, song, chains, delays=(), pre=()):
+        path = os.path.join(self._tmp.name, "routes.als")
+        track = ('<AudioTrack Id="%d"><TrackDelay><Value Value="%s"/><IsValueSampleBased Value="%s"/></TrackDelay>'
+                 '<DeviceChain><DeviceChain><Devices>%s</Devices></DeviceChain></DeviceChain></AudioTrack>')
+        delays = list(delays) + [(0, "false")] * len(chains)
+        xml = '<Ableton><LiveSet><Tracks>%s%s</Tracks><MainTrack/><SendsPre>%s</SendsPre></LiveSet></Ableton>' % (
+            "".join(track % ((50 + i,) + tuple(delays[i]) + (c,)) for i, c in enumerate(chains)),
+            "".join('<ReturnTrack Id="%d"/>' % (2 + i) for i in range(len(song.return_tracks))),
+            "".join('<SendPreBool Id="0" Value="%s"/>' % p for p in pre))
+        with gzip.open(path, "wb") as f:
+            f.write(xml.encode("utf-8"))
+        self._saves = getattr(self, "_saves", 0) + 1
+        os.utime(path, (1000 + self._saves, 1000 + self._saves))
+        song.file_path = path
+
+    def _read(self, surf):
+        for _ in range(60):
+            surf._routes_next = 0.0
+            surf.update_display()
+
+    def _duck_song(self, kick_devices, lead_device="Mystery Ducker"):
+        kick = MockTrack(11, "Kick", devices=kick_devices)
+        lead = MockTrack(12, "Lead", devices=[MockDevice(lead_device)])
+        song = MockSong([kick, lead])
+        song.return_tracks = []
+        return song, kick, lead
+
+    def test_hidden_sidechain_is_known_without_a_probe(self):
+        song, kick, lead = self._duck_song([MockDevice("EQ", latency=131)])
+        surf = self.surface(song)
+        self._save(song, ['<Eq8 Id="1"/>', self._plug("AudioIn/Track.50/PostFxOut")])
+        self._read(surf)
+        self.insert()  # puts a Sync Point in front of a plug-in nobody has heard of
+        sync = by_pos(lead, 1.0)[0]
+        self.assertEqual(psamples(sync, "Align Delay"), 131)
+        self.assertEqual(pint(sync, "Probe Key", constants.MAX_LISTENER_ID),
+                         pint(listeners(kick)[-1], "Listener ID", constants.MAX_LISTENER_ID))
+        # Pre FX: heard before the EQ. Then switched off, then no source, then a set without a file
+        for xml, want in ((self._plug("AudioIn/Track.50/PreFxOut"), None),
+                          (self._plug("AudioIn/Track.50/PostFxOut"), 131),
+                          (self._plug("AudioIn/Track.50/PostFxOut", on="false"), None),
+                          (self._plug("AudioIn/Track.50/PostFxOut"), 131),
+                          (self._plug("AudioIn/None"), None)):
+            self._save(song, [self.OURS + '<Eq8 Id="1"/>' + self.OURS, self.OURS + xml + self.OURS])
+            self._read(surf)
+            self.scan()
+            self.assertEqual(sum(psamples(d, "Align Delay") for d in listeners(lead)), want or 0, xml)
+
+    def test_saved_set_that_does_not_match_is_not_used(self):
+        for chains in (['<Eq8 Id="1"/>'], ['<Eq8 Id="1"/>', '<Eq8 Id="2"/>' + self._plug("AudioIn/Track.50/PostFxOut")],
+                       ['<Eq8 Id="1"/>', self._plug("AudioIn/Track.50/PostFxOut", tag="Gate")],
+                       ['<Eq8 Id="1"/>', self._plug("AudioIn/Track.99/PostFxOut")]):
+            song, _kick, lead = self._duck_song([MockDevice("EQ", latency=131)])
+            surf = self.surface(song)
+            log = []
+            surf.log_message = log.append
+            self._save(song, chains)
+            self._read(surf)
+            self.assertFalse(any(surf._saved_keys.values()), chains)
+            self.assertLess(len(log), 4)
+            surf.disconnect()
+
+    def test_probe_after_the_save_wins(self):
+        song, kick, lead = self._duck_song([MockDevice("EQ", latency=131)])
+        surf = self.surface(song)
+        plug = lead.devices[0]
+        self._save(song, ['<Eq8 Id="1"/>', self._plug("AudioIn/None")])
+        self._read(surf)
+        surf._probed[plug._live_ptr if hasattr(plug, "_live_ptr") else sidechain._obj_key(plug)] = (kick, 77)
+        self.assertEqual(list(surf._sidechain_keys(surf._all_entries())[0].values()), [[(kick, "Post FX")]])
+        self._save(song, ['<Eq8 Id="1"/>', self._plug("AudioIn/None")])  # saved again: that is newer
+        self._read(surf)
+        self.assertEqual(surf._sidechain_keys(surf._all_entries())[0], {})
+
+    def test_key_deep_inside_racks(self):
+        """The chain's Ids count, not the names: both kicks and both racks are called the same here."""
+        def kit(inner):
+            return MockDevice("Drum Rack", dev_type=1, chains=[
+                MockChain("Kick", [MockDevice("Slow", latency=900)]),
+                MockChain("Kick", [MockDevice("A", latency=40), MockDevice("Drum Rack", chains=[
+                    MockChain("Kick", [MockDevice("B", latency=7)]),
+                    MockChain("Kick", [MockDevice("C", latency=inner)])])])])
+        xml = self._rack("DrumGroupDevice", 5, (31, '<Slow Id="0"/>'), (8, '<A Id="0"/>' + self._rack(
+            "DrumGroupDevice", 195, (0, '<B Id="0"/>'), (4, '<C Id="0"/>'))))
+        for tail, want in (("PreFxOut", 40), ("PostFxOut", 140), ("ChainOut", 140)):
+            song, _kick, lead = self._duck_song([kit(100)])
+            surf = self.surface(song)
+            self._save(song, [xml, self._plug("AudioIn/Track.50/DeviceOut.5.B8,195.B4," + tail)])
+            self._read(surf)
+            self.insert()
+            self.assertEqual(psamples(by_pos(lead, 1.0)[0], "Align Delay"), want, tail)
+            surf.disconnect()
+
+    def test_live_shows_the_key_but_not_which_chain(self):
+        kick = MockTrack(11, "Kick", devices=[MockDevice("Kit", dev_type=1, chains=[
+            MockChain("Kick", [MockDevice("A", latency=900)]), MockChain("Kick", [MockDevice("B", latency=50)])])])
+        lead = MockTrack(12, "Lead", devices=[MockDevice(
+            "Compressor", class_name="CompressorDevice", sc_source=kick, sc_tap="Kit | Kick | Post Mixer")])
+        song = MockSong([kick, lead])
+        song.return_tracks = []
+        surf = self.surface(song)
+        self.insert()
+        self.assertEqual(psamples(by_pos(lead, 1.0)[0], "Align Delay"), 900)  # all Live tells: the first "Kick"
+        self._save(song, [self.OURS + self._rack("DrumGroupDevice", 5, (31, '<A Id="0"/>'), (8, '<B Id="0"/>')),
+                          self.OURS + self._plug("AudioIn/Track.50/DeviceOut.5.B8,ChainOut", tag="CompressorDevice")])
+        self._read(surf)
+        self.scan()
+        self.assertEqual(psamples(by_pos(lead, 1.0)[0], "Align Delay"), 50)
+
+    def test_track_delay_and_pre_fader_sends_reach_the_null_monitor(self):
+        a = MockTrack(11, "A", devices=[MockDevice("X", latency=100)])
+        b = MockTrack(12, "B", devices=[MockDevice("Y", latency=30)])
+        song = MockSong([a, b])
+        song.return_tracks = []
+        surf = self.surface(song)
+        before = null_monitor._null_delays(surf._build_model(0, relayout=False))
+        self.assertEqual(sorted(before.values()), [0, 70])
+        self.rpc({"cmd": "scan", "mode": 0, "bypass": 0, "sr": 48000})
+        self._save(song, ['<X Id="1"/>', '<Y Id="1"/>'], delays=[("-0.5", "false"), ("10", "true")], pre=["true", "false"])
+        self._read(surf)
+        after = null_monitor._null_delays(surf._build_model(0, relayout=False))
+        ka, kb = [sidechain._obj_key(t) for t in (a, b)]
+        self.assertEqual((after[ka], after[kb]), (0, 100 + 24 - 30 + 10))
+        self.assertEqual(surf._saved_pre, [True, False])
+
+    def test_armed_track_on_auto_hears_its_input(self):
+        t = MockTrack(11, "T", devices=[])
+        for state, arm, want in ((0, False, True), (1, True, True), (1, False, False), (2, True, False)):
+            t.current_monitoring_state, t.arm = state, arm
+            self.assertEqual(sidechain._hears_its_input(t), want)
+
+
 class ProbeSim:
     """Plays the plug-ins' part of the sidechain probe: a ducked track's Chain End reacts in exactly the rounds
     its key track's Chain End was told to burst in (optionally with one extra or a control-round reaction)."""

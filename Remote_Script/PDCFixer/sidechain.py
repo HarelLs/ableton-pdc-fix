@@ -305,6 +305,15 @@ def _probe_decode(obs, rounds, weight, codes, exclude=()):
     return sorted(set(inside) | set(covering)), "ambiguous"
 
 
+def _hears_its_input(track):
+    """True when a track plays what comes in from its Audio From: monitoring In, or Auto while it is armed."""
+    state = int(getattr(track, "current_monitoring_state", 1))
+    try:
+        return state == 0 or (state == 1 and bool(getattr(track, "arm", False)))
+    except Exception:  # group tracks can't be armed
+        return False
+
+
 def _routes_out_of_live(track):
     """True when a track's output leaves Live directly (Ext. Out), so a probe burst there would be heard."""
     try:

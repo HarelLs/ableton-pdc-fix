@@ -49,6 +49,8 @@ class LatencyModel(object):
         self.pad_by_track = {}
         self._upstream_cache = {}
         self._loop_edges = set()  # (track, key track) links whose pads would grow forever
+        self.tap_places = {}  # (key track, tap) -> place inside its racks (see routes.py)
+        self.track_delays = {}  # track key -> samples (as last saved)
         self.probe_ids = {}   # device key -> Listener ID of its probed key's Chain End (saved on the Sync Point)
 
     # ---- graph helpers ---------------------------------------------------------
@@ -116,6 +118,11 @@ class LatencyModel(object):
         node = self.by_key.get(_obj_key(src_track))
         if node is None:
             return None, None
+        place = self.tap_places.get((node.key, _safe_str(tap).lower()))
+        if place is not None:
+            at = self._place_lat(node, place, memo, visiting)
+            if at is not None:
+                return at, "chain"
         parts = [x.strip().lower() for x in _safe_str(tap).split("|")]
         kind_txt = parts[-1] if parts else ""
         if len(parts) <= 1:
@@ -143,6 +150,24 @@ class LatencyModel(object):
                     return run + (0 if "pre" in kind_txt else _device_latency(d)), "chain"
             run += _device_latency(d)
         return self._out(node, memo, visiting), "chain"
+
+    def _place_lat(self, node, place, memo, visiting):
+        """Latency at a place inside the racks of a track: ((rack key, chain number), ...), tap. None: not there."""
+        steps, tap = place
+        run = self._in_lat(node, memo, visiting)
+        devs = node.devs
+        for rack, chain_no in steps:
+            for d in devs:
+                if _obj_key(d) == rack:
+                    break
+                run += self._listener_delay(node, d) if _is_pdc_listener(d) else _device_latency(d)
+            else:
+                return None
+            chains = _rack_chains(d)
+            if chain_no >= len(chains):
+                return None
+            devs = list(getattr(chains[chain_no], "devices", []) or [])
+        return run + (0 if tap == "Pre FX" else _sum_devices_latency(devs))
 
     # ---- solver ---------------------------------------------------------------
     def _depends(self, key, target, seen):

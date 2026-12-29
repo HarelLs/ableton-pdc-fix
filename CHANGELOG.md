@@ -9,6 +9,13 @@
 - Not covered: effects you switch by hand (run `PING ALL` again) and tracks with `Phase Fix` on.
 - Listeners from older sets don't have the new parameter: `AUTO ADD LISTENERS` upgrades them.
 
+### The whole wiring of the set is followed
+- Right after a set is opened or saved, the script reads its `.als` (read-only) for the wiring that Live doesn't show to scripts:
+  - the sidechain source of every plug-in (and of Glue, Gate, Multiband Dynamics and Auto Filter), so `AUTO ADD LISTENERS` puts a `Sync Point` in front of any keyed plug-in and lines it up without a `PING ALL`;
+  - the exact chain a sidechain listens at inside nested racks, also when several chains have the same name;
+  - Track Delays and pre-fader sends, for `NULL` / `DIFF`.
+- Tracks on monitoring `Auto` that are armed count as playing their `Audio From` input.
+
 ### Compressors behind hidden latency duck in time
 - When a plug-in with hidden latency sat in front of a compressor keyed from another track, the compressor ducked too early by that latency: only the whole chain was measured. `Sync Points` now measure the ping as well, so the key (or the track) is delayed by the right amount, and tempo-synced effects snap to the right place in the bar.
 - While automation has such a plug-in switched off, the track is held back at the first `Sync Point` behind it, so the compressor stays in time then too.

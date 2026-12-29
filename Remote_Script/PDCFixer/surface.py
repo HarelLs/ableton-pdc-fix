@@ -19,12 +19,13 @@ from .null_monitor import _effective_mix_matrix, _group_has_nontransparent_devic
 from .params import (
     _get_param_norm, _listener_version, _param_map, _param_samples, _phase_fix_on, _set_param_norm, _set_samples,
 )
-from .sidechain import _automated_device, _collect_ext_keys, _output_bus, _routing_source
+from .sidechain import _automated_device, _collect_ext_keys, _hears_its_input, _output_bus, _routing_source
 from .switches import SwitchTable
 from .auto_insert import AutoInsert
 from .mixer_watch import MixerWatch
 from .pinging import Pinging
 from .probe import SidechainProbe
+from .routes import SavedRoutes
 from .server import RequestServer
 from .spot_search import SpotSearch
 
@@ -57,7 +58,8 @@ except ImportError:
             pass
 
 
-class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, Pinging, SidechainProbe, ControlSurface):
+class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, Pinging, SidechainProbe, SavedRoutes,
+                             ControlSurface):
     def __init__(self, c_instance):
         super(PDCFixerControlSurface, self).__init__(c_instance)
         self._ipc_dir = get_ipc_dir()
@@ -111,6 +113,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         self._spot_deferred = None
         # Hidden latency of tracks whose effects are switched by automation (see switches.py)
         self._switches = SwitchTable(self)
+        self._routes_reset()  # wiring only the saved set shows (see routes.py)
         self._last_model = None
         self._last_resp = {"ok": True, "seq": 0, "status": "Connected to Ableton Live. Ready.",
                            "maxLat": 0, "onCount": 0, "pingCount": 0, "missCount": 0, "busy": False, "rows": []}
@@ -133,6 +136,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         self._is_pinging = False
         self._spot_restore()
         self._switches.detach()
+        self._routes_close()
         self._detach_mixer_listeners()
         for p in (self._req_path, self._resp_path, self._gains_path):
             try:
@@ -144,6 +148,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
 
     def update_display(self):
         super(PDCFixerControlSurface, self).update_display()
+        self._routes_poll()
         self._poll_ipc()
 
     def _get_target_tracks(self, with_returns=True, with_master=True, skip_groups=False):
@@ -375,6 +380,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                     continue
                 ext[dk] = [(by_id[pk], "Post FX")]
                 ids[dk] = pk
+        self._routes_apply(ext, ids)
         live = set(_obj_key(e["track"]) for e in entries)
         for dk, (trk, lid) in self._probed.items():
             if dk not in ext or dk in ids:
@@ -382,6 +388,11 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                     ext[dk] = [(trk, "Post FX")]
                     ids[dk] = lid
         return ext, ids
+
+    def _track_delays(self):
+        """Track key -> Track Delay in samples, as last saved."""
+        sr = self._sample_rate if self._sample_rate > 8000.0 else 48000.0
+        return dict((k, v if in_samples else v * sr / 1000.0) for k, (v, in_samples) in self._saved_delays.items())
 
     def _build_model(self, mode, relayout):
         song = self.song()
@@ -457,7 +468,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             except Exception:
                 pass
             try:
-                if (not n.entry["isReturn"]) and int(getattr(n.track, "current_monitoring_state", 1)) == 0:
+                if (not n.entry["isReturn"]) and _hears_its_input(n.track):
                     src = _routing_source(getattr(n.track, "input_routing_type", None),
                                           getattr(n.track, "input_routing_channel", None))
                     if src is not None and _obj_key(src[0]) in by_key and _obj_key(src[0]) != n.key:
@@ -472,6 +483,8 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         delay_comp = getattr(song, "delay_compensation", True) if song is not None else True
         model = LatencyModel(nodes, mode, tempo, self._sample_rate_guess(nodes), num, den, delay_comp=delay_comp)
         model.probe_ids = probe_ids
+        model.tap_places = self._saved_taps
+        model.track_delays = self._track_delays()
         model.solve()
         # Remember every listener's identity (also prunes deleted devices); _push_listener_params then
         # re-asserts any parameter Live has reset.
@@ -558,7 +571,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             gain_lrq = int(round(g_lr * 10000.0))
             gain_rlq = int(round(g_rl * 10000.0))
             gain_q = int(round(0.5 * (gain_lq + gain_rq)))
-            send_routes, nonlinear_send = _send_null_routes(node, returns, null_delays, master_track)
+            send_routes, nonlinear_send = _send_null_routes(node, returns, null_delays, master_track, self._saved_pre)
             group_nontransparent = _group_has_nontransparent_devices(node)
             child_unrep = any(
                 model.by_key.get(ck) is not None and model.by_key[ck].unreported > 0

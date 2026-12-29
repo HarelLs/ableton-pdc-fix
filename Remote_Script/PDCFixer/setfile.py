@@ -96,6 +96,11 @@ class SetReader(object):
             raise SetFileError("the saved set has other tracks")
         return SavedTrack(found[index])
 
+    def sends_pre(self):
+        """Per return track: True when the sends to it are pre-fader."""
+        el = self._root.find("LiveSet/SendsPre")
+        return [b.get("Value") == "true" for b in (el if el is not None else [])]
+
 
 def _num(text):
     if text in ("true", "false"):
@@ -151,6 +156,43 @@ class SavedTrack(object):
             events = env.find("Automation/Events")
             if events is not None and len(events):
                 self._lines[_child_value(env, "EnvelopeTarget/PointeeId")] = _Line(events)
+
+    @property
+    def track_id(self):
+        return self._el.get("Id")
+
+    def delay(self):
+        """(Track Delay, True if in samples, else in ms)"""
+        return (_num(_child_value(self._el, "TrackDelay/Value", "0")),
+                _child_value(self._el, "TrackDelay/IsValueSampleBased") == "true")
+
+    @staticmethod
+    def sidechain(dev):
+        """(routing target, "" when switched off) of a device's sidechain input; None when it has none."""
+        sc = dev.find("SideChain")
+        target = _child_value(sc, "RoutedInput/Routable/Target")
+        if target is None:
+            return None
+        return ("" if _child_value(sc, "OnOff/Manual", "true") == "false" else target,)
+
+    def chain_place(self, steps):
+        """Live names a chain by Ids, [(device, "B" or "R" for a return chain, chain), ...] from the outside in.
+        Returns [(device number, devices, chain number, chains)] without PDCFixer Listeners."""
+        devs = self._el.find("DeviceChain/DeviceChain/Devices")
+        out = []
+        for step in steps:
+            here = [d for d in (devs if devs is not None else []) if not self._is_ours(d)]
+            dev = next((d for d in here if step is not None and d.get("Id") == step[0]), None)
+            if dev is None:
+                raise SetFileError("a sidechain comes from a device that isn't there")
+            chains = [(k, b) for k in ("Branches", "ReturnBranches") for b in (dev.find(k) if dev.find(k) is not None else [])]
+            at = next((i for i, (k, b) in enumerate(chains)
+                       if b.get("Id") == step[2] and (k == "Branches") == (step[1] == "B")), None)
+            if at is None:
+                raise SetFileError("a sidechain comes from a chain that isn't there")
+            out.append((here.index(dev), len(here), at, len(chains)))
+            devs = chains[at][1].find("DeviceChain/*/Devices")
+        return out
 
     @staticmethod
     def _is_ours(dev):

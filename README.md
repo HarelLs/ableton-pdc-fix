@@ -63,12 +63,13 @@ Ableton Live compensates track *outputs* using only each plug-in's *declared* la
      - A **Sync Point** listener right before a sidechained/tempo-synced device delays the main input when the key is later, and in **`MAX LATENCY`** rounds upstream latency up to an exact whole bar (following live tempo/time-signature changes; Master stays in Min Latency).
      - The key track's **Chain End** delays `Post FX` / `Post Mixer` keys when the main signal is later.
      - **Parallel Sidechain Probe**: For VST/AU plug-ins whose sidechain key is picked in Live's hidden sidechain panel (Pro-C 3, Trackspacer, kHs Compactor), `PING ALL` runs a muted constant-weight coded burst probe (`1` warm-up + `6` coded + `1` control round for 12 tracks) to identify each hidden key automatically and persist it via `Listener ID` / `Probe Key`.
+     - **Routing from the saved set**: right after a set is opened or saved, the script reads its `.als` (read-only) for what Live doesn't show to scripts: the sidechain source of every plug-in, the exact chain inside nested racks a sidechain listens at, Track Delays and pre-fader sends. So hidden sidechains are lined up without a `PING ALL`; one you change later is found by `PING ALL` or the next save.
      - *Not fixable (warned)*: `Pre FX` / rack-chain taps and feedback loops.
 3. **Live `NULL` Monitor & Matched `DIFF` Spectrum** — Both run on the **same audio pass** (zero bypass, zero loop capture, so free-running synths/LFOs cancel to exact `0.0f` / `-inf dB`).
    - Every `Chain End` fixing unreported latency writes its 2×2 stereo-weighted residual (`M · (x(t) − x(t − unreported))`, tracking volume, stereo/split pan, mute/solo, groups, and A/B crossfader live via LOM listeners) into `PdcHub`'s lock-free 65536-frame timeline, shifted ahead by the exact PDC delay (`nullDelay`) Live adds between that track and Master.
    - `PDCFixer Control` drains the timeline on Master: **`NULL`** auditions that exact residual (64-sample click-free fade), and **`DIFF`** feeds both the live mix (`FIXED`) and the residual (`NULL`) into its 4096-pt analyzer so `ORIG = FIXED − NULL` and the orange **`DIFF`** curve matches what you hear in **`NULL`** bin-for-bin.
 
-> **Known gaps & planned edge-case fixes** (non-linear send/return mixes, effects on groups in `NULL`, Track Delay offsets, hidden latency above 2048 samples): see **[`ROADMAP.md`](ROADMAP.md)**.
+> **Known gaps & planned edge-case fixes** (non-linear send/return mixes, effects on groups in `NULL`, hidden latency above 2048 samples): see **[`ROADMAP.md`](ROADMAP.md)**.
 
 ## Codebase Layout
 
@@ -83,7 +84,7 @@ VST3_Plugin/
     platform/             native Cocoa (macOS) & GDI+ (Windows) resizable views
   tests/{core,vst3}/      pdc_core_test & pdc_null_test (incl. simulated-host NULL/DIFF oracle)
 Remote_Script/PDCFixer/   Live 11/12 Control Surface package (constants, ipc, lom, params,
-                          timing, sidechain, layout, model, null_monitor, spots, setfile, switches,
+                          timing, sidechain, layout, model, null_monitor, spots, setfile, routes, switches,
                           surface and its parts: server, mixer_watch, auto_insert, pinging,
                           spot_search, probe)
 scripts/                  install_mac.sh, install_win.ps1, release.sh, verify_ab_export.py
