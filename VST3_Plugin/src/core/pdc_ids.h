@@ -34,7 +34,9 @@ enum ParamIds : Steinberg::Vst::ParamID {
     kParamListenerId = 113,       // stable ID assigned by the Remote Script (persisted)
     kParamProbeKey = 114,         // Sync Point: Listener ID of the key track's Chain End (persisted)
     kParamListenerVersion = 115,  // running build's version code (pdc_version.h); Master Control compares it
-    kParamPhaseFix = 116          // Chain End: 1 = align every frequency of a VAR track (phase_align.h; persisted)
+    kParamPhaseFix = 116,         // Chain End: 1 = align every frequency of a VAR track (phase_align.h; persisted)
+    kParamSwitchDelay = 117,      // Chain End: samples of its hidden latency missing now (effect switched off)
+    kParamMatchCount = 118        // Chain End output: goes up with every ping that found a match (wraps)
 };
 
 enum MasterParamIds : Steinberg::Vst::ParamID {
@@ -54,6 +56,7 @@ constexpr int kMaxManualLatency = 240000;
 // A ping can't tell latency from a 100%-wet delay echo or reverb pre-delay (measured in Live: a Delay return
 // "measured" 11025 smp). Pings claiming more unreported latency than this are ignored (LOM is used instead).
 constexpr int kMaxPingUnreported = 2048;
+constexpr int kMaxMatchCount = 1000;  // kParamMatchCount runs 0..this, then starts over at 1
 constexpr int kMaxProbeRounds = 16;     // mirrors MAX_PROBE_ROUNDS in the Remote Script
 constexpr int kMaxProbeMask = 65535;    // one bit per round
 constexpr int kMaxListenerId = 65535;

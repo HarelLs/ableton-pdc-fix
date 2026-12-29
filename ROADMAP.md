@@ -1,6 +1,6 @@
 # PDCFixer roadmap: where it stands and what is still open
 
-State at v0.4.2. Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
+State at v0.4.3. Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
 planned fix and, where it applies, the test that will prove it. "Oracle test" means the simulated-host test in
 `VST3_Plugin/tests/vst3/test_null_oracle.cpp`, which compares the plug-in sample by sample against an independent model
 of Live's compensation.
@@ -15,7 +15,7 @@ In the order they should be done. Details are under the same name below.
 | **R-4** | Check the disk image on a second Mac | Another Mac |
 | **R-1**, **R-5** | Publish the first release; create the plugins page repository and its key | The owner |
 | **V-1** – **V-3** | Three short checks inside Live: triplet / dotted / 16th LFO names, `Bypass` automation with the window closed, the sync switch of the new Auto Filter | Live |
-| **V-4** | Effects switched by automation; `Phase Fix` on automated filters | Code, then Live |
+| **V-4** | Try the correction for switched effects inside Live; `Phase Fix` on automated filters | Live, then code |
 | **P2-1** | Hidden latency above 2048 samples, confirmed per track | Code |
 | **P1-1** | Do freeze, flatten and export use the same timing as playback? | Live, then maybe code |
 | **P1-3** | Track Delay: Live doesn't show it to scripts, a ping from the track to the Master could measure it | Code, then Live |
@@ -56,12 +56,14 @@ triplet / dotted / 16th modes are assumed.
 **V-2 Control window closed — Fixed.** The Control's controller posts `Bypass` / `Delay Mode` itself once the host
 plays audio (`PdcMasterController::pollPendingState`). Checked in Live 12.4.17: an automated `Bypass` reaches every listener. Still to try: the same with the window closed.
 
-**V-4 Automated effects — Partly.** Switching a device off keeps its latency in Live 12.4.17 (Limiter in a rack: `latency_in_samples`
-and the ping both stay at 131 smp), so on/off automation moves nothing in time for latency that is reported. `PING ALL` measures a track with automated
-effects where they are most open (`spots.py`, looked up in the saved `.als` by `setfile.py`); third-party filters whose type can't be read, and automation in Session
-clips, are not searched. Still open: a
-plug-in whose *hidden* latency goes away when it is off (measure both states, report the longer one, make up the
-difference in the Chain End), and `Phase Fix` on automated filters (only warned about).
+**V-4 Automated effects — Built, not yet tried in Live.** Reported latency stays when a device is switched off (Live
+12.4.17, Limiter in a rack: `latency_in_samples` and the ping both stay at 131 smp), so it moves nothing in time. Latency
+a plug-in *hides* goes away with it: Shifter with a 10 ms delay read 758 smp while on, and nothing of it was left on
+another track where it was off. `PING ALL` therefore measures each on/off combination, and the Chain End's `Switch Delay`
+makes up the difference (`switches.py`). It measures filters and levels where automation leaves them most open
+(`spots.py`, looked up in the saved `.als` by `setfile.py`). Still open: third-party filters whose type can't be read and
+automation in Session clips are not searched, the correction follows a switch by up to 0.1 s, effects switched by hand
+need a new `PING ALL`, and `Phase Fix` on automated filters is only warned about.
 
 **V-3 Analyzer edge cases — Fixed, one check left.** Frames copied across a sample-rate reset are dropped; only one
 `PDCFixer Control` owns the null timeline and the analyzer (`PdcHub::ownsMaster`). Sync switches are matched by parameter

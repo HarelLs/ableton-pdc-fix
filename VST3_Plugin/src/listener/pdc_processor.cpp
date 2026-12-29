@@ -95,6 +95,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setupProcessing(Steinberg::Vst:
     pingPick_.reset();
     if (pingCorr_) pingCorr_->reset(0);
     phaseConv_.allocate(std::max<int>(newSetup.maxSamplesPerBlock, 1024));
+    switchLine_.prepare(std::max<int>(newSetup.maxSamplesPerBlock, 1024));
     phaseWasOn_ = false;
     // Non-RT context: eagerly allocate when the restored state already needs a delay.
     const bool mayDelay = role_.load(std::memory_order_relaxed) != static_cast<int>(Role::Start) &&
@@ -359,6 +360,10 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                 case kParamPhaseFix:
                     phaseFix_.store((val >= 0.5) ? 1 : 0, std::memory_order_relaxed);
                     break;
+                case kParamSwitchDelay:
+                    switchDelay_.store(std::clamp(static_cast<int>(std::llround(val * kMaxPingUnreported)), 0,
+                                                  kMaxPingUnreported), std::memory_order_relaxed);
+                    break;
                 case kParamListenerVersion:
                     versionPublished_ = false;  // the host wrote a (saved / stale) value: publish ours again
                     break;
@@ -597,6 +602,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                 PingCorrelator::Result corr{};
                 if (pingCorr_) corr = pingCorr_->analyze(sr);
                 if (corr.matchedProbe) {
+                    matchCount_ = matchCount_ >= kMaxMatchCount ? 1 : matchCount_ + 1;
                     slot.pingConfidence.store(corr.confidence, std::memory_order_relaxed);
                     slot.pingDispersion.store(corr.dispersion, std::memory_order_relaxed);
                     slot.pingVarBands.store(corr.varBandMask, std::memory_order_relaxed);
@@ -714,6 +720,14 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
             }
         }
 
+        if (data.outputParameterChanges && matchCount_ != lastPublishedMatch_) {
+            Steinberg::int32 idx = 0;
+            if (auto* outQ = data.outputParameterChanges->addParameterData(kParamMatchCount, idx)) {
+                outQ->addPoint(0, static_cast<double>(matchCount_) / static_cast<double>(kMaxMatchCount), idx);
+                lastPublishedMatch_ = matchCount_;
+            }
+        }
+
         // Unreported latency that Ableton's LOM didn't know about (measured ping minus LOM sum).
         // Reported (never applied) so Live's PDC compensates it like any well-behaved plug-in.
         const int unreportedLat = (pingTotal > manualLat) ? (pingTotal - manualLat) : 0;
@@ -738,6 +752,15 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
             srcR = phaseConv_.outR();
         }
         phaseWasOn_ = phaseOn;
+        // An effect whose hidden latency was measured is switched off: hold the track back by what is missing, so
+        // it stays where the reported (longest) latency puts it. Never more than that; Phase Fix fits one state only.
+        if (unreportedLat > 0 && !phaseOn && !pinging && probeRoundsSeen_ == 0 && n <= switchLine_.maxBlock()) {
+            if (lastSwitchBlock_ + 1 != procBlock_ || contGap || (isPlaying && !wasPlaying_)) switchLine_.reset();
+            lastSwitchBlock_ = procBlock_;
+            switchLine_.process(inL, inR, n, std::min(switchDelay_.load(std::memory_order_relaxed), unreportedLat));
+            srcL = switchLine_.outL();
+            srcR = switchLine_.outR();
+        }
         // Without the fix this track would arrive unreportedLat late, plus the time the correction takes
         const int nullLag = unreportedLat + phaseDelay;
         const int nullWarmup = phaseOn ? std::max({nullLag, phaseFir_.taps, phaseFir_.pre + PhaseConvolver::kFadeLen}) : nullLag;

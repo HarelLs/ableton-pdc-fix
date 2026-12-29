@@ -74,6 +74,8 @@ class MockDevice:
                 MockParam("Listener ID", 0.0, 1.0, 0.0),
                 MockParam("Probe Key", 0.0, 1.0, 0.0),
                 MockParam("Phase Fix", 0.0, 1.0, 0.0),
+                MockParam("Switch Delay", 0.0, 1.0, 0.0),
+                MockParam("Match Count", 0.0, 1.0, 0.0),
                 # the running build publishes its version code here (outputParameterChanges)
                 MockParam("Listener Version", 0.0, 1.0, constants.VERSION_CODE / float(constants.MAX_VERSION_CODE)),
             ]
@@ -293,7 +295,14 @@ class AutoParam(MockParam):
 
     def __init__(self, name, song_of, curve, texts=None):
         self._song_of, self._curve, self._texts = song_of, curve, texts
+        self.listeners = []
         MockParam.__init__(self, name)
+
+    def add_value_listener(self, cb):
+        self.listeners.append(cb)
+
+    def remove_value_listener(self, cb):
+        self.listeners.remove(cb)
 
     @property
     def value(self):
@@ -396,13 +405,121 @@ class BestSpotTests(SurfaceCase):
         rack.parameters.append(AutoParam("Macro 1", lambda: self.song, lambda t: 0.5))
         self.assertGreater(self._run(self._setup(("R", rack)))["R"], 120)
 
-    def test_switched_effect_is_measured_in_its_usual_state(self):
-        def fx(curve):
-            d = MockDevice("Limiter")
-            d.parameters = [AutoParam("Device On", lambda: self.song, curve)]
-            return d
-        at = self._run(self._setup(("MostlyOn", fx(lambda t: 1.0 if t > 60 else 0.0)),
-                                   ("MostlyOff", fx(lambda t: 1.0 if t > 200 else 0.0))))
+    # ---- hidden latency that goes away while an effect is off ----
+    def _switched(self, curve):
+        d = MockDevice("Limiter")
+        d.parameters = [AutoParam("Device On", lambda: self.song, curve)]
+        return d
+
+    def _measure(self, surf, hidden, fails=lambda name, t: False):
+        """PING ALL with Chain Ends that measure hidden(track name, playhead). Returns [(track, playhead)]."""
+        pinged, state = [], {}
+
+        def listen():
+            for t in self.song.tracks:
+                end = listeners(t)[-1]
+                on = pval(end, "Ping / Ping All") > 0.5
+                now = self.song.current_song_time
+                if on and not state.get(t.name):
+                    pinged.append((t.name, now))
+                    if not fails(t.name, now):
+                        param(end, "Measured Latency").value = float(hidden(t.name, now)) / constants.MAX_MANUAL_LAT
+                        param(end, "Match Count").value += 1.0 / constants.MAX_MATCH_COUNT
+                state[t.name] = on
+        self._run(surf, listen)
+        return pinged
+
+    def _switch_delay(self, i=0):
+        return int(round(pval(listeners(self.song.tracks[i])[-1], "Switch Delay") * constants.MAX_PING_UNREPORTED))
+
+    def _playhead(self, surf, t):
+        self.song._time = t
+        for tr in self.song.tracks:
+            for d in tr.devices:
+                for p in d.parameters:
+                    for cb in list(getattr(p, "listeners", [])):
+                        cb()
+        surf.pump()
+
+    def _song_data(self):
+        self.song.data = {}
+        self.song.set_data = self.song.data.__setitem__
+        self.song.get_data = self.song.data.get
+
+    def test_hidden_latency_of_a_switched_effect_is_made_up_for(self):
+        def on(t):
+            return 1.0 if t > 100 else 0.0
+        surf = self._setup(("Lead", self._switched(on)), ("Plain", None))
+        self._song_data()
+        hidden = lambda name, t: 532 if name == "Lead" and on(t) else 0  # noqa: E731
+        pinged = self._measure(surf, hidden)
+        self.assertEqual(sorted(n for n, _t in pinged), ["Lead", "Lead", "Plain"])  # both states, once each
+        self.assertEqual(self.song.current_song_time, 10.0)
+        self.assertEqual(self._switch_delay(), 532)  # the playhead is where the effect is off
+        self._playhead(surf, 150.0)
+        self.assertEqual(self._switch_delay(), 0)
+        self._playhead(surf, 50.0)
+        self.assertEqual(self._switch_delay(), 532)
+        self.assertEqual(self._switch_delay(1), 0)
+
+        # Reopened: the measurements come from the set
+        surf.disconnect()
+        self.assertEqual([p.listeners for p in self.song.tracks[0].devices[1].parameters], [[]])
+        param(listeners(self.song.tracks[0])[-1], "Switch Delay").value = 0.0
+        surf = self.surface(self.song)
+        self.scan()
+        self.assertEqual(self._switch_delay(), 532)
+        # Another latency than what it was measured with, or another chain: nothing to go by
+        self.song.tracks[0].devices[1].latency_in_samples = 64
+        self.scan()
+        self.assertEqual(self._switch_delay(), 0)
+        self.song.tracks[0].devices[1].latency_in_samples = 0
+        self.scan()
+        self.assertEqual(self._switch_delay(), 532)
+        self.song.tracks[0].devices.insert(1, MockDevice("Reverb"))
+        self.scan()
+        self.assertEqual(self._switch_delay(), 0)
+
+    def test_longest_state_is_reported_even_if_it_was_pinged_first(self):
+        surf = self._setup(("Lead", self._switched(lambda t: 1.0 if t < 100 else 0.0)))
+        self._song_data()
+        pinged = self._measure(surf, lambda name, t: 300 if t < 100 else 0)
+        self.assertEqual([t < 100 for _n, t in pinged], [True, False, True])  # once more to end on the longest
+        self.assertEqual(psamples(listeners(self.song.tracks[0])[-1], "Measured Latency"), 300)
+        self.assertEqual(self._switch_delay(), 0)
+        self._playhead(surf, 200.0)
+        self.assertEqual(self._switch_delay(), 300)
+        # The next PING ALL finds no difference (another plug-in version, say): forgotten, also in the set
+        self._measure(surf, lambda name, t: 300)
+        self._playhead(surf, 200.0)
+        self.assertEqual(self._switch_delay(), 0)
+        self.assertEqual(json.loads(self.song.data["PDCFixerSwitches"]), {})
+
+    def test_failed_ping_is_not_taken_for_no_latency(self):
+        surf = self._setup(("Lead", self._switched(lambda t: 1.0 if t > 100 else 0.0)))
+        self._song_data()
+        self._measure(surf, lambda name, t: 532 if t > 100 else 0, fails=lambda name, t: t < 100)
+        for t in (50.0, 150.0):
+            self._playhead(surf, t)
+            self.assertEqual(self._switch_delay(), 0)
+        self.assertEqual(self.song.data, {})
+
+    def test_two_switched_effects_and_no_set_data(self):
+        a, b = self._switched(lambda t: 1.0 if t > 60 else 0.0), self._switched(lambda t: 1.0 if t > 180 else 0.0)
+        surf = self._setup(("Lead", a))
+        self.song.tracks[0].devices.insert(2, b)
+        self._measure(surf, lambda name, t: (100 if t > 60 else 0) + (40 if t > 180 else 0))
+        for t, want in ((20.0, 140), (100.0, 40), (200.0, 0), (30.0, 140)):
+            self._playhead(surf, t)
+            self.assertEqual(self._switch_delay(), want)
+
+    def test_older_listener_measures_a_switched_effect_in_its_usual_state(self):
+        surf = self._setup(("MostlyOn", self._switched(lambda t: 1.0 if t > 60 else 0.0)),
+                           ("MostlyOff", self._switched(lambda t: 1.0 if t > 200 else 0.0)))
+        for tr in self.song.tracks:
+            for d in listeners(tr):
+                d.parameters = [p for p in d.parameters if p.name not in ("Switch Delay", "Match Count")]
+        at = self._run(surf)
         self.assertGreater(at["MostlyOn"], 60)
         self.assertEqual(at["MostlyOff"], 10.0)
 

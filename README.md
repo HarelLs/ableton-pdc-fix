@@ -1,4 +1,4 @@
-# <img src="VST3_Plugin/resource/icon.png" width="36" align="absmiddle" alt="PDCFixer icon"> PDCFIX (`v0.4.2`) — HL-Plugins
+# <img src="VST3_Plugin/resource/icon.png" width="36" align="absmiddle" alt="PDCFixer icon"> PDCFIX (`v0.4.3`) — HL-Plugins
 
 Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live 11 & 12** (Intro, Standard & Suite, **macOS & Windows**) — a zero-JUCE C++17 VST3 bundle (`HL-Plugins`: **`PDCFixer Listener`** + **`PDCFixer Control`**) paired with an in-process **Python MIDI Remote Script** (`Remote_Script/PDCFixer`). Zero Max for Live dependency, zero admin privileges, zero open ports, zero Accessibility prompts.
 
@@ -57,6 +57,7 @@ Ableton Live compensates track *outputs* using only each plug-in's *declared* la
 
 1. **Unreported / misreported plug-in latency** — Live trusts `getLatencySamples()` blindly; hidden DSP/oversampling/lookahead latency stays late and smears bus phase.
    - **Fix (`PING ALL`)**: Every track's `Chain Start` sends a 512-sample broadband MLS burst (`-12 dBFS` flat spectrum) to `Chain End`. Zero-allocation regularized GCC-PHAT (`ping_correlator.h`) finds the exact integer sample lag through linear-phase pre-ringing, saturators, polarity-inverted chains, and quiet `-30 dB` paths, while a 4-band dispersion check (`120 Hz–14 kHz`) still compensates the bulk passband latency on minimum-phase/IIR chains and highlights the specific lagging frequency range (`VAR`) in `LOG`. Clicking `VAR` turns on **`Phase Fix`** for that track: the track is measured twice, and the measured phase becomes one short all-pass FIR (`phase_align.h`) that gives every frequency the same delay at an unchanged level (no crossover notches). It adds the latency shown before you click (typically 2–10 ms, reported to Live), is saved with the set, and is refused on chains that keep moving (phaser, chorus) or are too distorted to measure. An EQ's or filter's own phase shift is straightened too, so use it where phase against other tracks matters. Unreported latency (`measured − declared`) is reported to Live from the UI thread with settle/cooldown hysteresis so playback never glitches. Return tracks and time-based chains (delays/reverbs) keep Live's `LOM` latency.
+   - **Effects that automation switches on and off**: latency a plug-in hides is gone while it is off, so the track would play early. `PING ALL` measures each on/off combination in the song (up to four), reports the longest to Live, and the `Chain End` holds the track back by the difference while a shorter one is active (a 5 ms crossfade, up to about 0.1 s after the switch). The results are saved with the set. Switched an effect by hand? Run `PING ALL` again. Tracks with `Phase Fix` on are not covered.
 2. **Uncompensated sidechains & tempo-synced duckers** — Live does not align a sidechain key with the main input of the device it feeds, and feeds plug-ins a song-position clock that ignores upstream track latency (so LFOTool, ShaperBox, Kickstart, VolumeShaper, or synced Auto Pan/Filter fire early by their upstream latency).
    - **Fix (Latency-Graph Solver + Sidechain Probe)**: The Remote Script models the full set (tracks, groups, returns/sends, monitored inputs, rack chains, `Audio To → device` routes) and solves exact integer sample pads every 2 s (even with the UI closed):
      - A **Sync Point** listener right before a sidechained/tempo-synced device delays the main input when the key is later, and in **`MAX LATENCY`** rounds upstream latency up to an exact whole bar (following live tempo/time-signature changes; Master stays in Min Latency).
@@ -75,14 +76,15 @@ Ableton Live compensates track *outputs* using only each plug-in's *declared* la
 VST3_Plugin/
   src/
     pdc_entry.cpp         VST3 factory (HL-Plugins: Listener + Control)
-    core/                 pdc_hub, delay_line, ping_correlator, ping_pick, phase_align, sidechain_probe,
-                          ids, version
+    core/                 pdc_hub, delay_line, ping_correlator, ping_pick, phase_align, switch_delay,
+                          sidechain_probe, ids, version
     listener/             PDCFixer Listener processor & controller
     master/               PDCFixer Control processor, controller, UI, spectrum/FFT, IPC client
     platform/             native Cocoa (macOS) & GDI+ (Windows) resizable views
   tests/{core,vst3}/      pdc_core_test & pdc_null_test (incl. simulated-host NULL/DIFF oracle)
 Remote_Script/PDCFixer/   Live 11/12 Control Surface package (constants, ipc, lom, params,
-                          timing, sidechain, layout, model, null_monitor, spots, setfile, surface)
+                          timing, sidechain, layout, model, null_monitor, spots, setfile, switches,
+                          surface)
 scripts/                  install_mac.sh, install_win.ps1, release.sh, verify_ab_export.py
 web/                      the plug-in's UI as a web preview, with made-up tracks
 ```
@@ -122,7 +124,7 @@ ctest --test-dir VST3_Plugin/build-mac --output-on-failure
    ```bash
    python3 -B Remote_Script/tests/test_remote_script.py
    ```
-   - Tests the integer pad solver across groups, racks, returns/sends, monitored inputs, `Audio To` routes, feedback rejection, `MAX LATENCY` scoping, constant-weight probe coding/decoding/re-testing/Cue-solo/Ext-Out safety, `nullDelay` calculation, listener version upgrades, portless IPC, and where `PING ALL` measures automated tracks (reading the saved `.als`, and the fallback when it is out of date).
+   - Tests the integer pad solver across groups, racks, returns/sends, monitored inputs, `Audio To` routes, feedback rejection, `MAX LATENCY` scoping, constant-weight probe coding/decoding/re-testing/Cue-solo/Ext-Out safety, `nullDelay` calculation, listener version upgrades, portless IPC, and where `PING ALL` measures automated tracks (reading the saved `.als`, and the fallback when it is out of date), and hidden latency of effects that automation switches.
 5. **End-to-End Ableton Live A/B Export Verifier ([`scripts/verify_ab_export.py`](scripts/verify_ab_export.py))**
    - Export a 16–32 bar section of **All Individual Tracks** (24-bit WAV, Normalize Off, No Dither) twice: once **`ON`** (`ab/on/`) and once **`BYPASS`** (`ab/bypass/`).
    ```bash
