@@ -68,6 +68,7 @@ struct ChannelSlot {
     std::atomic<float> mixCrossRL{0.0f};   // L->R linear gain (non-zero in Split Stereo Pan)
     std::atomic<int> nullDelay{0};         // samples Live delays this End's input before the Master, relative to the
                                            // latest track (Remote Script); lines residuals up on the null timeline
+    std::atomic<bool> inRack{false};       // Chain End is inside a rack chain: reports latency, never writes NULL
 
     static constexpr int kMaxSendRoutes = 4;
     struct SendRoute {
@@ -297,6 +298,9 @@ inline int computeClosestBarDelay(int chainLatency, double bpm, double sampleRat
     const int delay = barSamples - rem;
     return (delay > maxDelay) ? 0 : delay;
 }
+
+// Grid step 1 (0.25) on a Chain End marks it as inside a rack chain (no NULL writes; mirrors _GRID_RACK_END).
+constexpr int kGridRackEnd = 1;
 
 // Bars a Sync Point wraps to, from the listener's (formerly unused) Grid steps: 0..2 = 1, 3 = 2, 4 = 4 bars.
 // Mirrors _GRID_FOR_BARS in constants.py; older builds ignore Grid and wrap to one bar.

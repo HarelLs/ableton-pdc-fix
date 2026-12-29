@@ -13,7 +13,9 @@ from .constants import (
 )
 from .ipc import get_ipc_dir
 from .layout import _classify_listeners, _layout_track, _ping_eligible, _plan_track
-from .lom import _is_pdc_listener, _is_pdc_master, _obj_key, _rack_chains, _safe_str, _same, _sum_devices_latency
+from .lom import (
+    _device_lists, _is_pdc_listener, _is_pdc_master, _obj_key, _rack_chains, _safe_str, _sum_devices_latency,
+)
 from .model import LatencyModel, _Node
 from .null_monitor import _effective_mix_matrix, _group_has_nontransparent_devices, _null_delays, _send_null_routes
 from .params import (
@@ -241,15 +243,18 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         tr = self._find_track_by_id(tid)
         if tr is None:
             return {"ok": False, "error": "track_not_found"}
-        end = _classify_listeners(list(getattr(tr, "devices", []) or []), self._intended)["end"]
-        p = _param_map(end).get("longLat") if end is not None else None
+        devs = list(getattr(tr, "devices", []) or [])
+        plan = _plan_track(devs, {}, self._intended)
+        ends = [d for d in [plan["cls"]["end"]] + [c["cls"]["end"] for c in plan["chains"]] if d is not None]
+        params = [p for p in (_param_map(e).get("longLat") for e in ends) if p is not None]
         name = _safe_str(getattr(tr, "name", "Track"))
-        if p is None:
+        if not params:
             res = self._cmd_scan(mode=mode, bypass=bypass)
             res["status"] = self._status = "Click AUTO ADD LISTENERS first: the listener on '%s' is too old." % name
             return res
         samples = max(0, min(MAX_LONG_UNREPORTED, samples))
-        _set_samples(p, samples, MAX_LONG_UNREPORTED)
+        for p in params:
+            _set_samples(p, samples, MAX_LONG_UNREPORTED)
         self._settled_unrep.clear()
         if samples and not bypass:  # measured again, so an echo that isn't the same twice is noticed
             return self._cmd_ping_all(mode=mode, bypass=bypass, only_track=tr,
@@ -367,9 +372,13 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         """Every Chain End gets a stable, unique Listener ID: a Sync Point saves its probed key as that ID."""
         ends = []
         for e in entries:
-            cls = _classify_listeners(list(getattr(e["track"], "devices", []) or []), self._intended)
-            if cls["end"] is not None:
-                ends.append(cls["end"])
+            devs = list(getattr(e["track"], "devices", []) or [])
+            plan = _plan_track(devs, {}, self._intended)
+            if plan["cls"]["end"] is not None:
+                ends.append(plan["cls"]["end"])
+            for c in plan["chains"]:
+                if c["cls"]["end"] is not None:
+                    ends.append(c["cls"]["end"])
         used = set()
         pending = []
         for d in ends:
@@ -410,21 +419,21 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                         by_id[lid] = e["track"]
         ids = {}
         for e in entries:
-            devs = list(getattr(e["track"], "devices", []) or [])
-            for i, d in enumerate(devs):
-                if not _is_pdc_listener(d):
-                    continue
-                pk = _param_samples(_param_map(d).get("probeKey"), MAX_LISTENER_ID)
-                if pk <= 0 or pk not in by_id:
-                    continue
-                nxt = next((x for x in devs[i + 1:] if not _is_pdc_listener(x)), None)
-                if nxt is None:
-                    continue
-                dk = _obj_key(nxt)
-                if dk in self._probe_done or dk in ext:
-                    continue
-                ext[dk] = [(by_id[pk], "Post FX")]
-                ids[dk] = pk
+            for devs in _device_lists(list(getattr(e["track"], "devices", []) or [])):
+                for i, d in enumerate(devs):
+                    if not _is_pdc_listener(d):
+                        continue
+                    pk = _param_samples(_param_map(d).get("probeKey"), MAX_LISTENER_ID)
+                    if pk <= 0 or pk not in by_id:
+                        continue
+                    nxt = next((x for x in devs[i + 1:] if not _is_pdc_listener(x)), None)
+                    if nxt is None:
+                        continue
+                    dk = _obj_key(nxt)
+                    if dk in self._probe_done or dk in ext:
+                        continue
+                    ext[dk] = [(by_id[pk], "Post FX")]
+                    ids[dk] = pk
         self._routes_apply(ext, ids)
         live = set(_obj_key(e["track"]) for e in entries)
         for dk, (trk, lid) in self._probed.items():
@@ -452,6 +461,24 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         sr = self._sample_rate if self._sample_rate > 8000.0 else 48000.0
         return dict((k, v if in_samples else v * sr / 1000.0) for k, (v, in_samples) in self._saved_delays.items())
 
+    def _read_unreported(self, end, settle_key):
+        """(unreported, rejected) read from a pingable Chain End's Measured / Manual Latency parameters."""
+        ep = _param_map(end)
+        meas = _param_samples(ep.get("measuredLat"), MAX_MANUAL_LAT)
+        manual = _param_samples(ep.get("manualLat"), MAX_MANUAL_LAT)
+        if meas > 0 and manual >= 0 and meas > manual:
+            # Phase Fix reports the delay it adds as part of the measured latency
+            if meas - manual <= _most_hidden(end) + (MAX_PHASE_DELAY if _phase_fix_on(end) else 0):
+                raw_unrep = meas - manual
+                prev = self._settled_unrep.get(settle_key)
+                if prev is not None and prev[0] == manual and abs(raw_unrep - prev[1]) <= 1:
+                    return prev[1], 0
+                self._settled_unrep[settle_key] = (manual, raw_unrep)
+                return raw_unrep, 0
+            return 0, meas - manual
+        self._settled_unrep.pop(settle_key, None)
+        return 0, 0
+
     def _build_model(self, mode, relayout):
         song = self.song()
         entries = self._all_entries()
@@ -461,8 +488,15 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         known, tapped = self._tapped_chains(entries, ext_keys)
 
         nodes = []
-        for i, entry in enumerate(entries):
-            ch = MAX_CHANNELS if entry["isMaster"] else min(i + 1, MAX_CHANNELS - 1)
+        non_master = sum(1 for e in entries if not e["isMaster"])
+        next_ch = min(non_master, MAX_CHANNELS - 1) + 1
+        track_idx = 0
+        for entry in entries:
+            if entry["isMaster"]:
+                ch = MAX_CHANNELS
+            else:
+                track_idx += 1
+                ch = min(track_idx, MAX_CHANNELS - 1)
             if relayout and (not self._is_inserting):
                 _layout_track(song, entry["track"], ext_keys, self._intended, known, tapped.get(_obj_key(entry["track"]), ()))
             node = _Node(entry, ch)
@@ -470,26 +504,32 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             node.pingable = _ping_eligible(entry, node.devs, node.plan["cls"])
             end = node.plan["cls"]["end"]
             if end is not None and node.plan["cls"]["start"] is not None and node.pingable:
-                ep = _param_map(end)
-                meas = _param_samples(ep.get("measuredLat"), MAX_MANUAL_LAT)
-                manual = _param_samples(ep.get("manualLat"), MAX_MANUAL_LAT)
-                if meas > 0 and manual >= 0 and meas > manual:
-                    # Phase Fix reports the delay it adds as part of the measured latency
-                    if meas - manual <= _most_hidden(end) + (MAX_PHASE_DELAY if _phase_fix_on(end) else 0):
-                        raw_unrep = meas - manual
-                        prev = self._settled_unrep.get(node.key)
-                        if prev is not None and prev[0] == manual and abs(raw_unrep - prev[1]) <= 1:
-                            node.unreported = prev[1]
-                        else:
-                            node.unreported = raw_unrep
-                            self._settled_unrep[node.key] = (manual, raw_unrep)
+                node.unreported, node.ping_rejected = self._read_unreported(end, node.key)
+            else:
+                self._settled_unrep.pop(node.key, None)
+            starts_ends = set(_obj_key(x) for x in (node.plan["cls"]["start"], end) if x is not None)
+            for c in node.plan["chains"]:
+                c_start, c_end = c["cls"]["start"], c["cls"]["end"]
+                for x in (c_start, c_end):
+                    if x is not None:
+                        starts_ends.add(_obj_key(x))
+                if c_start is not None or c_end is not None:
+                    if next_ch < MAX_CHANNELS:
+                        c["channel"] = next_ch
+                        next_ch += 1
                     else:
-                        node.ping_rejected = meas - manual
+                        c["channel"] = 0
+                settle_key = (node.key, c["steps"])
+                if c_end is not None and c_start is not None and c["pingable"] and c["channel"] > 0:
+                    unrep, rej = self._read_unreported(c_end, settle_key)
+                    node.chain_unrep[_obj_key(c_end)] = unrep
+                    if rej > node.ping_rejected:
+                        node.ping_rejected = rej
                 else:
-                    self._settled_unrep.pop(node.key, None)
-                for d in node.listeners():
-                    if not _same(d, end) and not _same(d, node.plan["cls"]["start"]):
-                        node.sync_raw[_obj_key(d)] = _param_samples(_param_map(d).get("measuredLat"), MAX_MANUAL_LAT)
+                    self._settled_unrep.pop(settle_key, None)
+            for d in node.listeners():
+                if _obj_key(d) not in starts_ends:
+                    node.sync_raw[_obj_key(d)] = _param_samples(_param_map(d).get("measuredLat"), MAX_MANUAL_LAT)
             nodes.append(node)
 
         by_key = dict((n.key, n) for n in nodes)
@@ -550,18 +590,19 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
 
     def _push_listener_params(self, model, bypass):
         for node in model.nodes:
-            ch_norm = float(node.channel - 1) / float(MAX_CHANNELS - 1)
             for d in node.listeners():
                 lp = model.listener_params.get(_obj_key(d))
                 if lp is None:
                     continue
                 pm = _param_map(d)
+                ch = lp.get("ch") or node.channel
+                ch_norm = float(max(1, ch) - 1) / float(MAX_CHANNELS - 1)
                 if bypass:
                     role = ROLE_BYPASS
                 elif lp["pos"] == POS_START:
                     # A passthrough Start is not registered on the channel, so the End ignores any stale
                     # (echo / reverb) ping stored in the set and keeps Live's own latency figures.
-                    role = ROLE_START if node.pingable else ROLE_BYPASS
+                    role = ROLE_START if lp.get("pingable", node.pingable) else ROLE_BYPASS
                 else:
                     role = ROLE_END
                 _set_param_norm(pm.get("position"), _POS_NORM[lp["pos"]])
@@ -617,13 +658,15 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                 t_name += "  [ALIGN +%d]" % pad
             if cls["end"] is not None:
                 on_count += 1
-                status = "PING" if (cls["start"] is not None and node.pingable) else "LOM"
+                chain_pinged = any(c["pingable"] and c["channel"] > 0 and c["cls"]["start"] is not None
+                                   and c["cls"]["end"] is not None for c in node.plan["chains"])
+                status = "PING" if ((cls["start"] is not None and node.pingable) or chain_pinged) else "LOM"
                 if status == "PING":
                     ping_count += 1
             else:
                 status = "NONE"
                 miss_count += 1
-            own = _sum_devices_latency(node.devs) + node.unreported
+            own = model.own_by_track.get(node.key, _sum_devices_latency(node.devs) + node.unreported)
             g_ll, g_lr, g_rl, g_rr = _effective_mix_matrix(node, master_track)
             gain_lq = int(round(g_ll * 10000.0))
             gain_rq = int(round(g_rr * 10000.0))
@@ -633,18 +676,24 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             send_routes, nonlinear_send = _send_null_routes(node, returns, null_delays, master_track, self._saved_pre,
                                                             self._sends_off())
             group_nontransparent = _group_has_nontransparent_devices(node)
+            rack_unrep = max(list(node.chain_unrep.values()) or [0])
+            has_unrep = node.unreported > 0 or rack_unrep > 0
             child_unrep = any(
-                model.by_key.get(ck) is not None and model.by_key[ck].unreported > 0
+                model.by_key.get(ck) is not None and (
+                    model.by_key[ck].unreported > 0 or any(model.by_key[ck].chain_unrep.values()))
                 for ck in node.children
             )
             approx_null = bool(
-                (node.unreported > 0 and (group_nontransparent or nonlinear_send))
+                (has_unrep and (group_nontransparent or nonlinear_send))
+                or rack_unrep > 0
                 or (e["isGroup"] and group_nontransparent and child_unrep)
             )
-            if node.unreported > 0 and nonlinear_send:
+            if has_unrep and nonlinear_send:
                 extra_warnings.append("'%s' sends to a non-linear/time-based return (send path not nulled)." % raw_name)
-            if node.unreported > 0 and group_nontransparent and not e["isGroup"]:
+            if has_unrep and group_nontransparent and not e["isGroup"]:
                 extra_warnings.append("NULL on '%s' is approximate (group track holds audio FX)." % raw_name)
+            elif rack_unrep > 0:
+                extra_warnings.append("NULL on '%s' is approximate (hidden latency inside a rack)." % raw_name)
             codes = [_listener_version(d) for d in node.listeners()]
             row = {"trackId": node.key, "name": t_name, "type": status, "samples": own,
                    "ch": int(node.channel), "gainQ": gain_q, "gainLQ": gain_lq, "gainRQ": gain_rq,
@@ -658,10 +707,12 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                 if auto:
                     extra_warnings.append("'%s': '%s' is automated. Phase Fix only fits the setting it was measured at." % (
                         raw_name, auto))
+            best_unrep = max(node.unreported, rack_unrep)
+            all_ends = [d for d in [cls["end"]] + [c["cls"]["end"] for c in node.plan["chains"]] if d is not None]
             if node.ping_rejected:
                 row["long"] = node.ping_rejected
-            elif node.unreported > MAX_PING_UNREPORTED and _long_allowed(cls["end"]):
-                row["long"], row["longOn"] = node.unreported, True
+            elif best_unrep > MAX_PING_UNREPORTED and any(_long_allowed(d) for d in all_ends):
+                row["long"], row["longOn"] = best_unrep, True
             if send_routes:
                 row["sends"] = send_routes
             rows.append(row)

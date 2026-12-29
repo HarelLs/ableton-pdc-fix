@@ -12,6 +12,7 @@ AUTO_SOLVE_INTERVAL_S = 2.0
 MAX_NULL_DELAY = 114688     # mirrors PdcHub::kMaxNullDelay (live NULL timeline: 131072 - 16384 samples)
 # Bars a Sync Point wraps to in MAX LATENCY -> normalized "Grid" value (mirrors wrapBarsFromGrid in pdc_hub.h)
 _GRID_FOR_BARS = {1: 0.5, 2: 0.75, 4: 1.0}
+_GRID_RACK_END = 0.25       # Grid step 1 on a rack-chain End: no NULL writes (mirrors kGridRackEnd in pdc_hub.h)
 MAX_PROBE_ROUNDS = 16       # mirrors kMaxProbeRounds in pdc_ids.h (incl. the silent warm-up and control rounds)
 MAX_PROBE_MASK = 65535
 MAX_LISTENER_ID = 65535

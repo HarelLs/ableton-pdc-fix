@@ -1,6 +1,6 @@
 from __future__ import absolute_import, division, unicode_literals
 
-from .constants import _GRID_FOR_BARS, MAX_DELAY_SAMPLES, POS_END, POS_START, POS_SYNC
+from .constants import _GRID_FOR_BARS, _GRID_RACK_END, MAX_CHANNELS, MAX_DELAY_SAMPLES, POS_END, POS_START, POS_SYNC
 from .lom import (
     _dev_name, _device_latency, _is_instrument_device, _is_pdc_listener, _obj_key, _rack_chains, _safe_str, _same,
 )
@@ -37,6 +37,7 @@ class _Node(object):
         self.senders = []
         self.input_src = None
         self.unreported = 0
+        self.chain_unrep = {}    # rack-chain End key -> hidden latency measured in that chain
         self.sync_raw = {}       # Sync Point key -> samples from the Chain Start to it, as pinged
         self.pingable = True     # see _ping_eligible
         self.ping_rejected = 0   # implausible ping result that was ignored (samples)
@@ -57,6 +58,7 @@ class _Point(object):
         self.tc = tc                                              # (device, info) it is in front of
         self.manual = 0                                           # latency Live reports in front of it
         self.hidden = 0                                           # ... and what it doesn't
+        self.ping_ch = 0                                          # channel of the Start whose ping passes here
         self.align = 0
         self.bars = 0                                             # waits for the next line of that many bars
 
@@ -70,7 +72,7 @@ class _Tap(object):
         self.steps = steps
         self.certain = certain
         self.hidden = 0
-        self.point = None         # the listener that delays just this chain
+        self.lever_key = None     # the listener that delays just this chain
 
 
 class LatencyModel(object):
@@ -91,6 +93,7 @@ class LatencyModel(object):
         self.aligned = 0
         self.drifting = 0
         self.pad_by_track = {}
+        self.own_by_track = {}
         self.saved_taps = saved_taps or {}  # see routes.py
         self.track_delays = {}  # track key -> samples (as last saved)
         self.probe_ids = {}   # device key -> Listener ID of its probed key's Chain End (saved on the Sync Point)
@@ -140,8 +143,8 @@ class LatencyModel(object):
         return self._feeders[node.key]
 
     # ---- what a track's latency consists of -------------------------------------
-    def _compile(self, node, devs, open_racks):
-        """[(kind, key, value)]: 'fix' samples that never change, 'end', 'point' and 'rack' (a list per chain)."""
+    def _compile(self, node, devs, open_racks, chain_ends):
+        """[(kind, key, value)]: 'fix' samples that never change, 'end', 'chain_end', 'point' and 'rack'."""
         out = []
         at_fx = next((i + 1 for i, d in enumerate(devs) if _is_instrument_device(d)), 0)
         for i, d in enumerate(devs + [None]):
@@ -151,9 +154,11 @@ class LatencyModel(object):
                 break
             key = _obj_key(d)
             if _is_pdc_listener(d):
-                out.append(("end" if _same(d, node.plan["cls"]["end"]) else "point", key, 0))
+                kind = "end" if _same(d, node.plan["cls"]["end"]) else ("chain_end" if key in chain_ends else "point")
+                out.append((kind, key, 0))
             elif key in open_racks:
-                out.append(("rack", key, [self._compile(node, list(getattr(ch, "devices", []) or []), open_racks)
+                out.append(("rack", key, [self._compile(node, list(getattr(ch, "devices", []) or []), open_racks,
+                                                        chain_ends)
                                           for ch in _rack_chains(d)]))
             else:
                 lat = _device_latency(d)
@@ -174,9 +179,11 @@ class LatencyModel(object):
             node.points = [_Point(node, d, None, tcs.get(_obj_key(d))) for d in cls["all"]
                            if not _same(d, cls["start"]) and not _same(d, cls["end"])]
             for c in node.plan["chains"]:
+                c_cls = c["cls"]
                 tcs = dict((_obj_key(c["assign"][_obj_key(d)]), (d, info)) for d, info in c["tcs"]
                            if _obj_key(d) in c["assign"])
-                node.points += [_Point(node, d, c, tcs.get(_obj_key(d))) for d in c["all"]]
+                node.points += [_Point(node, d, c, tcs.get(_obj_key(d))) for d in c["all"]
+                                if not _same(d, c_cls["start"]) and not _same(d, c_cls["end"])]
         for node in self.nodes:
             if node.input_src is not None:
                 self._tap(*node.input_src)
@@ -185,48 +192,89 @@ class LatencyModel(object):
                     self._tap(src, tap)
         for node in self.nodes:
             racks = set(rack for pt in node.points for rack, _no in pt.steps)
+            racks |= set(rack for c in node.plan["chains"]
+                         if c["cls"]["start"] is not None or c["cls"]["end"] is not None
+                         for rack, _no in c["steps"])
             racks |= set(rack for t in self._taps.values() if t is not None and t.node is node for rack, _no in t.steps)
-            self._items[node.key] = self._compile(node, node.devs, racks)
+            chain_ends = set(_obj_key(c["cls"]["end"]) for c in node.plan["chains"] if c["cls"]["end"] is not None)
+            self._items[node.key] = self._compile(node, node.devs, racks, chain_ends)
         for node in self.nodes:
             self._find_hidden(node)
         for t in self._taps.values():
             if t is not None and t.steps:
+                chain_plan = next((c for c in t.node.plan["chains"] if c["steps"] == t.steps), None)
+                c_end = chain_plan["cls"]["end"] if chain_plan is not None else None
                 spare = [pt for pt in t.node.points if pt.tapped and pt.steps == t.steps]
                 before = [pt for pt in t.node.points if not pt.steps and self._is_before(t.node, pt.key, t.steps[0][0])]
-                t.hidden = max([pt.hidden for pt in before + (spare if t.kind == "chain" else [])] or [0])
-                t.point = spare[0] if spare and t.kind == "chain" else None
+                if t.kind == "chain" and c_end is not None:
+                    # c_end's own unreported latency and Align Delay are already in _inside(..., t.steps, None)
+                    t.hidden = max([pt.hidden for pt in before] or [0])
+                    t.lever_key = _obj_key(c_end)
+                else:
+                    t.hidden = max([pt.hidden for pt in before + (spare if t.kind == "chain" else [])] or [0])
+                    t.lever_key = spare[0].key if spare and t.kind == "chain" else None
 
     def _is_before(self, node, a, b):
         order = [_obj_key(d) for d in node.devs]
         return a in order and b in order and order.index(a) < order.index(b)
 
+    def _item_before(self, node, steps, key, pt):
+        """True when device `key` in chain `steps` lies upstream of Sync Point `pt`."""
+        if steps != pt.steps[:len(steps)]:
+            return False
+        items = self._items[node.key]
+        for rack, no in steps:
+            items = next(v for _kind, k, v in items if k == rack)[no]
+        order = [k for _kind, k, _v in items if k is not None]
+        goal = pt.key if len(steps) == len(pt.steps) else pt.steps[len(steps)][0]
+        return key in order and goal in order and order.index(key) < order.index(goal)
+
+    def _ping_segment(self, node, pt):
+        """(start_steps, start_key, seg_unrep, channel, pingable) of the innermost Start..End pair around `pt`."""
+        best = None
+        for c in node.plan["chains"]:
+            c_start, c_end = c["cls"]["start"], c["cls"]["end"]
+            if c_start is None or c_end is None:
+                continue
+            sk, ek = _obj_key(c_start), _obj_key(c_end)
+            if self._item_before(node, c["steps"], sk, pt) and not self._item_before(node, c["steps"], ek, pt):
+                if best is None or len(c["steps"]) > len(best[0]):
+                    best = (c["steps"], sk, node.chain_unrep.get(ek, 0), c["channel"],
+                            c["pingable"] and c["channel"] > 0)
+        if best is not None:
+            return best
+        cls = node.plan["cls"]
+        if cls["start"] is not None and cls["end"] is not None:
+            sk, ek = _obj_key(cls["start"]), _obj_key(cls["end"])
+            if self._item_before(node, (), sk, pt) and not self._item_before(node, (), ek, pt):
+                return ((), sk, node.unreported, node.channel, node.pingable)
+        return (None, None, 0, node.channel, False)
+
     def _find_hidden(self, node):
         """How much of the latency Live doesn't know of is in front of each Sync Point, as measured there."""
         self.p, self.q = {}, {}
-        start = node.plan["cls"]["start"]
-        first = self._run(node, self._items[node.key], _obj_key(start)) if start is not None else 0
+        seg_of = {}
         for pt in node.points:
             pt.manual = self._inside(node, pt.steps, pt.key)
-            around = [x for x in node.points if x is not pt and x.steps == pt.steps[:len(x.steps)] and (
-                self._goes_before(node, x, pt))]
+            start_steps, start_key, seg_unrep, ch, pingable = self._ping_segment(node, pt)
+            pt.ping_ch = ch or node.channel
+            seg_of[pt.key] = start_key
+            around = [x for x in node.points if x is not pt and seg_of.get(x.key) == start_key
+                      and start_key is not None and self._goes_before(node, x, pt)]
             pt.hidden = max([x.hidden for x in around] or [0])
             raw = node.sync_raw.get(pt.key, 0)
-            if raw <= 0 or start is None or (pt.steps and not self._is_before(node, _obj_key(start), pt.steps[0][0])):
+            if raw <= 0 or start_key is None or not pingable:
                 continue
-            h = min(raw - (pt.manual - first), node.unreported)
-            if node.unreported - h <= 2:  # two readings of the same thing can differ by a sample or so
-                h = node.unreported
-            if h - pt.hidden > 2 or h == node.unreported > pt.hidden:
+            first = self._inside(node, start_steps, start_key)
+            h = min(raw - (pt.manual - first), seg_unrep)
+            if seg_unrep - h <= 2:  # two readings of the same thing can differ by a sample or so
+                h = seg_unrep
+            if h - pt.hidden > 2 or h == seg_unrep > pt.hidden:
                 pt.hidden = h
 
     def _goes_before(self, node, x, pt):
         """True when the audio at `pt` went through `x`, a listener in the same chain or in one around it."""
-        items = self._items[node.key]
-        for rack, no in x.steps:
-            items = next(v for kind, k, v in items if k == rack)[no]
-        order = [k for _kind, k, _v in items if k is not None]
-        goal = pt.key if len(x.steps) == len(pt.steps) else pt.steps[len(x.steps)][0]
-        return order.index(x.key) < order.index(goal)
+        return self._item_before(node, x.steps, x.key, pt)
 
     def _run(self, node, items, stop=None):
         run = 0
@@ -237,6 +285,8 @@ class LatencyModel(object):
                 run += value
             elif kind == "point":
                 run += self.q.get(key, 0)
+            elif kind == "chain_end":
+                run += self.q.get(key, 0) + (node.chain_unrep.get(key, 0) if self.p else 0)
             elif kind == "end":
                 run += self.p.get(node.key, 0) + (node.unreported if self.p else 0)
             else:
@@ -306,7 +356,7 @@ class LatencyModel(object):
         if tap.kind == "post":
             return [(self.p, tap.node.key)] if tap.node.plan["cls"]["end"] is not None else []
         if tap.kind == "chain":
-            return [(self.q, tap.point.key)] if tap.point is not None else []
+            return [(self.q, tap.lever_key)] if tap.lever_key is not None else []
         if tap.kind == "pre" and not any(_is_instrument_device(d) for d in tap.node.devs):
             # Nothing on the track itself, but the input waits for the slowest track in front of it
             keys = [k for k in self.feeders(tap.node) if self.by_key[k].plan["cls"]["end"] is not None]
@@ -431,10 +481,12 @@ class LatencyModel(object):
     def solve(self):
         self._prepare()
         points = [pt for n in self.nodes for pt in n.points if pt.tc is not None]
+        chain_ends = [_obj_key(c["cls"]["end"]) for n in self.nodes for c in n.plan["chains"]
+                      if c["cls"]["end"] is not None]
         self._loose = set()
         while True:
             self.p = dict((n.key, 0) for n in self.nodes)
-            self.q = dict((pt.key, 0) for n in self.nodes for pt in n.points)
+            self.q = dict((k, 0) for k in [pt.key for n in self.nodes for pt in n.points] + chain_ends)
             self._memo = {}
             for _ in range(MAX_PASSES):
                 before = (dict(self.p), dict(self.q))
@@ -459,6 +511,7 @@ class LatencyModel(object):
         self.aligned = 0
         self.drifting = 0
         self.pad_by_track = {}
+        self.own_by_track = {}
         if not self.delay_comp:
             self.warnings.append(
                 "Ableton Live Delay Compensation is OFF: turn it ON in Options for PDCFIX to work.")
@@ -494,17 +547,41 @@ class LatencyModel(object):
         items = self._items[node.key]
         first = self._run(node, items, _obj_key(start)) if start is not None else 0
         last = self._run(node, items, _obj_key(end)) if end is not None else 0
-        own = self._run(node, items)
+        chain_lom = []
+        for c in node.plan["chains"]:
+            c_start, c_end = c["cls"]["start"], c["cls"]["end"]
+            c_first = self._inside(node, c["steps"], _obj_key(c_start)) if c_start is not None else 0
+            c_last = self._inside(node, c["steps"], _obj_key(c_end)) if c_end is not None else 0
+            chain_lom.append((c, c_start, c_end, c_first, c_last))
+        self.p, self.q = {node.key: 0}, {}  # with measured hidden latencies, before any alignment pads
+        base = self._run(node, items)
+        self.own_by_track[node.key] = base
         self.p, self.q = delays
-        self.pad_by_track[node.key] = self._run(node, items) - node.unreported - own
+        self.pad_by_track[node.key] = self._run(node, items) - base
         if start is not None:
-            self.listener_params[_obj_key(start)] = {"pos": POS_START, "manual": first, "pre": 0, "align": 0, "mode": 0}
+            self.listener_params[_obj_key(start)] = {
+                "pos": POS_START, "ch": node.channel, "pingable": node.pingable, "manual": first, "pre": 0,
+                "align": 0, "mode": 0}
         if end is not None:
             self.listener_params[_obj_key(end)] = {
-                "pos": POS_END, "manual": last, "pre": first, "align": self.p.get(node.key, 0), "mode": 0}
+                "pos": POS_END, "ch": node.channel, "pingable": node.pingable, "manual": last, "pre": first,
+                "align": self.p.get(node.key, 0), "mode": 0}
+        for c, c_start, c_end, c_first, c_last in chain_lom:
+            can_ping = c["pingable"] and c["channel"] > 0
+            if (c_start is not None or c_end is not None) and c["channel"] <= 0:
+                self.warnings.append("More than %d tracks and rack chains: '%s' on '%s' isn't measured." % (
+                    MAX_CHANNELS - 1, _safe_str(getattr(c["chain"], "name", "Chain")), self._name(node.track)))
+            if c_start is not None:
+                self.listener_params[_obj_key(c_start)] = {
+                    "pos": POS_START, "ch": c["channel"], "pingable": can_ping, "manual": c_first, "pre": 0,
+                    "align": 0, "mode": 0, "inside": True}
+            if c_end is not None:
+                self.listener_params[_obj_key(c_end)] = {
+                    "pos": POS_END, "ch": c["channel"], "pingable": can_ping, "manual": c_last, "pre": c_first,
+                    "align": self.q.get(_obj_key(c_end), 0), "mode": 0, "grid": _GRID_RACK_END, "inside": True}
         for pt in node.points:
-            lp = {"pos": POS_SYNC, "manual": pt.manual, "pre": 0, "align": self.q.get(pt.key, 0), "mode": 0,
-                  "probeKey": 0, "inside": bool(pt.steps)}
+            lp = {"pos": POS_SYNC, "ch": pt.ping_ch or node.channel, "manual": pt.manual, "pre": 0,
+                  "align": self.q.get(pt.key, 0), "mode": 0, "probeKey": 0, "inside": bool(pt.steps)}
             self.listener_params[pt.key] = lp
             if pt.tc is not None:
                 self._report_ducker(pt, lp)
@@ -516,21 +593,24 @@ class LatencyModel(object):
                 "'%s' on '%s': sidechain source is hidden from Live's API - set the key track's "
                 "Audio To to this plug-in for exact alignment." % (nm, self._name(node.track)))
         # P1-3: External Instrument / External Audio Effect 0-latency warning
-        for d in node.devs:
-            if _is_pdc_listener(d):
-                continue
-            d_cls = _safe_str(getattr(d, "class_name", "")).lower()
-            d_nm = _dev_name(d).lower()
-            if ("externalinstrument" in d_cls or "external instrument" in d_nm) and _device_latency(d) == 0:
-                self.warnings.append(
-                    "'%s' on '%s' reports 0 smp: External Instrument hardware latency is unknown to Live."
-                    % (_dev_name(d), _safe_str(getattr(node.track, "name", ""))))
-            elif ("externalaudioeffect" in d_cls or "external audio effect" in d_nm or
-                  d_cls == "proxyaudioeffectdevice") and _device_latency(d) == 0:
-                if cls["start"] is None or not node.pingable:
+        segments = [(node.devs, cls, node.pingable)] + [
+            (c["devs"], c["cls"], c["pingable"] and c["channel"] > 0) for c in node.plan["chains"]]
+        for seg_devs, seg_cls, seg_pingable in segments:
+            for d in seg_devs:
+                if _is_pdc_listener(d):
+                    continue
+                d_cls = _safe_str(getattr(d, "class_name", "")).lower()
+                d_nm = _dev_name(d).lower()
+                if ("externalinstrument" in d_cls or "external instrument" in d_nm) and _device_latency(d) == 0:
                     self.warnings.append(
-                        "'%s' on '%s' reports 0 smp: enable ADD PRE-FX + PING ALL to measure hardware latency."
+                        "'%s' on '%s' reports 0 smp: External Instrument hardware latency is unknown to Live."
                         % (_dev_name(d), _safe_str(getattr(node.track, "name", ""))))
+                elif ("externalaudioeffect" in d_cls or "external audio effect" in d_nm or
+                      d_cls == "proxyaudioeffectdevice") and _device_latency(d) == 0:
+                    if seg_cls["start"] is None or not seg_pingable:
+                        self.warnings.append(
+                            "'%s' on '%s' reports 0 smp: enable ADD PRE-FX + PING ALL to measure hardware latency."
+                            % (_dev_name(d), _safe_str(getattr(node.track, "name", ""))))
 
     def _report_ducker(self, pt, lp):
         dev, info = pt.tc

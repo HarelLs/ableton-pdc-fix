@@ -4,7 +4,7 @@ from __future__ import absolute_import, division, unicode_literals
 import math
 
 from .constants import MAX_LONG_UNREPORTED, TICK_S
-from .layout import _classify_listeners, _ping_eligible
+from .layout import _chain_muted, _chain_path, _ping_eligible, _plan_track
 from .lom import (
     _is_pdc_listener, _listeners_inside, _live_latency, _obj_key, _safe_str, _same, _sum_devices_latency,
 )
@@ -96,28 +96,46 @@ class Pinging(object):
         ping_steps = []
         spot_targets = []
         skipped = 0
+        sr = self._sample_rate if self._sample_rate > 8000.0 else 48000.0
         for entry in entries:
             tr = entry["track"]
             if (not entry["isMaster"]) and bool(getattr(tr, "mute", False)):
                 continue
             devs = list(getattr(tr, "devices", []))
-            cls = _classify_listeners(devs, self._intended)
-            if cls["start"] is not None and not _ping_eligible(entry, devs, cls):
-                skipped += 1
-                continue
-            if cls["start"] is not None and cls["end"] is not None:
-                seg_lom = _sum_devices_latency(devs)
-                sr = self._sample_rate if self._sample_rate > 8000.0 else 48000.0
+            plan = _plan_track(devs, {}, self._intended)
+            cls = plan["cls"]
+            t_name = _safe_str(getattr(tr, "name", ""))
+            segments = []
+            if cls["start"] is not None:
+                if _ping_eligible(entry, devs, cls):
+                    segments.append((t_name, devs, cls, (), ()))
+                else:
+                    skipped += 1
+            for c in plan["chains"]:
+                c_cls = c["cls"]
+                if c_cls["start"] is None or _chain_muted(devs, c["steps"]):
+                    continue
+                if (not c["pingable"]) or _get_param_norm(_param_map(c_cls["start"]).get("role")) > 0.75:
+                    skipped += 1
+                    continue
+                path, racks = _chain_path(devs, c["steps"])
+                label = "%s (%s)" % (t_name, _safe_str(getattr(c["chain"], "name", "Chain")))
+                segments.append((label, c["devs"], c_cls, path, racks))
+            for label, seg_devs, seg_cls, path, racks in segments:
+                if seg_cls["end"] is None:
+                    continue
+                seg_lom = _sum_devices_latency(seg_devs)
                 # Only a ping that finds nothing takes this long. Incl. the 50 ms wake-up before it
                 ping_sec = float(seg_lom + MAX_LONG_UNREPORTED + 4 * 4096) / sr + 0.5
                 wait_ticks = max(6, min(45, int(math.ceil(ping_sec / TICK_S))))
                 # Phase Fix needs two pings that agree (a phaser or chorus never gives the same phase twice)
-                fix = _phase_fix_on(cls["end"])
-                ping_steps += [(cls["end"], wait_ticks, None, None)] * (2 if fix else 1)
+                fix = _phase_fix_on(seg_cls["end"])
+                ping_steps += [(seg_cls["end"], wait_ticks, None, None)] * (2 if fix else 1)
                 if not fix:  # Phase Fix fits one setting: the one at the playhead, which the user chose
-                    first, last = [next(i for i, d in enumerate(devs) if _same(d, x)) for x in (cls["start"], cls["end"])]
-                    spot_targets.append((_safe_str(getattr(tr, "name", "")), cls["end"], self._spot_where(entry), devs,
-                                         first + 1, last))
+                    first, last = [next(i for i, d in enumerate(seg_devs) if _same(d, x))
+                                   for x in (seg_cls["start"], seg_cls["end"])]
+                    spot_targets.append((label, seg_cls["end"], self._spot_where(entry), seg_devs, first + 1, last,
+                                         path, racks))
 
         if not ping_steps and only_track is not None:
             res = self._cmd_scan(mode=mode, bypass=bypass)

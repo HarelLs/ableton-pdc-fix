@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 from live_mock import (  # noqa: E402
     LISTENER, MockChain, MockDevice, MockParam, MockRoutingChannel, MockSong, MockTrack, SurfaceCase, by_pos,
-    listeners, param, psamples)
+    listeners, param, pint, psamples, pval)
 from PDCFixer import constants  # noqa: E402
 
 COMP = "CompressorDevice"
@@ -285,6 +285,99 @@ class RackTests(WiringCase):
         self.assertEqual(len(kit.chains[0].devices), 2)
         self.assertIsNot(inside(drums)[0], old)
         self.assertEqual(psamples(inside(drums)[0], "Align Delay"), 390)
+
+    def test_hidden_latency_inside_drum_and_instrument_racks(self):
+        """Chains with post-instrument effects get their own Start + End pair and PdcHub channel; bare pads, reverb
+        pads and rack return chains do not. Tapped chains reuse their Chain End as the key-delay lever."""
+        kit = rack("Kit",
+                   ("Kick", [MockDevice("Simpler", dev_type=1)]),
+                   ("Snare", [MockDevice("Simpler", dev_type=1, latency=12), fx(0, "Shifter", "Shifter")]),
+                   ("Verb", [MockDevice("Simpler", dev_type=1), fx(0, "Reverb", "Reverb")]), kit=True)
+        kit.return_chains = [MockChain("Send", [fx(20)])]
+        drums = MockTrack(1, "Drums", devices=[kit])
+        pad = MockTrack(2, "Pad", devices=[
+            fx(100), comp("KickDuck", drums, "Kit | Kick | Post FX"),
+            fx(500), comp("SnareDuck", drums, "Kit | Snare | Post FX"),
+            comp("BusDuck", drums, "Post FX")])
+        dry = MockTrack(3, "Dry", devices=[fx(10)])
+        self.surface(self.song(drums, pad, dry))
+        # First without Start: tapped Snare gets a trailing Sync Point; upgrade to with_start promotes it to End
+        self.insert(with_start=False)
+        self.assertEqual([d.name for d in kit.chains[1].devices], ["Simpler", "Shifter", LISTENER])
+        self.insert(with_start=True)
+        self.assertEqual([d.name for d in kit.chains[0].devices], ["Simpler", LISTENER])  # bare Kick: tapped Sync only
+        self.assertEqual([d.name for d in kit.chains[1].devices], ["Simpler", LISTENER, "Shifter", LISTENER])
+        self.assertEqual([d.name for d in kit.chains[2].devices], ["Simpler", "Reverb"])  # reverb pad untouched
+        self.assertEqual([d.name for d in kit.return_chains[0].devices], ["FX"])          # return chain untouched
+
+        snare_start, snare_end = kit.chains[1].devices[1], kit.chains[1].devices[-1]
+        self.assertEqual((pval(snare_start, "Position"), pval(snare_end, "Position")), (0.5, 0.0))
+        self.assertEqual(pval(snare_end, "Grid"), constants._GRID_RACK_END)  # never writes to the NULL timeline
+        track_chs = set(pint(listeners(t)[-1], "Channel", constants.MAX_CHANNELS - 1) + 1 for t in (drums, pad, dry))
+        snare_ch = pint(snare_end, "Channel", constants.MAX_CHANNELS - 1) + 1
+        self.assertEqual(pint(snare_start, "Channel", constants.MAX_CHANNELS - 1) + 1, snare_ch)
+        self.assertNotIn(snare_ch, track_chs | {constants.MAX_CHANNELS})
+        self.assertEqual((psamples(snare_end, "Pre-Start Latency"), psamples(snare_end, "Manual Latency")), (12, 12))
+
+        # Snare hides 446 smp (measured = 12 + 446 = 458): Snare is at 458, SnareDuck is at 600 -> Snare End pads 142
+        param(snare_end, "Measured Latency").value = 458.0 / constants.MAX_MANUAL_LAT
+        res = self.scan()
+        self.assertEqual(res["scAligned"], 3)
+        self.assertEqual(psamples(kit.chains[0].devices[-1], "Align Delay"), 100)  # Kick (0) -> KickDuck (100)
+        self.assertEqual(psamples(snare_end, "Align Delay"), 142)                  # Snare (458) -> SnareDuck (600)
+        self.assertEqual(psamples(listeners(drums)[-1], "Align Delay"), 0)         # Kit exits at 600 == BusDuck (600)
+        rows = dict((r["name"].split("  [")[0], r) for r in res["rows"])
+        self.assertEqual(rows["Drums"]["samples"], 458)
+        self.assertTrue(rows["Drums"].get("approx"))
+        self.assertTrue(any("hidden latency inside a rack" in w for w in res["warnings"]))
+        # Drums is at 600 (458 own + 142 Snare pad inside the rack), Pad at 600, Dry at 10 -> Dry nullDelay = 590
+        self.assertEqual(rows["Dry"]["nullDelay"], 590)
+
+    def test_sync_point_behind_hidden_latency_inside_instrument_rack(self):
+        """A compressor inside an Instrument Rack chain hears the hidden latency in front of it on that chain's channel."""
+        kick = MockTrack(1, "Kick")
+        layer = [MockDevice("Wavetable", dev_type=1, latency=20),
+                 fx(30, "Plug1", "PluginDevice"),
+                 comp("InChain", kick),
+                 fx(10, "Plug2", "PluginDevice")]
+        inst = MockDevice("Synth", dev_type=1, class_name="InstrumentGroupDevice", chains=[MockChain("A", layer)])
+        synth = MockTrack(2, "Synth", devices=[inst])
+        self.surface(self.song(kick, synth))
+        self.insert(with_start=True)
+        devs = inst.chains[0].devices
+        self.assertEqual([d.name for d in devs], ["Wavetable", LISTENER, "Plug1", LISTENER, "InChain", "Plug2", LISTENER])
+        c_start, c_sync, c_end = devs[1], devs[3], devs[6]
+        ch = pint(c_end, "Channel", constants.MAX_CHANNELS - 1)
+        self.assertEqual((pint(c_start, "Channel", constants.MAX_CHANNELS - 1),
+                          pint(c_sync, "Channel", constants.MAX_CHANNELS - 1)), (ch, ch))
+        # Plug1 hides 150 smp (Sync measures 30 + 150 = 180 from Start); Plug2 hides 50 smp (End measures 20 + 240 = 260)
+        param(c_sync, "Measured Latency").value = 180.0 / constants.MAX_MANUAL_LAT
+        param(c_end, "Measured Latency").value = 260.0 / constants.MAX_MANUAL_LAT
+        res = self.scan()
+        self.assertEqual(res["scAligned"], 1)
+        self.assertEqual(psamples(listeners(kick)[-1], "Align Delay"), 200)  # 20 + 30 + 150 (Plug2 is behind InChain)
+
+    def test_long_hidden_latency_inside_a_drum_rack_chain(self):
+        kick = MockTrack(1, "Kick")
+        kit = rack("Kit", ("Snare", [MockDevice("Simpler", dev_type=1), fx(0, "LinearEQ", "PluginDevice")]), kit=True)
+        drums = MockTrack(2, "Drums", devices=[kit])
+        pad = MockTrack(3, "Pad", devices=[comp("Duck", drums, "Post FX")])
+        self.surface(self.song(kick, drums, pad))
+        self.insert(with_start=True)
+        snare_end = kit.chains[0].devices[-1]
+        param(snare_end, "Measured Latency").value = 3200.0 / constants.MAX_MANUAL_LAT
+        res = self.scan()
+        rows = dict((r["name"].split("  [")[0], r) for r in res["rows"])
+        self.assertEqual(rows["Drums"].get("long"), 3200)
+        self.assertEqual(psamples(by_pos(pad, 1.0)[0], "Align Delay"), 0)  # unconfirmed: not applied
+        self.rpc({"cmd": "set_long_latency", "track_id": drums._live_ptr, "samples": 3200, "mode": 0, "bypass": 0})
+        self._surf.pump()
+        res = self.scan()
+        rows = dict((r["name"].split("  [")[0], r) for r in res["rows"])
+        self.assertTrue(rows["Drums"].get("longOn"))
+        self.assertEqual(psamples(by_pos(pad, 1.0)[0], "Align Delay"), 3200)
+        self.rpc({"cmd": "set_long_latency", "track_id": drums._live_ptr, "samples": 0, "mode": 0, "bypass": 0})
+        self.assertEqual(psamples(by_pos(pad, 1.0)[0], "Align Delay"), 0)
 
 
 class ReturnTests(WiringCase):

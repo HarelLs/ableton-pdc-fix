@@ -857,8 +857,10 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
     snap_.readSet = readSet;
     if (hasRows) {
         auto& hub = PdcHub::instance();
+        std::array<bool, PdcHub::kNumChannels + 1> seen{};
         for (const auto& r : rows) {
             if (r.channel >= 1 && r.channel <= PdcHub::kNumChannels) {
+                seen[static_cast<size_t>(r.channel)] = true;
                 auto& ch = hub.channel(r.channel);
                 // resp.json is older than a fader move already applied from gains.json: keep the newer gains
                 if (tsMs <= 0 || tsMs >= lastGainsTs_) {
@@ -872,6 +874,15 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
                     ch.setSendRoute(si, sr.nullDelay, sr.gainL, sr.crossLR, sr.crossRL, sr.gainR);
                 }
                 ch.clearSendRoutes(nSends);
+            }
+        }
+        // Channels not belonging to any track row (deleted tracks, rack-chain pairs) carry no mix gain
+        for (int c = 1; c <= PdcHub::kNumChannels; ++c) {
+            if (!seen[static_cast<size_t>(c)]) {
+                auto& ch = hub.channel(c);
+                ch.setMixGain(0.0f);
+                ch.nullDelay.store(0, std::memory_order_relaxed);
+                ch.clearSendRoutes();
             }
         }
         snap_.rows = std::move(rows);

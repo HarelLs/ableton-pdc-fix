@@ -1219,7 +1219,7 @@ void MasterUiController::paint(IDrawContext& ctx) {
                 if (hov->phaseFix) {
                     statusLine = hov->name + ": Phase Fix is on, but all frequencies are already aligned. Click FIX to switch it off.";
                 } else {
-                    statusLine = hov->name + ": timing is fixed. ~ = NULL / DIFF can't show it exactly (it feeds a reverb / delay return, or a group with effects).";
+                    statusLine = hov->name + ": timing is fixed. ~ = NULL / DIFF can't show it exactly (hidden latency in a rack, a reverb / delay return, or a group with effects).";
                 }
                 statusCol = kColTextDim;
             } else if (varCount > 0 && (cachedSnap_.connected || hoveredRow_ == firstIdx)) {
