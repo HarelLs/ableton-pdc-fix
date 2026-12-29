@@ -129,6 +129,10 @@ public:
     bool isDraggingScrollbar() const { return draggingScrollbar_; }
     void setViewSize(int w, int h);
     void setRowsForTest(std::vector<TrackLatencyRow> rows);
+    void setReadSetForTest(bool connected, int readSet) {
+        cachedSnap_.connected = connected;
+        cachedSnap_.readSet = readSet;
+    }
     void setScriptVersionForTest(const std::string& v) { cachedSnap_.scriptVersion = v; }
 
     // Version check (this Control's own build is the reference): listeners on another version, and the
@@ -170,6 +174,7 @@ private:
         kBtnRemoveAll,
         kBtnStop,
         kBtnToggleLog,
+        kChkReadSet,
         kBtnToggleTracks,
         kBtnShowDiff,
         kBtnNull,
@@ -191,6 +196,7 @@ private:
         Rect mainPanel{};
         Rect diffPanel{};
         Rect logHeader{};
+        Rect readSet{};
         Rect statusBox{};
         Rect toggleTracks{};
         Rect showDiff{};
@@ -219,6 +225,7 @@ private:
     void syncMeterTarget();
     bool scrollbarThumb(const Layout& lay, float& outY, float& outH) const;
     void setScrollFromTrackY(const Layout& lay, float y);
+    bool readSetKnown() const { return cachedSnap_.connected && cachedSnap_.readSet >= 0; }
     WidgetId hitTest(float x, float y, const Layout& lay) const;
     std::string formatLat(int samples, double sr) const;
     void drawButton(IDrawContext& ctx, Rect r, const std::string& label, bool active,
@@ -226,8 +233,8 @@ private:
                     float fontSize = 7.8f) const;
     void drawCollapseToggle(IDrawContext& ctx, Rect r, const std::string& title,
                             bool expanded, bool hovered, bool leftAligned, float fontSize = 7.1f) const;
-    void drawCheckbox(IDrawContext& ctx, Rect r, const std::string& label, bool checked,
-                      UiColor accentCol, UiColor fillOnCol) const;
+    void drawCheckbox(IDrawContext& ctx, Rect r, const std::string& label, bool checked, bool known,
+                      UiColor accentCol, UiColor fillOnCol, float fontSize = 7.2f) const;
     void drawSpectrum(IDrawContext& ctx, const Layout& lay) const;
 
     std::shared_ptr<MasterSpectrumRing> ring_;
@@ -255,6 +262,7 @@ private:
     uint64_t lastPhaseSig_ = 0;
     int64_t pendingFixTrack_ = 0;  // clicked VAR / FIX, waiting for the script to measure
     bool pendingFixOn_ = false;
+    bool pendingIsLong_ = false;   // the click was on LONG, not on VAR / FIX
     std::chrono::steady_clock::time_point pendingFixUntil_{};
     WidgetId flashWidget_ = kNone;
     std::chrono::steady_clock::time_point flashUntil_{};

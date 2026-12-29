@@ -25,6 +25,8 @@ public:
     static constexpr int kLogN = 12;
     static constexpr int kProbeLen = 512;
     static constexpr int kPreDeclaredMargin = 1024;
+    static constexpr int kHop = kFftN - 2 * kProbeLen;  // step to the next window (long_ping.h): an arrival later than
+                                                        // this one can hold completely lies inside the next
     static constexpr float kProbeAmp = 0.25f; // -12 dBFS peak & RMS
 
     static constexpr int kMinBandBins = 28; // >= 28 bins guarantees theoretical PSR >= sqrt(56) = 7.48
@@ -113,6 +115,25 @@ public:
         winStart_ = std::max(0, declaredLatency - kPreDeclaredMargin);
         captured_ = 0;
         capture_.fill(0.0f);
+    }
+
+    // Moves the window on, keeping what the two have in common.
+    void nextWindow() {
+        std::copy(capture_.begin() + kHop, capture_.end(), capture_.begin());
+        std::fill(capture_.end() - kHop, capture_.end(), 0.0f);
+        winStart_ += kHop;
+        captured_ = std::max(0, captured_ - kHop);
+    }
+    bool full() const { return captured_ >= kFftN; }
+    void saveWindow() {
+        saved_ = capture_;
+        savedStart_ = winStart_;
+        savedCount_ = captured_;
+    }
+    void restoreWindow() {
+        capture_ = saved_;
+        winStart_ = savedStart_;
+        captured_ = savedCount_;
     }
 
     int windowStart() const { return winStart_; }
@@ -795,6 +816,9 @@ private:
     std::array<float, kFftN> refRe_{};
     std::array<float, kFftN> refIm_{};
     std::array<float, kFftN> capture_{};
+    std::array<float, kFftN> saved_{};
+    int savedStart_ = 0;
+    int savedCount_ = 0;
     std::array<float, kFftN> workRe_{};
     std::array<float, kFftN> workIm_{};
     std::array<float, kFftHalf + 1> crossRe_{};

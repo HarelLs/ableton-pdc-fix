@@ -1,5 +1,6 @@
 #include "master/pdc_remote_client.h"
 #include "core/pdc_hub.h"
+#include "core/pdc_ids.h"
 #include "core/pdc_version.h"
 
 #ifdef _WIN32
@@ -392,6 +393,12 @@ bool parseRowObject(const std::string& s, size_t& i, TrackLatencyRow& row) {
         } else if (key == "approx") {
             bool b = false;
             if (parseBoolOrSkip(s, i, b)) row.approxNull = b;
+        } else if (key == "long") {
+            int64_t v = 0;
+            if (parseIntOrSkip(s, i, v)) row.longLat = static_cast<int>(std::clamp<int64_t>(v, 0, kMaxLongUnreported));
+        } else if (key == "longOn") {
+            bool b = false;
+            if (parseBoolOrSkip(s, i, b)) row.longOn = b;
         } else if (key == "phaseFix") {
             bool b = false;
             if (parseBoolOrSkip(s, i, b)) row.phaseFix = b;
@@ -590,6 +597,22 @@ void RemoteBridgeClient::requestPhaseFix(int64_t trackId, bool on, int mode, int
     enqueueCommand(os.str(), true);
 }
 
+void RemoteBridgeClient::requestLongLatency(int64_t trackId, int samples, int mode, int bypass) {
+    setDesiredState(mode, bypass);
+    std::ostringstream os;
+    os << "{\"cmd\":\"set_long_latency\",\"track_id\":" << trackId << ",\"samples\":" << samples << ",\"mode\":" << mode
+       << ",\"bypass\":" << bypass << "}";
+    enqueueCommand(os.str(), true);
+}
+
+void RemoteBridgeClient::requestReadSet(bool on, int mode, int bypass) {
+    setDesiredState(mode, bypass);
+    std::ostringstream os;
+    os << "{\"cmd\":\"set_read_set\",\"on\":" << (on ? "true" : "false") << ",\"mode\":" << mode
+       << ",\"bypass\":" << bypass << "}";
+    enqueueCommand(os.str(), true);
+}
+
 RemoteSnapshot RemoteBridgeClient::snapshot() const {
     std::lock_guard<std::mutex> lock(stateMu_);
     return snap_;
@@ -738,6 +761,7 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
     std::string statusVal;
     bool hasVersion = false;
     std::string versionVal;
+    int readSet = -1;
     int64_t tsMs = 0;
     std::vector<TrackLatencyRow> rows;
 
@@ -782,6 +806,9 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
             }
         } else if (key == "status") {
             hasStatus = parseStringOrSkip(line, i, statusVal);
+        } else if (key == "readSet") {
+            bool b = false;
+            if (parseBoolOrSkip(line, i, b)) readSet = b ? 1 : 0;
         } else if (key == "version") {
             hasVersion = parseStringOrSkip(line, i, versionVal);
         } else if (key == "rows") {
@@ -827,10 +854,13 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
     if (hasMiss) snap_.missCount = missCnt;
     if (hasStatus) snap_.status = statusVal;
     if (hasVersion) snap_.scriptVersion = versionVal;
+    snap_.readSet = readSet;
     if (hasRows) {
         auto& hub = PdcHub::instance();
+        std::array<bool, PdcHub::kNumChannels + 1> seen{};
         for (const auto& r : rows) {
             if (r.channel >= 1 && r.channel <= PdcHub::kNumChannels) {
+                seen[static_cast<size_t>(r.channel)] = true;
                 auto& ch = hub.channel(r.channel);
                 // resp.json is older than a fader move already applied from gains.json: keep the newer gains
                 if (tsMs <= 0 || tsMs >= lastGainsTs_) {
@@ -844,6 +874,15 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
                     ch.setSendRoute(si, sr.nullDelay, sr.gainL, sr.crossLR, sr.crossRL, sr.gainR);
                 }
                 ch.clearSendRoutes(nSends);
+            }
+        }
+        // Channels not belonging to any track row (deleted tracks, rack-chain pairs) carry no mix gain
+        for (int c = 1; c <= PdcHub::kNumChannels; ++c) {
+            if (!seen[static_cast<size_t>(c)]) {
+                auto& ch = hub.channel(c);
+                ch.setMixGain(0.0f);
+                ch.nullDelay.store(0, std::memory_order_relaxed);
+                ch.clearSendRoutes();
             }
         }
         snap_.rows = std::move(rows);

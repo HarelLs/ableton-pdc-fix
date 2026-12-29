@@ -42,6 +42,7 @@ struct Demo {
     int mode = 1;
     int bypass = 0;
     bool phaseFix = false;  // on the 'V' track
+    bool readSet = true;    // READ .ALS (the preview has no set to read)
     Job job = kIdle;
     double since = 0.0;
     std::string message;  // overrides the "Synced..." line until the next action
@@ -287,12 +288,23 @@ void RemoteBridgeClient::requestSelectTrack(int64_t trackId) {
     if (trackId >= 1 && trackId <= kTrackCount) js_selected_track(kTracks[trackId - 1].name);
 }
 
+// (no track of the preview hides that much)
+void RemoteBridgeClient::requestLongLatency(int64_t, int, int mode, int bypass) { setDesiredState(mode, bypass); }
+
+void RemoteBridgeClient::requestReadSet(bool on, int mode, int bypass) {
+    setDesiredState(mode, bypass);
+    demo.readSet = on;
+    demo.message = on ? "READ .ALS on: the saved set is read on this computer only, and never changed."
+                      : "READ .ALS off: your saved set is not opened any more. PING ALL finds hidden sidechains without it.";
+}
+
 RemoteSnapshot RemoteBridgeClient::snapshot() const {
     advance();
     RemoteSnapshot snap;
     snap.connected = true;
     snap.busy = demo.job != Demo::kIdle;
     snap.scriptVersion = PDCFIXER_VERSION_STR;
+    snap.readSet = demo.readSet ? 1 : 0;
     snap.rows = rows();
     snap.onCount = static_cast<int>(snap.rows.size());
     for (const auto& row : snap.rows) {

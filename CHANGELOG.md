@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.4.4 (2026-12-29)
+
+### Hidden latency inside instrument and drum racks (P2-2)
+- Chains inside an Instrument Rack or Drum Rack that have effects after their instrument could hide latency that no track-level ping reaches. With `ADD PRE-FX LISTENERS` on, `AUTO ADD LISTENERS` now puts a `Chain Start` right after the chain's instrument and a `Chain End` at the end of the chain, on its own channel. Bare pads, reverb / delay chains and rack return chains are left alone.
+- The chain's `Chain End` reports what it measured to Live, so Live lines the chains of the rack up with each other as well as with the rest of the set. Tapped-chain sidechains, `Sync Points`, automated filters, effects switched by automation, `LONG` and the hidden-sidechain probe all work inside those chains too.
+- Rack-chain `Chain Ends` never write to the `NULL` / `DIFF` timeline; tracks with hidden latency inside a rack are marked approximate (`~`).
+
+### Hidden latency above 2048 samples (P2-1)
+- A track that arrives more than 2048 samples later than Live knows was ignored. Now `PING ALL` keeps listening, up to 32768 samples, and the track shows an orange `LONG` with the length. Click it if it is real latency (a linear-phase EQ, for example) and not an echo: the track is measured again and fixed. Click the blue `LONG` to undo. Nothing this long is ever applied without that click.
+- The choice is saved with the set. A longer arrival than the confirmed one is asked about again, and the choice is forgotten when a later `PING ALL` finds the latency gone.
+- `NULL` / `DIFF` and effects switched by automation work with the longer delays. The `NULL` timeline is twice as long; the extra buffers in a listener are only made for a track that needs them.
+- A ping that gets no answer now takes up to about 0.7 s longer (at 44.1 kHz).
+- Listeners from older sets don't have the new parameter: `AUTO ADD LISTENERS` upgrades them.
+
+### `READ .ALS`: you decide whether your saved set is read
+- Some fixes read the saved set (`.als`) for what Live doesn't show to scripts: sidechain sources, automation, Track Delays and sends. The Privacy notes didn't say so; now they do, in the README, the install notes and in `PDCFixer Control` itself (hover over the box).
+- The new checkbox `READ .ALS` at the right end of the `LOG` bar switches it off. The file is then not opened, nor its date looked at, in any set and after a restart. What was known from it is forgotten. The fixes go on without it: `PING ALL` finds hidden sidechains with its silent test and looks for the open place of a filter by moving the playhead.
+- As before, the file is never changed and nothing leaves the computer.
+
+### Engineering (P2-3)
+- The Remote Script tests are one file per topic (`Remote_Script/tests/test_*.py`) on a shared stand-in for Live (`live_mock.py`). `ctest` runs every file as its own test, so `ctest -j4` runs them side by side.
+- The Audio Unit also builds with the Xcode generator (it looked for the VST3 under the wrong name). CI builds it that way and checks the finished component.
+- `scripts/verify_ab_export.py --pair` compares recorded playback with an exported or frozen file sample by sample (P1-1).
+
 ## v0.4.3 (2026-12-29)
 
 ### Effects switched by automation keep their track in time (V-4)
@@ -8,6 +32,33 @@
 - The measurements are saved with the set. They are dropped when the track's chain or latency changes, until the next `PING ALL`. A ping that found nothing no longer counts as "no latency".
 - Not covered: effects you switch by hand (run `PING ALL` again) and tracks with `Phase Fix` on.
 - Listeners from older sets don't have the new parameter: `AUTO ADD LISTENERS` upgrades them.
+
+### The whole wiring of the set is followed
+- Right after a set is opened or saved, the script reads its `.als` (read-only) for the wiring that Live doesn't show to scripts:
+  - the sidechain source of every plug-in (and of Glue, Gate, Multiband Dynamics and Auto Filter), so `AUTO ADD LISTENERS` puts a `Sync Point` in front of any keyed plug-in and lines it up without a `PING ALL`;
+  - the exact chain a sidechain listens at inside nested racks, also when several chains have the same name;
+  - Track Delays and pre-fader sends, for `NULL` / `DIFF`.
+- Tracks on monitoring `Auto` that are armed count as playing their `Audio From` input.
+
+### Compressors behind hidden latency duck in time
+- When a plug-in with hidden latency sat in front of a compressor keyed from another track, the compressor ducked too early by that latency: only the whole chain was measured. `Sync Points` now measure the ping as well, so the key (or the track) is delayed by the right amount, and tempo-synced effects snap to the right place in the bar.
+- While automation has such a plug-in switched off, the track is held back at the first `Sync Point` behind it, so the compressor stays in time then too.
+
+### Sidechains line up wherever they are wired
+- The latency model now follows Live's own rules, measured sample by sample in Live 12.4:
+  - returns and the Main start as late as the slowest track of the whole set, also when it doesn't send there. Compressors on returns were off when a slower track didn't send to them;
+  - a return waits for every return with an enabled send to it. A disabled one (Live's default between returns) plays nothing even with its knob up; the saved set tells which is which;
+  - `Pre FX` on a track or chain with an instrument is heard behind the instrument, with its latency.
+- **Keys from inside a rack** (the kick of a Drum Rack): `AUTO ADD LISTENERS` puts a listener at the end of the chain the sidechain listens at. It delays only that chain, so such a key can now be lined up like any other.
+- **Compressors inside racks**: when one delay in front of the rack can't serve all of them, each gets its own `Sync Point` in its chain, also inside instrument and drum racks. Behind a plug-in it also measures that plug-in's hidden latency.
+- A key from another chain of the same rack or track (the kick of a kit ducking its bass) is lined up instead of being refused as feedback.
+- `Pre FX` of a group or bus is lined up by delaying a track that plays into it.
+- A compressor keyed from a return, or on a return behind latency, no longer makes the delays grow. It gets the closest delay possible and a warning with the samples that remain and what to do about them.
+
+### `PING ALL` is silent to the end
+- The test signals themselves were muted, but each `Chain End` opened again the moment they stopped, so what still rang in a reverb, a delay or a resonant filter could come out loudly, the lows longest. Now every `Chain End` stays silent until its chain has rung out (at most 10 s, at once when you press play).
+- When `PING ALL` stopped playback, it starts again 2 s after the last measurement.
+- [`docs/TESTING.md`](docs/TESTING.md) explains every test, the test signals and how Live's own timing was measured.
 
 ### `PING ALL` measures at the right moment
 - Live hands a plug-in its parameters later by all the latency in front of it. With `MAX LATENCY` on, a ping behind a `Sync Point` that waits for whole bars (and every ping on the Main) started seconds late, when the next track was already being measured or the playhead was elsewhere. Nothing waits for a bar any more while `PING ALL` and the sidechain probe measure; the wait is set again right after.

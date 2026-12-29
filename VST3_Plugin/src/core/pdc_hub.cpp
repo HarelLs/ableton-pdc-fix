@@ -42,7 +42,7 @@ int PdcHub::liveNullStats(int& outMaxUnreported) const {
     int count = 0;
     int maxU = 0;
     for (const auto& ch : channels_) {
-        if (!ch.hasEnd()) continue;
+        if (!ch.hasEnd() || ch.inRack.load(std::memory_order_relaxed)) continue;
         const int u = ch.unreportedLat.load(std::memory_order_relaxed);
         const bool phaseOn = ch.phaseState.load(std::memory_order_relaxed) == static_cast<int>(PhaseState::Active);
         if ((u > 0 || phaseOn) && ch.hasMixGain()) {
@@ -145,6 +145,7 @@ void PdcHub::resetAll() {
         ch.setMixGain(1.0f);
         ch.clearSendRoutes();
         ch.nullDelay.store(0, std::memory_order_relaxed);
+        ch.inRack.store(false, std::memory_order_relaxed);
     }
 }
 

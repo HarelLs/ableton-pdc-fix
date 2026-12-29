@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and test
         run: |
-          python3 Remote_Script/tests/test_remote_script.py
+          python3 -B -m unittest discover -s Remote_Script/tests
           cmake -S VST3_Plugin -B VST3_Plugin/build-mac -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
           cmake --build VST3_Plugin/build-mac -j4 --target PDCFixer PDCFixerAU pdc_core_test pdc_null_test
           ./VST3_Plugin/build-mac/pdc_core_test
@@ -120,6 +120,10 @@ jobs:
 
           ### Privacy
           PDCFIX runs only on your computer. It needs no internet connection to run, collects nothing about you and sends nothing to anyone. It only writes small working files on your computer and status lines in Live's log.
+
+          A track that hides more than 2048 samples of latency shows an orange `LONG` in PDCFixer Control: click it if it is a slow plug-in (not an echo) to fix it.
+
+          Some fixes need things that Live only writes into the set file (`.als`): sidechain sources, automation, Track Delays and sends. So the script reads the set that is open. It never changes the file. To switch this off, untick `READ .ALS` in PDCFixer Control: the file is not opened any more.
 
           ### From the source code
           Download **Source code (zip)** below, unzip it and run the install script from inside the folder. It builds the plug-in on your computer and installs it with the Ableton Remote Script.

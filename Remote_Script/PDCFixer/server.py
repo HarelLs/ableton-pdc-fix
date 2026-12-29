@@ -7,7 +7,7 @@ import time
 
 from .constants import AUTO_SOLVE_INTERVAL_S, VERSION
 from .ipc import _atomic_write_json
-from .lom import _dev_name, _device_latency, _is_pdc_listener, _is_pdc_master, _obj_key, _safe_str
+from .lom import _dev_name, _device_latency, _is_pdc_listener, _is_pdc_master, _listeners_inside, _obj_key, _safe_str
 from .params import _get_param_norm
 from .sidechain import _cycle_bars, _device_class, _is_synced_ducker
 
@@ -18,6 +18,7 @@ class RequestServer(object):
     def _write_response(self, seq, payload):
         out = dict(payload)
         out.setdefault("version", VERSION)
+        out["readSet"] = self._settings.read_set
         out["seq"] = int(seq)
         out["ts"] = int(time.time() * 1000)
         self._last_resp = out
@@ -149,42 +150,63 @@ class RequestServer(object):
         if cmd == "set_phase_fix":
             return self._cmd_set_phase_fix(int(req.get("track_id", 0)), bool(req.get("on", False)),
                                            mode=int(req.get("mode", 0)), bypass=int(req.get("bypass", 0)))
+        if cmd == "set_long_latency":
+            return self._cmd_set_long_latency(int(req.get("track_id", 0)), int(req.get("samples", 0)),
+                                              mode=int(req.get("mode", 0)), bypass=int(req.get("bypass", 0)))
+        if cmd == "set_read_set":
+            return self._cmd_set_read_set(req.get("on") is True, mode=int(req.get("mode", 0)),
+                                          bypass=int(req.get("bypass", 0)))
         if cmd == "describe":
             return self._cmd_describe()
+        if cmd == "meters":
+            return self._cmd_meters()
         return {"ok": False, "error": "unknown cmd: " + cmd}
+
+    def _describe_device(self, d):
+        item = {"name": _dev_name(d), "lat": _device_latency(d), "key": _obj_key(d)}
+        if _is_pdc_listener(d):
+            params = {}
+            for prm in list(getattr(d, "parameters", []) or []):
+                try:
+                    params[_safe_str(prm.name)] = [float(prm.value), float(prm.min), float(prm.max),
+                                                   bool(getattr(prm, "is_quantized", False)),
+                                                   _safe_str(prm.str_for_value(prm.value))
+                                                   if hasattr(prm, "str_for_value") else ""]
+                except Exception as exc:
+                    params[_safe_str(getattr(prm, "name", "?"))] = ["err", _safe_str(exc)]
+            item["params"] = params
+            try:
+                item["lomLatency"] = int(getattr(d, "latency_in_samples", -1))
+            except Exception:
+                item["lomLatency"] = -1
+        elif (_is_pdc_master(d) or _device_class(d).startswith(("autopan", "autofilter"))
+              or _is_synced_ducker(d)):
+            item["class"] = _device_class(d)
+            item["synced"] = [bool(_is_synced_ducker(d)), _cycle_bars(d)]
+            item["values"] = dict((_safe_str(getattr(prm, "name", "")), _safe_str(prm.str_for_value(prm.value)))
+                                  for prm in list(getattr(d, "parameters", []) or [])
+                                  if hasattr(prm, "str_for_value"))
+        inside = [dict(self._describe_device(x), chain=_safe_str(getattr(ch, "name", "")))
+                  for ch, x in _listeners_inside([d])]
+        if inside:
+            item["inside"] = inside
+        return item
+
+    def _cmd_meters(self):
+        """Read-only diagnostics: every track's output meter (0..1, Live holds a peak for a second)."""
+        levels = []
+        for e in self._all_entries():
+            try:
+                levels.append([_safe_str(e["track"].name), round(float(e["track"].output_meter_level), 4)])
+            except Exception:
+                pass  # MIDI tracks have no audio meter
+        return {"ok": True, "levels": levels, "busy": bool(self._is_inserting or self._is_pinging)}
 
     def _cmd_describe(self):
         """Read-only diagnostics: every track's device chain with raw listener parameter values."""
-        tracks = []
-        for e in self._all_entries():
-            tr = e["track"]
-            devs = []
-            for d in list(getattr(tr, "devices", []) or []):
-                item = {"name": _dev_name(d), "lat": _device_latency(d), "key": _obj_key(d)}
-                if _is_pdc_listener(d):
-                    params = {}
-                    for prm in list(getattr(d, "parameters", []) or []):
-                        try:
-                            params[_safe_str(prm.name)] = [float(prm.value), float(prm.min), float(prm.max),
-                                                           bool(getattr(prm, "is_quantized", False)),
-                                                           _safe_str(prm.str_for_value(prm.value))
-                                                           if hasattr(prm, "str_for_value") else ""]
-                        except Exception as exc:
-                            params[_safe_str(getattr(prm, "name", "?"))] = ["err", _safe_str(exc)]
-                    item["params"] = params
-                    try:
-                        item["lomLatency"] = int(getattr(d, "latency_in_samples", -1))
-                    except Exception:
-                        item["lomLatency"] = -1
-                elif (_is_pdc_master(d) or _device_class(d).startswith(("autopan", "autofilter"))
-                      or _is_synced_ducker(d)):
-                    item["class"] = _device_class(d)
-                    item["synced"] = [bool(_is_synced_ducker(d)), _cycle_bars(d)]
-                    item["values"] = dict((_safe_str(getattr(prm, "name", "")), _safe_str(prm.str_for_value(prm.value)))
-                                          for prm in list(getattr(d, "parameters", []) or [])
-                                          if hasattr(prm, "str_for_value"))
-                devs.append(item)
-            tracks.append({"name": _safe_str(getattr(tr, "name", "")), "devices": devs})
+        tracks = [{"name": _safe_str(getattr(e["track"], "name", "")),
+                   "devices": [self._describe_device(d) for d in list(getattr(e["track"], "devices", []) or [])]}
+                  for e in self._all_entries()]
         song = self.song()
         return {"ok": True, "tracks": tracks, "status": self._status,
                 "beat": round(float(getattr(song, "current_song_time", 0.0) or 0.0), 2),

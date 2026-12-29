@@ -42,7 +42,8 @@ constexpr MasterUiController::Rect kRcPingAll      { 12.f,  78.f, 129.f, 17.f};
 constexpr MasterUiController::Rect kRcScan         {147.f,  78.f, 129.f, 17.f};
 constexpr MasterUiController::Rect kRcRemoveAll    { 12.f,  99.f, 129.f, 17.f};
 constexpr MasterUiController::Rect kRcStop         {147.f,  99.f, 129.f, 17.f};
-constexpr MasterUiController::Rect kRcLogHeader    { 12.f, 120.f, 264.f, 13.f};
+constexpr MasterUiController::Rect kRcLogHeader    { 12.f, 120.f, 202.f, 13.f};
+constexpr MasterUiController::Rect kRcReadSet      {213.f, 120.f,  63.f, 13.f};
 constexpr float kScrollbarW = 12.f;
 
 float clampF(float v, float lo, float hi) {
@@ -102,6 +103,10 @@ bool rowIsVar(const TrackLatencyRow& r, PhaseState& state) {
 }
 
 // Phase Fix lines tracks up with each other; the Main has nothing to line up with and would only delay everything.
+// P2-1: LONG. Orange while the user has to say whether so much hidden latency is real; blue once it is fixed (then VAR
+// and FIX, which are about the same track, come first).
+bool rowLongOpen(const TrackLatencyRow& r) { return r.longLat > 0 && !r.longOn; }
+
 bool rowIsMain(const TrackLatencyRow& r) { return r.channel >= PdcHub::kNumChannels; }
 
 std::vector<std::string> wrapLogText(IDrawContext& ctx, const std::string& text,
@@ -317,6 +322,7 @@ MasterUiController::Layout MasterUiController::computeLayout() const {
     lay.nullBtn = kRcNull;
     lay.bypass = kRcBypass;
     lay.logHeader = kRcLogHeader;
+    lay.readSet = kRcReadSet;
     if (model_.showLog) {
         lay.statusBox = {12.f, 133.f, 264.f, std::max(26.f, lay.h - 146.f)};
     } else {
@@ -455,6 +461,7 @@ bool MasterUiController::tick() {
         snap.missCount != cachedSnap_.missCount ||
         snap.status != cachedSnap_.status ||
         snap.scriptVersion != cachedSnap_.scriptVersion ||
+        snap.readSet != cachedSnap_.readSet ||
         snap.rows.size() != cachedSnap_.rows.size()) {
         needsRepaint = true;
     } else {
@@ -465,6 +472,8 @@ bool MasterUiController::tick() {
                 snap.rows[i].channel != cachedSnap_.rows[i].channel ||
                 snap.rows[i].listenerVersion != cachedSnap_.rows[i].listenerVersion ||
                 snap.rows[i].approxNull != cachedSnap_.rows[i].approxNull ||
+                snap.rows[i].longLat != cachedSnap_.rows[i].longLat ||
+                snap.rows[i].longOn != cachedSnap_.rows[i].longOn ||
                 snap.rows[i].phaseFix != cachedSnap_.rows[i].phaseFix) {
                 needsRepaint = true;
                 break;
@@ -476,7 +485,7 @@ bool MasterUiController::tick() {
         // The click is done once the script reports the new setting and has finished measuring
         bool waiting = false;
         for (const auto& row : cachedSnap_.rows) {
-            if (row.trackId == pendingFixTrack_) waiting = cachedSnap_.busy || row.phaseFix != pendingFixOn_;
+            if (row.trackId == pendingFixTrack_) waiting = cachedSnap_.busy || (pendingIsLong_ ? row.longOn : row.phaseFix) != pendingFixOn_;
         }
         if (!waiting || std::chrono::steady_clock::now() >= pendingFixUntil_) {
             pendingFixTrack_ = 0;
@@ -609,6 +618,7 @@ MasterUiController::WidgetId MasterUiController::hitTest(float x, float y, const
     if (kRcScan.contains(x, y)) return kBtnScan;
     if (kRcRemoveAll.contains(x, y)) return kBtnRemoveAll;
     if (kRcStop.contains(x, y)) return kBtnStop;
+    if (lay.readSet.contains(x, y)) return kChkReadSet;
     if (lay.logHeader.contains(x, y)) return kBtnToggleLog;
     if (lay.toggleTracks.contains(x, y)) return kBtnToggleTracks;
     if (lay.showDiff.contains(x, y)) return kBtnShowDiff;
@@ -677,6 +687,10 @@ bool MasterUiController::onMouseDown(float x, float y) {
         case kBtnStop:
             flash(kBtnStop);
             remote_.requestStop();
+            break;
+        case kChkReadSet:
+            // Nothing to switch while the script isn't running: it isn't reading anything then
+            if (readSetKnown()) remote_.requestReadSet(cachedSnap_.readSet == 0, model_.mode, model_.bypass);
             break;
         case kBtnToggleLog: {
             const float prevScale = uiScale();
@@ -794,11 +808,23 @@ bool MasterUiController::onMouseDown(float x, float y) {
                     const auto& row = cachedSnap_.rows[static_cast<size_t>(rowIdx)];
                     PhaseState ps = PhaseState::None;
                     if (relX >= lay.colTrackW && !rowListenerOutdated(row)) {
+                        const bool longClick = rowLongOpen(row) || (row.longOn && !row.phaseFix && !rowIsVar(row, ps));
+                        if (longClick && !model_.bypass) {
+                            if (cachedSnap_.busy || pendingFixTrack_ != 0) break;  // still measuring
+                            pendingFixTrack_ = row.trackId;
+                            pendingFixOn_ = !row.longOn;
+                            pendingIsLong_ = true;
+                            pendingFixUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+                            remote_.requestLongLatency(row.trackId, row.longOn ? 0 : row.longLat, model_.mode, model_.bypass);
+                            break;
+                        }
+                        if (longClick) break;
                         const bool canFix = row.phaseFix || (rowIsVar(row, ps) && !rowIsMain(row));
                         if (canFix && !model_.bypass) {
                             if (cachedSnap_.busy || pendingFixTrack_ != 0) break;  // still measuring
                             pendingFixTrack_ = row.trackId;
                             pendingFixOn_ = !row.phaseFix;
+                            pendingIsLong_ = false;
                             pendingFixUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
                             remote_.requestPhaseFix(row.trackId, pendingFixOn_, model_.mode, model_.bypass);
                             break;
@@ -967,11 +993,11 @@ void MasterUiController::drawCollapseToggle(IDrawContext& ctx, Rect r, const std
 }
 
 void MasterUiController::drawCheckbox(IDrawContext& ctx, Rect r, const std::string& label,
-                                      bool checked, UiColor accentCol, UiColor fillOnCol) const {
+                                      bool checked, bool known, UiColor accentCol, UiColor fillOnCol, float fontSize) const {
     ctx.fillRect(r.x, r.y, r.w, r.h, checked ? fillOnCol : kColBtnOff);
     ctx.strokeRect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f, accentCol, 1.0f);
-    const std::string text = (checked ? "✓ " : "[ ] ") + label;
-    ctx.drawText(text, r.x + 2.0f, r.y, r.w - 4.0f, r.h, 7.2f, checked,
+    const std::string text = (checked ? "✓ " : (known ? "[ ] " : "[?] ")) + label;
+    ctx.drawText(text, r.x + 2.0f, r.y, r.w - 4.0f, r.h, fontSize, checked,
                  checked ? accentCol : kColTextDim, TextAlign::Center);
 }
 
@@ -1103,6 +1129,9 @@ void MasterUiController::paint(IDrawContext& ctx) {
 
     // Collapsible Log / Status section
     drawCollapseToggle(ctx, lay.logHeader, "LOG", model_.showLog, hoveredWidget_ == kBtnToggleLog, true, 6.9f);
+    const bool readsSet = readSetKnown() && cachedSnap_.readSet == 1;
+    drawCheckbox(ctx, lay.readSet, "READ .ALS", readsSet, readSetKnown(),
+                 readSetKnown() && (readsSet || hoveredWidget_ == kChkReadSet) ? kColBlue : kColNavyBorder, kColBlueFill, 6.4f);
     char statsBuf[128];
     char bufNotice[64];
     int minBuf = kMinBufferSize;
@@ -1178,11 +1207,19 @@ void MasterUiController::paint(IDrawContext& ctx) {
                                              ? &cachedSnap_.rows[static_cast<size_t>(hoveredRow_)] : nullptr;
             PhaseState hovState = PhaseState::None;
             const bool hovVar = hov && rowIsVar(*hov, hovState);
-            if (hov && !hovVar && !rowListenerOutdated(*hov) && (hov->phaseFix || hov->approxNull)) {
+            if (hov && !rowListenerOutdated(*hov) && (rowLongOpen(*hov) || (hov->longOn && !hovVar && !hov->phaseFix))) {
+                if (hov->longOn) {
+                    statusLine = hov->name + ": " + formatLat(hov->longLat, sampleRate_) + " of hidden latency fixed, as you confirmed. Click LONG to undo.";
+                    statusCol = kColBlue;
+                } else {
+                    statusLine = hov->name + ": " + formatLat(hov->longLat, sampleRate_) + " later than Live knows. Is it a slow plug-in, like a linear-phase EQ? Click LONG to fix it. If it is an echo or a reverb, leave it.";
+                    statusCol = kColOrange;
+                }
+            } else if (hov && !hovVar && !rowListenerOutdated(*hov) && (hov->phaseFix || hov->approxNull)) {
                 if (hov->phaseFix) {
                     statusLine = hov->name + ": Phase Fix is on, but all frequencies are already aligned. Click FIX to switch it off.";
                 } else {
-                    statusLine = hov->name + ": timing is fixed. ~ = NULL / DIFF can't show it exactly (it feeds a reverb / delay return, or a group with effects).";
+                    statusLine = hov->name + ": timing is fixed. ~ = NULL / DIFF can't show it exactly (hidden latency in a rack, a reverb / delay return, or a group with effects).";
                 }
                 statusCol = kColTextDim;
             } else if (varCount > 0 && (cachedSnap_.connected || hoveredRow_ == firstIdx)) {
@@ -1222,12 +1259,34 @@ void MasterUiController::paint(IDrawContext& ctx) {
         statusCol = kColBlue;
     }
 
+    const bool readSetHover = hoveredWidget_ == kChkReadSet;
+    if (readSetHover) {
+        if (!cachedSnap_.connected) {
+            statusLine = "READ .ALS: may PDCFIX read your saved set? You can choose once the PDCFixer Remote Script is running: only the script reads it.";
+        } else if (!readSetKnown()) {
+            statusLine = "READ .ALS: the installed Remote Script is older and can't switch this off. Run the installer.";
+        } else if (readsSet) {
+            statusLine = "READ .ALS is on: your saved set is read on this computer only, never changed or sent, for what Live hides from scripts: sidechain sources, automation, Track Delays, sends. Click to turn it off.";
+        } else {
+            statusLine = "READ .ALS is off: your saved set is never opened. PING ALL finds hidden sidechains without it, but NULL / DIFF don't know Track Delays. Click to turn it on.";
+        }
+        statusCol = kColBlue;
+    }
+
+    const float noticeX = lay.logHeader.x + 30.f;
+    const float noticeW = lay.logHeader.w - 35.f;
     if (!model_.showLog) {
-        ctx.drawText(lowBuffer ? bufNotice : statsBuf,
-                     lay.logHeader.x + 52.f, lay.logHeader.y, lay.logHeader.w - 58.f, lay.logHeader.h,
-                     lowBuffer ? 6.4f : 6.8f, lowBuffer, lowBuffer ? kColOrange : statsCol, TextAlign::Right);
+        const std::string line = readSetHover ? (!cachedSnap_.connected ? "Remote Script isn't running"
+                                                 : !readSetKnown() ? "Older Remote Script: run the installer"
+                                                 : readsSet      ? "Saved set: read here only, never sent"
+                                                                 : "Your saved set is never opened")
+                                              : std::string(lowBuffer ? bufNotice : statsBuf);
+        const bool warnBuf = lowBuffer && !readSetHover;
+        const float size = ctx.measureTextWidth(line, 6.8f, warnBuf) <= noticeW ? 6.8f : 6.2f;
+        ctx.drawText(line, noticeX, lay.logHeader.y, noticeW, lay.logHeader.h, warnBuf ? 6.4f : size, warnBuf,
+                     warnBuf ? kColOrange : (readSetHover ? kColBlue : statsCol), TextAlign::Right);
     } else {
-        ctx.drawText(bufNotice, lay.logHeader.x + 52.f, lay.logHeader.y, lay.logHeader.w - 58.f, lay.logHeader.h,
+        ctx.drawText(bufNotice, noticeX, lay.logHeader.y, noticeW, lay.logHeader.h,
                      6.4f, lowBuffer, lowBuffer ? kColOrange : kColTextDim, TextAlign::Right);
         ctx.fillRect(lay.statusBox.x, lay.statusBox.y, lay.statusBox.w, lay.statusBox.h, kColBgInset);
         ctx.strokeRect(lay.statusBox.x + 0.5f, lay.statusBox.y + 0.5f, lay.statusBox.w - 1.0f, lay.statusBox.h - 1.0f, kColNavyBorder, 1.0f);
@@ -1308,18 +1367,21 @@ void MasterUiController::paint(IDrawContext& ctx) {
             ctx.drawText(row.name,                            lay.table.x + 4.f,                          ry, lay.colTrackW - 4.f, 16.f, 7.3f, false, rFg, TextAlign::Left);
             const bool oldListener = rowListenerOutdated(row);  // AUTO ADD LISTENERS upgrades them
             PhaseState phase = PhaseState::None;
-            const bool isVar = !oldListener && rowIsVar(row, phase);
+            const bool longOpen = !oldListener && rowLongOpen(row);
+            const bool isVar = !oldListener && !longOpen && rowIsVar(row, phase);
             const bool phaseFixed = isVar && phase == PhaseState::Active;
             const bool varLatency = isVar && !phaseFixed;
-            const bool approx = !oldListener && !varLatency && row.approxNull;
-            const bool fixIdle = !oldListener && !isVar && row.phaseFix;  // on, with nothing to correct
+            const bool approx = !oldListener && !longOpen && !varLatency && row.approxNull;
+            const bool longFixed = !oldListener && !isVar && !row.phaseFix && row.longLat > 0 && row.longOn;
+            const bool fixIdle = !oldListener && !longOpen && !isVar && row.phaseFix;  // on, with nothing to correct
             const std::string typeText = (pendingFixTrack_ != 0 && row.trackId == pendingFixTrack_) ? std::string("...")
                                        : oldListener ? std::string("OLD")
+                                       : longOpen    ? std::string("LONG")
                                        : (varLatency ? std::string("VAR")
-                                                     : ((phaseFixed || fixIdle ? std::string("FIX") : row.type) + (approx ? "~" : "")));
+                                                     : ((phaseFixed || fixIdle ? std::string("FIX") : longFixed ? std::string("LONG") : row.type) + (approx ? "~" : "")));
             ctx.drawText(typeText, lay.table.x + lay.colTrackW, ry, lay.colTypeW, 16.f, 7.3f,
-                         false, (oldListener || varLatency) ? kColOrange
-                                : (phaseFixed ? kColBlue : (fixIdle ? kColTextDim : (approx ? kColOrange : rFg))), TextAlign::Left);
+                         false, (oldListener || longOpen || varLatency) ? kColOrange
+                                : (phaseFixed || longFixed ? kColBlue : (fixIdle ? kColTextDim : (approx ? kColOrange : rFg))), TextAlign::Left);
             ctx.drawText(formatLat(row.samples, sampleRate_), lay.table.x + lay.colTrackW + lay.colTypeW, ry, lay.colLatW - 2.f,   16.f, 7.3f, false, rFg, TextAlign::Left);
         }
 
@@ -1341,9 +1403,9 @@ void MasterUiController::paint(IDrawContext& ctx) {
         ctx.strokeRect(lay.diffPanel.x + 0.5f, 0.5f, lay.diffPanel.w - 1.0f, lay.diffPanel.h - 1.0f, kColNavyBorder, 1.0f);
         ctx.drawText("SPECTRUM  [ORIG / FIXED / DIFF]", lay.fftPlot.x, 4.f, lay.fftPlot.w, 14.f, 7.3f, false, kColTextDim, TextAlign::Center);
         drawSpectrum(ctx, lay);
-        drawCheckbox(ctx, lay.chkOrig,  "ORIG",  model_.showOrig != 0,      kColTextWhite, kColWhiteFill);
-        drawCheckbox(ctx, lay.chkFixed, "FIXED", model_.showFixed != 0,     kColBlue,      kColBlueFill);
-        drawCheckbox(ctx, lay.chkDiff,  "DIFF",  model_.showDiffTrace != 0, kColOrange,    kColOrangeFill);
+        drawCheckbox(ctx, lay.chkOrig,  "ORIG",  model_.showOrig != 0,      true, kColTextWhite, kColWhiteFill);
+        drawCheckbox(ctx, lay.chkFixed, "FIXED", model_.showFixed != 0,     true, kColBlue,      kColBlueFill);
+        drawCheckbox(ctx, lay.chkDiff,  "DIFF",  model_.showDiffTrace != 0, true, kColOrange,    kColOrangeFill);
         ctx.drawText("METERING MODE", lay.meterTitle.x, lay.meterTitle.y, lay.meterTitle.w, lay.meterTitle.h,
                      6.2f, false, kColTextDim, TextAlign::Center);
         drawButton(ctx, lay.btnMeterRms,  "RMS",  model_.meterMode == 0, false, hoveredWidget_ == kBtnMeterRms,  false, false, 6.5f);

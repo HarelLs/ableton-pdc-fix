@@ -141,6 +141,16 @@ def _effective_mix_gain(node, master_track=None):
     return max(0.0, min(2.0, 0.5 * (m[0] + m[3] + m[1] + m[2])))
 
 
+def _track_delay(model, node):
+    """Track Delay of a track and of the groups / busses it plays through: it arrives later (or earlier) by that."""
+    total, seen = 0, set()
+    while node is not None and node.key not in seen and not node.entry["isMaster"]:
+        seen.add(node.key)
+        total += model.track_delays.get(node.key, 0)
+        node = next((n for n in model.nodes if model.track_delays and node.key in n.children), None)
+    return int(round(total))
+
+
 def _null_delays(model):
     """Per track: samples Live's PDC delays its Chain End's INPUT before the Master, relative to the latest
     track (the constant cancels). At the End input a track carries out(node) minus the End's own pad: the
@@ -149,7 +159,7 @@ def _null_delays(model):
     ends_in = {}
     for node in model.nodes:
         if not node.entry["isMaster"]:
-            ends_in[node.key] = model.out(node) - model.p.get(node.key, 0)
+            ends_in[node.key] = model.out(node) - model.p.get(node.key, 0) - _track_delay(model, node)
     latest = max(ends_in.values()) if ends_in else 0
     return dict((k, max(0, min(MAX_NULL_DELAY, latest - v))) for k, v in ends_in.items())
 
@@ -245,9 +255,9 @@ def _group_has_nontransparent_devices(node):
     return False
 
 
-def _send_null_routes(node, returns, null_delays, master_track=None):
+def _send_null_routes(node, returns, null_delays, master_track=None, pre=(), off=()):
     """P0-2: computes linear return send contributions ([delay, gLQ, gRQ, gLRQ, gRLQ], max 4)
-    and whether any active send targets a non-linear / time-based return track."""
+    and whether any active send targets a non-linear / time-based return track. off: see _reaches_ext_out."""
     if node.entry.get("isMaster") or not returns:
         return [], False
     try:
@@ -257,7 +267,7 @@ def _send_null_routes(node, returns, null_delays, master_track=None):
     if not sends:
         return [], False
     track_own = _track_stereo_matrix(node.track, master_track)
-    if not any(x > 0.0 for x in track_own):
+    if not any(x > 0.0 for x in track_own) and not any(pre):
         return [], False
     routes = []
     has_nonlinear = False
@@ -265,13 +275,15 @@ def _send_null_routes(node, returns, null_delays, master_track=None):
         if idx >= len(returns):
             break
         ret_node = returns[idx]
-        if ret_node.key == node.key:
+        if ret_node.key == node.key or (node.key, idx) in off:
             continue
         sg = _send_linear_gain(send_p)
         if sg <= 0.0:
             continue
         ret_mat = _effective_mix_matrix(ret_node, master_track)
-        if not any(x > 0.0 for x in ret_mat):
+        # A pre-fader send leaves before the fader, pan and mute
+        comb = ret_mat if idx < len(pre) and pre[idx] else _mat_mul(ret_mat, track_own)
+        if not any(x > 0.0 for x in comb):
             continue
         if not _is_linear_return(ret_node.track):
             has_nonlinear = True
@@ -279,7 +291,6 @@ def _send_null_routes(node, returns, null_delays, master_track=None):
         if len(routes) >= 4:
             has_nonlinear = True
             continue
-        comb = _mat_mul(ret_mat, track_own)
         scaled = tuple(max(0.0, min(2.0, sg * x)) for x in comb)
         if any(x > 0.0 for x in scaled):
             routes.append([

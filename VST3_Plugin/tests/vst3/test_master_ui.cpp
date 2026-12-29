@@ -1,5 +1,12 @@
 #include "harness.h"
 
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <thread>
+
 using namespace pdc_test;
 
 // Master Control processor, spectrum, UI panels and version check tests.
@@ -528,6 +535,34 @@ void runMasterUiTests() {
         ui.setRowsForTest({varRow});
         ui.onMouseDown(typeX.first, typeX.second);
         CHECK(allText().find("... ") != std::string::npos);
+
+        // P2-1: LONG asks first, then says what was fixed; VAR and FIX come before the fixed one
+        ui.onMouseLeave();
+        hub.channel(2).pingConfidence.store(100);
+        hub.channel(2).phaseState.store(0);
+        PdcFixer::TrackLatencyRow longRow;
+        longRow.trackId = 3;  // (not the row the VAR click above is still waiting for)
+        longRow.name = "Vocal";
+        longRow.type = "PING";
+        longRow.channel = 3;
+        longRow.longLat = 6000;
+        auto hoverRow = [&]() {
+            ui.onMouseMove(340.0f * 1.5f, 34.0f * 1.5f);
+            return allText();
+        };
+        ui.setRowsForTest({longRow});
+        txt = hoverRow();
+        CHECK(txt.find("LONG ") != std::string::npos && txt.find("Click LONG to fix it") != std::string::npos);
+        longRow.longOn = true;
+        longRow.samples = 6000;
+        ui.setRowsForTest({longRow});
+        txt = hoverRow();
+        CHECK(txt.find("LONG ") != std::string::npos && txt.find("Click LONG to undo") != std::string::npos);
+        longRow.phaseFix = true;
+        ui.setRowsForTest({longRow});
+        txt = hoverRow();
+        CHECK(txt.find("FIX ") != std::string::npos && txt.find("LONG ") == std::string::npos);
+        CHECK(txt.find("Click LONG") == std::string::npos);
         hub.resetAll();
     }
 
@@ -837,5 +872,115 @@ void runMasterUiTests() {
                 }
             }
         }
+    }
+
+    // 27. READ .ALS: shows what the Remote Script says, explains itself, and a click asks the script to change it
+    {
+#ifdef _WIN32
+        const char* temp = std::getenv("TEMP");
+        const std::string dir = std::string(temp ? temp : ".") + "\\pdcfixer_readset_test";
+        const std::string sep = "\\";
+#else
+        const std::string dir = "/tmp/pdcfixer_readset_test";
+        const std::string sep = "/";
+#endif
+        const char* prev = std::getenv("PDCFIXER_IPC_DIR");
+        const std::string prevStr = prev ? prev : "";
+        auto setDir = [](const std::string& d) {
+#ifdef _WIN32
+            ::_putenv_s("PDCFIXER_IPC_DIR", d.c_str());
+#else
+            if (d.empty()) ::unsetenv("PDCFIXER_IPC_DIR");
+            else ::setenv("PDCFIXER_IPC_DIR", d.c_str(), 1);
+#endif
+        };
+        setDir(dir);
+        auto ring = std::make_shared<PdcFixer::MasterSpectrumRing>();
+        PdcFixer::MasterUiController ui(ring);
+        std::remove((dir + sep + "req.json").c_str());
+        std::remove((dir + sep + "resp.json").c_str());
+        struct TextCtx final : public PdcFixer::IDrawContext {
+            struct Item { std::string t; float x, w; };
+            std::vector<Item> items;
+            float fs = 0.0f;
+            void fillRect(float, float, float, float, PdcFixer::UiColor) override {}
+            void strokeRect(float, float, float, float, PdcFixer::UiColor, float) override {}
+            void drawLine(float, float, float, float, PdcFixer::UiColor, float) override {}
+            void fillPolygon(const PdcFixer::UiPoint*, size_t, PdcFixer::UiColor) override {}
+            void strokePolyline(const PdcFixer::UiPoint*, size_t, PdcFixer::UiColor, float) override {}
+            void drawText(const std::string& t, float x, float, float w, float, float size, bool, PdcFixer::UiColor,
+                          PdcFixer::TextAlign) override {
+                items.push_back({t, x, w});
+                if (t.find("READ .ALS") != std::string::npos) CHECK(measureTextWidth(t, size, false) <= w + 5.0f);
+            }
+            float measureTextWidth(const std::string& t, float size, bool) override {
+                return static_cast<float>(t.size()) * size * 0.6f;
+            }
+        };
+        auto text = [&]() {
+            TextCtx c;
+            ui.paint(c);
+            std::string all;
+            for (const auto& i : c.items) all += i.t + " ";
+            return all;
+        };
+        const float cx = 240.0f * 1.5f, cy = 126.0f * 1.5f;
+        auto hover = [&]() {
+            ui.onMouseLeave();
+            ui.onMouseMove(cx, cy);
+            return text();
+        };
+        // (every explanation has to fit in the smallest LOG box)
+        CHECK(hover().find("only the script reads it.") != std::string::npos);
+        CHECK(text().find("[?] READ .ALS") != std::string::npos);
+        ui.setReadSetForTest(true, -1);  // a script from before this switch: it does read the set
+        CHECK(hover().find("can't switch this off. Run the installer.") != std::string::npos);
+        CHECK(text().find("[?] READ .ALS") != std::string::npos);
+        ui.setReadSetForTest(true, 1);
+        CHECK(hover().find("your saved set is read on this computer only") != std::string::npos);
+        CHECK(text().find("Click to turn it off.") != std::string::npos);
+        ui.setReadSetForTest(true, 0);
+        CHECK(hover().find("your saved set is never opened") != std::string::npos);
+        CHECK(text().find("Click to turn it on.") != std::string::npos);
+        CHECK(text().find("[ ] READ .ALS") != std::string::npos);
+
+        // A stand-in for the Remote Script answers until the click has gone there and back
+        bool scriptReads = true, sawOff = false;
+        auto serve = [&]() {
+            std::string req;
+            {
+                std::ifstream f(dir + sep + "req.json", std::ios::binary);
+                req.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            }
+            const size_t at = req.find("\"seq\":");
+            if (at == std::string::npos) return;
+            std::remove((dir + sep + "req.json").c_str());
+            if (req.find("set_read_set") != std::string::npos) {
+                sawOff = req.find("\"on\":false") != std::string::npos;
+                scriptReads = !sawOff;
+            }
+            std::ofstream out(dir + sep + "resp.json", std::ios::binary);
+            out << "{\"ok\":true,\"busy\":false,\"status\":\"s\",\"readSet\":" << (scriptReads ? "true" : "false")
+                << ",\"seq\":" << std::atoll(req.c_str() + at + 6) << "}";
+        };
+        auto waitFor = [&](const char* label) {
+            for (int i = 0; i < 1000; ++i) {
+                serve();
+                ui.tick();
+                if (text().find(label) != std::string::npos) return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            return false;
+        };
+        ui.setReadSetForTest(false, -1);
+        ui.start();
+        CHECK(waitFor("\xE2\x9C\x93 READ .ALS"));
+        CHECK(ui.onMouseDown(cx, cy));
+        CHECK(waitFor("[ ] READ .ALS"));
+        CHECK(sawOff);
+        ui.stop();
+        std::remove((dir + sep + "req.json").c_str());
+        std::remove((dir + sep + "resp.json").c_str());
+        setDir(prevStr);
     }
 }

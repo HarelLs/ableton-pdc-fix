@@ -17,3 +17,7 @@ Archived working snapshots of earlier `PDCFIX` releases.
 | **[`v0.3.0`](./v0.3.0/)** | Collapsible LOG/CHANNELS/DIFF UI panels, draggable scrollbar & smooth wheel scroll | Run `./scripts/install_mac.sh` or `.\scripts\install_win.ps1` inside `v0.3.0/`. |
 | **[`v0.3.1`](./v0.3.1/)** | Live NULL monitor on a delay-aligned timeline, ping pre-ring fix, UI scaling, clean editor setup | Run `./scripts/install_mac.sh` or `.\scripts\install_win.ps1` inside `v0.3.1/`. |
 | **[`v0.3.2`](./v0.3.2/)** | Version label next to the credits, listener version check, bundle Info.plist fix | Run `./scripts/install_mac.sh` or `.\scripts\install_win.ps1` inside `v0.3.2/`. |
+| **[`v0.4.0`](./v0.4.0/)** | MLS GCC-PHAT ping, stereo `NULL` / `DIFF`, latency hysteresis (draft release on GitHub) | Run `./scripts/install_mac.sh` or `.\scripts\install_win.ps1` inside `v0.4.0/`. |
+| **[`v0.4.1`](./v0.4.1/)** | Min / Max Latency, calibrated `DIFF` meters (not released) | Run `./scripts/install_mac.sh` or `.\scripts\install_win.ps1` inside `v0.4.1/`. |
+| **[`v0.4.2`](./v0.4.2/)** | `Phase Fix`, automation-aware `PING ALL` (not released) | Run `./scripts/install_mac.sh` or `.\scripts\install_win.ps1` inside `v0.4.2/`. |
+| **[`v0.4.3`](./v0.4.3/)** | Switched effects, wiring read from the saved set, silent pings (not released) | Run `./scripts/install_mac.sh` or `.\scripts\install_win.ps1` inside `v0.4.3/`. |

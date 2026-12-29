@@ -1,4 +1,4 @@
-# <img src="VST3_Plugin/resource/icon.png" width="36" align="absmiddle" alt="PDCFixer icon"> PDCFIX (`v0.4.3`) — HL-Plugins
+# <img src="VST3_Plugin/resource/icon.png" width="36" align="absmiddle" alt="PDCFixer icon"> PDCFIX (`v0.4.4`) — HL-Plugins
 
 Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live 11 & 12** (Intro, Standard & Suite, **macOS & Windows**) — a zero-JUCE C++17 VST3 bundle (`HL-Plugins`: **`PDCFixer Listener`** + **`PDCFixer Control`**) paired with an in-process **Python MIDI Remote Script** (`Remote_Script/PDCFixer`). Zero Max for Live dependency, zero admin privileges, zero open ports, zero Accessibility prompts.
 
@@ -19,7 +19,8 @@ Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live 11 & 12** (In
 | **`REMOVE ALL LISTENERS`** | Removes every `PDCFixer Listener` from the set and stops the background 2 s auto-solve loop. |
 | **`STOP`** | Cancels an in-progress `AUTO ADD` or `PING ALL` / sidechain probe operation immediately. |
 | **`LOG ◀`** | Collapses or expands the multi-line word-wrapped status log (`On / Miss / Max`, full unwrapped warnings/hover explanations for `MIN LATENCY` / `MAX LATENCY`, live `NULL` RMS difference, and live audio buffer-size notice — warns in orange below `256 smp`). |
-| **Channels Table** | Click any track row to jump to it in Live; click `Latency` to toggle `smp` ↔ `ms`. Badges: `PING` (measured), `LOM` (Live-reported), `VAR` (orange — bulk latency fixed, `LOG`/hover shows which frequency range is still late; **click `VAR`** to align every frequency with `Phase Fix`), `FIX` (blue — every frequency aligned; click to undo; dim — on, nothing to correct), `OLD` (orange — upgrade via `AUTO ADD`), `~` suffix (timing is fixed, but `NULL` / `DIFF` are approximate because of group FX or a reverb / delay return; hover to read why). |
+| **`READ .ALS`** | On by default. Lets PDCFIX read your saved set, on your computer only and without changing it, for what Live hides from scripts. Untick it and the file is never opened. See [Privacy](#privacy). |
+| **Channels Table** | Click any track row to jump to it in Live; click `Latency` to toggle `smp` ↔ `ms`. Badges: `PING` (measured), `LOM` (Live-reported), `VAR` (orange — bulk latency fixed, `LOG`/hover shows which frequency range is still late; **click `VAR`** to align every frequency with `Phase Fix`), `FIX` (blue — every frequency aligned; click to undo; dim — on, nothing to correct), `LONG` (orange — the track is later than Live knows by more than 2048 samples: **click it** if that is a slow plug-in, not an echo; blue — fixed, click to undo), `OLD` (orange — upgrade via `AUTO ADD`), `~` suffix (timing is fixed, but `NULL` / `DIFF` are approximate because of group FX, hidden latency inside a rack, or a reverb / delay return; hover to read why). |
 | **`✓ ORIG` / `✓ FIXED` / `✓ DIFF`** & **`METERING MODE`** | Toggle the three analyzer traces: **ORIG** (white — uncompensated Live mix `FIXED − NULL`), **FIXED** (blue — live compensated Master mix), and **DIFF** (orange — exact spectrum of the audible `NULL` residual), with a centered **`METERING MODE`** (`RMS` / `TP` / `LUFS`) selector underneath (`+12 dB` over-0 headroom) and a bottom-left live readout tracking `FIXED`, `DIFF` (when `DIFF`/`NULL` is selected or clicked), or `ORIG` (when bypassed or `FIXED == ORIG`). |
 
 ## Quick Install & Setup
@@ -49,7 +50,30 @@ Apple has not checked (notarized) this free plug-in. If a warning appears, click
 
 ## Privacy
 
-PDCFIX runs only on your computer. It needs no internet connection to run, collects nothing about you and sends nothing to anyone. The plug-in and the Remote Script talk through small files (track names, delays, mixer levels) in `~/Library/Caches/PDCFixer` (Windows: `%LOCALAPPDATA%\PDCFixer`), and the script writes status lines to Live's log.
+PDCFIX runs only on your computer. It needs no internet connection to run, collects nothing about you and sends nothing to anyone.
+
+### It reads your saved set, and you can switch that off
+
+Some of the fixes need things that Live doesn't show to scripts, but writes into the set file (`.als`). So the Remote Script reads the `.als` of the set that is open: after you open or save it, and during `PING ALL`. No other file of yours is opened.
+
+- **It never changes the file.** It is opened for reading only.
+- **Nothing leaves your computer.** What is found is used to set the delays, and is forgotten when Live is closed or another set is opened. The delays, and which track a sidechain listens to, are kept in the listeners' own settings in your set.
+- **Your clips are skipped.** The part of the file with the notes and audio clips is passed over, and the rest is only searched for what the table below lists. Your samples and other files are never opened.
+- **To switch it off, untick `READ .ALS`** in `PDCFixer Control`, at the right end of the `LOG` bar. The file is not touched from then on, in any set, also after a restart. Hover over the box to read what it does.
+
+| What is read | What for | With `READ .ALS` off |
+|---|---|---|
+| Sidechain source of each plug-in | Lines up hidden sidechains right after a set is opened | `PING ALL` finds most of them with its silent test |
+| Where inside a rack a sidechain listens | Puts the delay in the right chain | Goes by the names Live shows; chains with the same name can't be told apart |
+| Automation of filters, switches and macros | `PING ALL` measures where the effects are open | `PING ALL` moves the playhead through the stopped song to find that place, and puts it back |
+| Track Delays, pre-fader sends | Exact `NULL` / `DIFF` | `NULL` / `DIFF` treat them as 0 and post-fader |
+| Sends that are switched off | Knows which returns wait for each other | Every send between returns that is turned up counts as on |
+
+The code is short: [`setfile.py`](Remote_Script/PDCFixer/setfile.py) reads the file, [`settings.py`](Remote_Script/PDCFixer/settings.py) holds your choice, and nothing else may open it. A test checks that the file is never opened while the box is off.
+
+### Small files it writes
+
+The plug-in and the Remote Script talk through small files (track names, delays, mixer levels) in `~/Library/Caches/PDCFixer` (Windows: `%LOCALAPPDATA%\PDCFixer`), and the script writes status lines to Live's log. If you change `READ .ALS`, your choice is kept in `~/Library/Application Support/PDCFixer/settings.json` (Windows: `%APPDATA%\PDCFixer\settings.json`).
 
 ## How the Fix Works
 
@@ -57,18 +81,21 @@ Ableton Live compensates track *outputs* using only each plug-in's *declared* la
 
 1. **Unreported / misreported plug-in latency** — Live trusts `getLatencySamples()` blindly; hidden DSP/oversampling/lookahead latency stays late and smears bus phase.
    - **Fix (`PING ALL`)**: Every track's `Chain Start` sends a 512-sample broadband MLS burst (`-12 dBFS` flat spectrum) to `Chain End`. Zero-allocation regularized GCC-PHAT (`ping_correlator.h`) finds the exact integer sample lag through linear-phase pre-ringing, saturators, polarity-inverted chains, and quiet `-30 dB` paths, while a 4-band dispersion check (`120 Hz–14 kHz`) still compensates the bulk passband latency on minimum-phase/IIR chains and highlights the specific lagging frequency range (`VAR`) in `LOG`. Clicking `VAR` turns on **`Phase Fix`** for that track: the track is measured twice, and the measured phase becomes one short all-pass FIR (`phase_align.h`) that gives every frequency the same delay at an unchanged level (no crossover notches). It adds the latency shown before you click (typically 2–10 ms, reported to Live), is saved with the set, and is refused on chains that keep moving (phaser, chorus) or are too distorted to measure. An EQ's or filter's own phase shift is straightened too, so use it where phase against other tracks matters. Unreported latency (`measured − declared`) is reported to Live from the UI thread with settle/cooldown hysteresis so playback never glitches. Return tracks and time-based chains (delays/reverbs) keep Live's `LOM` latency.
+   - **Long hidden latency (`LONG`)**: up to 2048 samples are fixed by themselves. Something that arrives later could also be an echo or a 100% wet delay, so it is only shown, in orange, with its length. Click **`LONG`** if it is real latency (a linear-phase EQ in a large FFT mode, for example) and it is fixed, up to 32768 samples (0.74 s at 44.1 kHz). Click again to undo. It is saved with the set, a longer arrival than the one you confirmed is asked about again, and it is forgotten when a later `PING ALL` finds the latency gone.
    - **Effects that automation switches on and off**: latency a plug-in hides is gone while it is off, so the track would play early. `PING ALL` measures each on/off combination in the song (up to four), reports the longest to Live, and the `Chain End` holds the track back by the difference while a shorter one is active (a 5 ms crossfade, up to about 0.1 s after the switch). The results are saved with the set. Switched an effect by hand? Run `PING ALL` again. Tracks with `Phase Fix` on are not covered.
 2. **Uncompensated sidechains & tempo-synced duckers** — Live does not align a sidechain key with the main input of the device it feeds, and feeds plug-ins a song-position clock that ignores upstream track latency (so LFOTool, ShaperBox, Kickstart, VolumeShaper, or synced Auto Pan/Filter fire early by their upstream latency).
    - **Fix (Latency-Graph Solver + Sidechain Probe)**: The Remote Script models the full set (tracks, groups, returns/sends, monitored inputs, rack chains, `Audio To → device` routes) and solves exact integer sample pads every 2 s (even with the UI closed):
      - A **Sync Point** listener right before a sidechained/tempo-synced device delays the main input when the key is later, and in **`MAX LATENCY`** rounds upstream latency up to an exact whole bar (following live tempo/time-signature changes; Master stays in Min Latency).
      - The key track's **Chain End** delays `Post FX` / `Post Mixer` keys when the main signal is later.
      - **Parallel Sidechain Probe**: For VST/AU plug-ins whose sidechain key is picked in Live's hidden sidechain panel (Pro-C 3, Trackspacer, kHs Compactor), `PING ALL` runs a muted constant-weight coded burst probe (`1` warm-up + `6` coded + `1` control round for 12 tracks) to identify each hidden key automatically and persist it via `Listener ID` / `Probe Key`.
-     - *Not fixable (warned)*: `Pre FX` / rack-chain taps and feedback loops.
+     - **Routing from the saved set** (can be [switched off](#it-reads-your-saved-set-and-you-can-switch-that-off)): right after a set is opened or saved, the script reads its `.als` (read-only) for what Live doesn't show to scripts: the sidechain source of every plug-in, the exact chain inside nested racks a sidechain listens at, Track Delays and pre-fader sends. So hidden sidechains are lined up without a `PING ALL`; one you change later is found by `PING ALL` or the next save.
+     - **Inside racks**: chains inside an Instrument Rack or Drum Rack that have effects after their instrument get their own `Chain Start` + `Chain End` pair (when `ADD PRE-FX LISTENERS` is on), so `PING ALL` measures each chain's hidden latency and Live lines the chains up with each other as well as with the rest of the set (`NULL` is marked `~`). A key tapped in a rack chain (the kick of a Drum Rack) gets a listener at the end of that chain, which delays only what the sidechain hears. Compressors in parallel chains of a rack each get their own `Sync Point`.
+     - *Not fixable (warned, with the number of samples)*: `Pre FX` keys of a track that nothing plays into, a ducker behind latency on a return or the Main (Live makes those wait for the key's track too), a key from a return when there is latency behind the ducker or on the return, and feedback loops.
 3. **Live `NULL` Monitor & Matched `DIFF` Spectrum** — Both run on the **same audio pass** (zero bypass, zero loop capture, so free-running synths/LFOs cancel to exact `0.0f` / `-inf dB`).
-   - Every `Chain End` fixing unreported latency writes its 2×2 stereo-weighted residual (`M · (x(t) − x(t − unreported))`, tracking volume, stereo/split pan, mute/solo, groups, and A/B crossfader live via LOM listeners) into `PdcHub`'s lock-free 65536-frame timeline, shifted ahead by the exact PDC delay (`nullDelay`) Live adds between that track and Master.
+   - Every `Chain End` fixing unreported latency writes its 2×2 stereo-weighted residual (`M · (x(t) − x(t − unreported))`, tracking volume, stereo/split pan, mute/solo, groups, and A/B crossfader live via LOM listeners) into `PdcHub`'s lock-free 131072-frame timeline, shifted ahead by the exact PDC delay (`nullDelay`) Live adds between that track and Master.
    - `PDCFixer Control` drains the timeline on Master: **`NULL`** auditions that exact residual (64-sample click-free fade), and **`DIFF`** feeds both the live mix (`FIXED`) and the residual (`NULL`) into its 4096-pt analyzer so `ORIG = FIXED − NULL` and the orange **`DIFF`** curve matches what you hear in **`NULL`** bin-for-bin.
 
-> **Known gaps & planned edge-case fixes** (non-linear send/return mixes, effects on groups in `NULL`, Track Delay offsets, hidden latency above 2048 samples): see **[`ROADMAP.md`](ROADMAP.md)**.
+> **Known gaps & planned edge-case fixes** (non-linear send/return mixes, effects on groups in `NULL`, hidden latency above 32768 samples): see **[`ROADMAP.md`](ROADMAP.md)**.
 
 ## Codebase Layout
 
@@ -76,14 +103,14 @@ Ableton Live compensates track *outputs* using only each plug-in's *declared* la
 VST3_Plugin/
   src/
     pdc_entry.cpp         VST3 factory (HL-Plugins: Listener + Control)
-    core/                 pdc_hub, delay_line, ping_correlator, ping_pick, phase_align, switch_delay,
-                          sidechain_probe, ids, version
+    core/                 pdc_hub, delay_line, ping_correlator, ping_pick, long_ping, phase_align,
+                          switch_delay, sidechain_probe, ids, version
     listener/             PDCFixer Listener processor & controller
     master/               PDCFixer Control processor, controller, UI, spectrum/FFT, IPC client
     platform/             native Cocoa (macOS) & GDI+ (Windows) resizable views
   tests/{core,vst3}/      pdc_core_test & pdc_null_test (incl. simulated-host NULL/DIFF oracle)
 Remote_Script/PDCFixer/   Live 11/12 Control Surface package (constants, ipc, lom, params,
-                          timing, sidechain, layout, model, null_monitor, spots, setfile, switches,
+                          timing, sidechain, layout, model, null_monitor, spots, setfile, routes, switches,
                           surface and its parts: server, mixer_watch, auto_insert, pinging,
                           spot_search, probe)
 scripts/                  install_mac.sh, install_win.ps1, release.sh, verify_ab_export.py
@@ -105,11 +132,13 @@ All 32 stems of a 35-track production set (47.4 s, 112 kick hits, 6 sidechained 
 
 ### Five-Layer Verification Protocol
 
+**[`docs/TESTING.md`](docs/TESTING.md) explains every test**: what it does, what it proves and what it can't, how Live's own timing was measured, and which test signals `PING ALL` sends (you don't hear them: every `Chain End` stays silent until the effects have rung out).
+
 Run Layers 1, 2, and 4 together via CTest:
 ```bash
 cmake -S VST3_Plugin -B VST3_Plugin/build-mac -DCMAKE_BUILD_TYPE=Release
 cmake --build VST3_Plugin/build-mac --target PDCFixer pdc_core_test pdc_null_test
-ctest --test-dir VST3_Plugin/build-mac --output-on-failure
+ctest --test-dir VST3_Plugin/build-mac -j4 --output-on-failure
 ```
 
 1. **Core DSP, Hub & Probe Unit Tests (`pdc_core_test` — `VST3_Plugin/tests/core/test_core.cpp`)**
@@ -121,17 +150,20 @@ ctest --test-dir VST3_Plugin/build-mac --output-on-failure
    ./VST3_Plugin/build-mac/bin/Release/validator VST3_Plugin/build-mac/VST3/Release/PDCFixer.vst3
    ```
    - Validates bus arrangements, parameter normalization/string round-trips, thread safety, silence flags, state persistence, and view lifecycle for both plugins.
-4. **Remote Script Solver, Probe, Mixer & Null-Delay Suite (`Remote_Script/tests/test_remote_script.py`)**
+4. **Remote Script Solver, Probe, Mixer & Null-Delay Suite (`Remote_Script/tests/`, one file per topic)**
    ```bash
-   python3 -B Remote_Script/tests/test_remote_script.py
+   python3 -B -m unittest discover -s Remote_Script/tests
+   python3 -B Remote_Script/tests/test_solver.py    # or a single topic
    ```
    - Tests the integer pad solver across groups, racks, returns/sends, monitored inputs, `Audio To` routes, feedback rejection, `MAX LATENCY` scoping, constant-weight probe coding/decoding/re-testing/Cue-solo/Ext-Out safety, `nullDelay` calculation, listener version upgrades, portless IPC, and where `PING ALL` measures automated tracks (reading the saved `.als`, and the fallback when it is out of date), and hidden latency of effects that automation switches.
+   - `test_wiring.py` checks 400 random sets (groups, returns, racks in racks, every kind of tap) against an independent stand-in for Live's delay compensation: every sidechain is sample-exact or warned about with the right number.
 5. **End-to-End Ableton Live A/B Export Verifier ([`scripts/verify_ab_export.py`](scripts/verify_ab_export.py))**
    - Export a 16–32 bar section of **All Individual Tracks** (24-bit WAV, Normalize Off, No Dither) twice: once **`ON`** (`ab/on/`) and once **`BYPASS`** (`ab/bypass/`).
    ```bash
    pip install numpy scipy soundfile
    python3 scripts/verify_ab_export.py --self-test
    python3 scripts/verify_ab_export.py ab/on ab/bypass --key kick --ducked bass synth piano group
+   python3 scripts/verify_ab_export.py --pair recorded.wav export.wav freeze.wav
    ```
    - Uses FFT GCC-PHAT cross-correlation (sample-accurate lag + lag-aligned null residual), Hilbert-envelope median gain-reduction curves (`0.5 ms` dip onset timing), 31-band ISO 1/3-octave Welch PSD (`20 Hz–20 kHz`), and `< 120 Hz` zero-phase Butterworth RMS/peak checks. Lock free-running synth oscillator phase (`PHASE RAND = 0%`) when nulling bass stems.
 

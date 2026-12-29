@@ -6,7 +6,7 @@ import time
 from .constants import CONTROL_NAME
 from .lom import _is_pdc_master, _obj_key, _safe_str, _same
 from .params import _get_param_norm, _param_map
-from .setfile import SetReader
+from .settings import ReadingIsOff
 from .spots import (
     FILE_MAX_TICKS, FILE_READ_S, FILE_SPOT_COUNT, SPOT_LOOK_TICKS, SPOT_SETTLE_TICKS, FileSpots, TrackSpots, choose,
     ping_jobs, positions,
@@ -73,12 +73,15 @@ class SpotSearch(object):
         return True
 
     def _spot_begin(self, targets):
-        """targets: [(track name, Chain End, (kind, index, count) of the track, its devices, first and last index
-        between Start and End)]. True if there's something to search for."""
+        """targets: [(name, Chain End, (kind, index, count) of the track, chain devices, first and last index
+        between Start and End[, path, enclosing racks])]. True if there's something to search for."""
         song = self.song()
         found = []
-        for name, end, where, devs, first, last in targets:
-            ts = TrackSpots(devs, first, last)
+        for item in targets:
+            name, end, where, devs, first, last = item[:6]
+            path = item[6] if len(item) > 6 else ()
+            racks = item[7] if len(item) > 7 else ()
+            ts = TrackSpots(devs, first, last, path, racks)
             if ts.searchable:
                 found.append((name, end, ts, where))
         try:
@@ -113,11 +116,13 @@ class SpotSearch(object):
             return
         try:
             song = self.song()
+            if not self._settings.read_set:  # maybe switched off just now
+                raise ReadingIsOff("READ .ALS is off")
             if s["reader"] is None:
                 path = _safe_str(getattr(song, "file_path", "") or "")
                 if not path:
                     raise RuntimeError("the set was never saved")
-                s["reader"] = SetReader(path)
+                s["reader"] = self._settings.open_set(path)
             s["ticks"] += 1
             if s["ticks"] > FILE_MAX_TICKS:
                 raise RuntimeError("the set is too big")

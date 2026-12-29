@@ -3,20 +3,19 @@ from __future__ import absolute_import, division, unicode_literals
 
 import math
 
-from .constants import MAX_MATCH_COUNT, MAX_PING_UNREPORTED, TICK_S
-from .layout import _classify_listeners, _ping_eligible
-from .lom import _is_pdc_listener, _live_latency, _obj_key, _safe_str, _same, _sum_devices_latency
-from .params import _get_param_norm, _param_map, _param_samples, _phase_fix_on, _set_param_norm
+from .constants import MAX_LONG_UNREPORTED, TICK_S
+from .layout import _chain_muted, _chain_path, _ping_eligible, _plan_track
+from .lom import (
+    _is_pdc_listener, _listeners_inside, _live_latency, _obj_key, _safe_str, _same, _sum_devices_latency,
+)
+from .params import _get_param_norm, _match_count, _param_map, _phase_fix_on, _set_param_norm
 from .spots import SPOT_SETTLE_TICKS
+from .switches import _forget_long, _hidden
 
 RESULT_TICKS = 4       # how much longer than the ping itself to wait for its result
 UNWRAP_TICKS = 8       # Live rebuilds its delay compensation
 MAX_AHEAD_TICKS = 45
-
-
-def _match_count(end):
-    """Goes up when the Chain End has a result; -1: a listener too old to have it."""
-    return _param_samples(_param_map(end).get("matchCount"), MAX_MATCH_COUNT)
+RESUME_TICKS = 20      # the listeners stay silent until the effects have rung out; playing opens them at once
 
 
 class Pinging(object):
@@ -34,10 +33,15 @@ class Pinging(object):
     def _resume_playback_if_held(self):
         if not self._resume_playback or self._is_inserting or self._is_pinging:
             return
+        self.schedule_message(RESUME_TICKS, self._resume_playback_now)
+
+    def _resume_playback_now(self):
+        if not self._resume_playback or self._is_inserting or self._is_pinging:
+            return  # stopped, or the next measurement resumes it
         self._resume_playback = False
         try:
             song = self.song()
-            if song is not None:
+            if song is not None and not bool(getattr(song, "is_playing", False)):
                 song.start_playing()
         except Exception:
             pass
@@ -47,12 +51,17 @@ class Pinging(object):
         waits a bar or more, a ping would start seconds late (with the playhead somewhere else by then) and the
         rounds of the sidechain probe wouldn't line up. So nothing waits for a bar while measuring; the scan that
         ends the ping sets it again. Returns the ticks Live needs for that."""
-        wrapped = [p for e in (self._all_entries() if entries is None else entries)
-                   for p in [_param_map(d).get("mode") for d in list(getattr(e["track"], "devices", []) or [])
-                             if _is_pdc_listener(d)] if p is not None and _get_param_norm(p) >= 0.5]
-        for p in wrapped:
+        waiting = []
+        for e in self._all_entries() if entries is None else entries:
+            devs = list(getattr(e["track"], "devices", []) or [])
+            inside = [_param_map(d) for _ch, d in _listeners_inside(devs)]
+            waiting += [pm.get("mode") for pm in [_param_map(d) for d in devs if _is_pdc_listener(d)] + inside]
+            # A delay in one chain of a rack would pull the chains apart for the ping
+            waiting += [pm.get("alignDelay") for pm in inside]
+        waiting = [p for p in waiting if _get_param_norm(p) > 0.0]
+        for p in waiting:
             _set_param_norm(p, 0.0)
-        return UNWRAP_TICKS if wrapped else 0
+        return UNWRAP_TICKS if waiting else 0
 
     def _measure_ahead(self):
         """Ticks by which the latency that's left can delay a parameter (at worst: on the Main, behind a group)."""
@@ -87,27 +96,46 @@ class Pinging(object):
         ping_steps = []
         spot_targets = []
         skipped = 0
+        sr = self._sample_rate if self._sample_rate > 8000.0 else 48000.0
         for entry in entries:
             tr = entry["track"]
             if (not entry["isMaster"]) and bool(getattr(tr, "mute", False)):
                 continue
             devs = list(getattr(tr, "devices", []))
-            cls = _classify_listeners(devs, self._intended)
-            if cls["start"] is not None and not _ping_eligible(entry, devs, cls):
-                skipped += 1
-                continue
-            if cls["start"] is not None and cls["end"] is not None:
-                seg_lom = _sum_devices_latency(devs)
-                sr = self._sample_rate if self._sample_rate > 8000.0 else 48000.0
-                ping_sec = float(seg_lom + MAX_PING_UNREPORTED + 512) / sr + 0.5  # incl. the 50 ms wake-up before it
+            plan = _plan_track(devs, {}, self._intended)
+            cls = plan["cls"]
+            t_name = _safe_str(getattr(tr, "name", ""))
+            segments = []
+            if cls["start"] is not None:
+                if _ping_eligible(entry, devs, cls):
+                    segments.append((t_name, devs, cls, (), ()))
+                else:
+                    skipped += 1
+            for c in plan["chains"]:
+                c_cls = c["cls"]
+                if c_cls["start"] is None or _chain_muted(devs, c["steps"]):
+                    continue
+                if (not c["pingable"]) or _get_param_norm(_param_map(c_cls["start"]).get("role")) > 0.75:
+                    skipped += 1
+                    continue
+                path, racks = _chain_path(devs, c["steps"])
+                label = "%s (%s)" % (t_name, _safe_str(getattr(c["chain"], "name", "Chain")))
+                segments.append((label, c["devs"], c_cls, path, racks))
+            for label, seg_devs, seg_cls, path, racks in segments:
+                if seg_cls["end"] is None:
+                    continue
+                seg_lom = _sum_devices_latency(seg_devs)
+                # Only a ping that finds nothing takes this long. Incl. the 50 ms wake-up before it
+                ping_sec = float(seg_lom + MAX_LONG_UNREPORTED + 4 * 4096) / sr + 0.5
                 wait_ticks = max(6, min(45, int(math.ceil(ping_sec / TICK_S))))
                 # Phase Fix needs two pings that agree (a phaser or chorus never gives the same phase twice)
-                fix = _phase_fix_on(cls["end"])
-                ping_steps += [(cls["end"], wait_ticks, None, None)] * (2 if fix else 1)
+                fix = _phase_fix_on(seg_cls["end"])
+                ping_steps += [(seg_cls["end"], wait_ticks, None, None)] * (2 if fix else 1)
                 if not fix:  # Phase Fix fits one setting: the one at the playhead, which the user chose
-                    first, last = [next(i for i, d in enumerate(devs) if _same(d, x)) for x in (cls["start"], cls["end"])]
-                    spot_targets.append((_safe_str(getattr(tr, "name", "")), cls["end"], self._spot_where(entry), devs,
-                                         first + 1, last))
+                    first, last = [next(i for i, d in enumerate(seg_devs) if _same(d, x))
+                                   for x in (seg_cls["start"], seg_cls["end"])]
+                    spot_targets.append((label, seg_cls["end"], self._spot_where(entry), seg_devs, first + 1, last,
+                                         path, racks))
 
         if not ping_steps and only_track is not None:
             res = self._cmd_scan(mode=mode, bypass=bypass)
@@ -202,6 +230,8 @@ class Pinging(object):
             self.schedule_message(1, self._run_next_ping_step)
             return
         _set_param_norm(p_ping, 0.0, force=True)
+        if combo is None and arrived and _hidden(dev) is not None:
+            _forget_long(dev, _hidden(dev)[0])
         if combo is None or self._switches.record(self._ping_devices[0], arrived):  # else it is pinged once more
             self._ping_devices.pop(0)
         self._ping_stage = 0
@@ -215,7 +245,8 @@ class Pinging(object):
         if self._probed:
             # A probed plug-in needs a Sync Point in front of it: add it right away
             model = self._build_model(mode, relayout=False)
-            if any(_obj_key(d) in self._probed for n in model.nodes for d in n.plan["missing"]):
+            if any(_obj_key(d) in self._probed for n in model.nodes
+                   for d in n.plan["missing"] + [x for c in n.plan["chains"] for x in c["missing"]]):
                 res = self._cmd_auto_insert(with_start=False, mode=mode, bypass=bypass, auto_ping=False)
                 if res.get("busy"):
                     self._write_response(seq=max(0, self._last_seq), payload=res)
