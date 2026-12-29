@@ -39,7 +39,7 @@ plays audio (`PdcMasterController::pollPendingState`). Checked in Live 12.4.17: 
 
 **V-4 Automated effects — Partly.** Switching a device off keeps its latency in Live 12.4.17 (Limiter in a rack: `latency_in_samples`
 and the ping both stay at 131 smp), so on/off automation moves nothing in time for latency that is reported. `PING ALL` measures a track with automated
-effects where they are most open (`spots.py`); third-party filters whose type can't be read, and automation in Session
+effects where they are most open (`spots.py`, looked up in the saved `.als` by `setfile.py`); third-party filters whose type can't be read, and automation in Session
 clips, are not searched. Still open: a
 plug-in whose *hidden* latency goes away when it is off (measure both states, report the longer one, make up the
 difference in the Chain End), and `Phase Fix` on automated filters (only warned about).

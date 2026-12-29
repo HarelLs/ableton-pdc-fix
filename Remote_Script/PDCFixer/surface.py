@@ -7,7 +7,7 @@ import random
 import time
 
 from .constants import (
-    AUTO_SOLVE_INTERVAL_S, LISTENER_NAME, MAX_CHANNELS, MAX_DELAY_SAMPLES, MAX_LISTENER_ID,
+    AUTO_SOLVE_INTERVAL_S, CONTROL_NAME, LISTENER_NAME, MAX_CHANNELS, MAX_DELAY_SAMPLES, MAX_LISTENER_ID,
     MAX_MANUAL_LAT, MAX_PHASE_DELAY, MAX_PING_UNREPORTED, MAX_PROBE_MASK, MAX_PROBE_ROUNDS, POS_END,
     POS_START, POS_SYNC, PROBE_ROUND_S, ROLE_BYPASS, ROLE_END, ROLE_START, TICK_S, VERSION,
     VERSION_CODE, _POS_NORM, _STANDARD_RATES, _version_str,
@@ -30,7 +30,11 @@ from .sidechain import (
     _automated_device, _collect_ext_keys, _cycle_bars, _device_class, _is_synced_ducker, _output_bus, _probe_codes, _probe_decode, _probe_hidden_devices,
     _probe_pick_device, _reaches_ext_out, _routing_source, _tc_info,
 )
-from .spots import SPOT_LOOK_TICKS, SPOT_SETTLE_TICKS, TrackSpots, choose, positions
+from .setfile import SetReader
+from .spots import (
+    FILE_MAX_TICKS, FILE_READ_S, FILE_SPOT_COUNT, SPOT_LOOK_TICKS, SPOT_SETTLE_TICKS, FileSpots, TrackSpots, choose,
+    positions,
+)
 
 try:
     from _Framework.ControlSurface import ControlSurface
@@ -106,6 +110,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         # PING ALL looks for the spot in the song where automation lets a ping through (see spots.py).
         # _spot_home: (current_song_time, start_time) to put back while the playhead is away, else None
         self._spot_search = None
+        self._spot_checks = {}  # beat found in the saved set -> (search, [FileSpots]) to compare on arrival
         self._spot_home = None
         self._spot_beat = None
         self._spot_active = False  # this PING ALL searched: the Control's reports wait until all of it is done
@@ -396,6 +401,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         self._spot_restore()
         if self._spot_active:
             self._spot_active = False
+            self._spot_checks = {}
             self._spot_guard_until = time.time() + 1.0
 
     def _control_switches(self):
@@ -444,13 +450,14 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         return True
 
     def _spot_begin(self, targets):
-        """targets: [(track name, Chain End, devices between Start and End)]. True if a search was started."""
+        """targets: [(track name, Chain End, (kind, index, count) of the track, its devices, first and last index
+        between Start and End)]. True if there's something to search for."""
         song = self.song()
         found = []
-        for name, end, devs in targets:
-            ts = TrackSpots(devs)
+        for name, end, where, devs, first, last in targets:
+            ts = TrackSpots(devs, first, last)
             if ts.searchable:
-                found.append((name, end, ts))
+                found.append((name, end, ts, where))
         try:
             beats = positions(float(getattr(song, "last_event_time", 0.0) or 0.0)) if found else []
             float(song.current_song_time)
@@ -459,8 +466,99 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         if not beats:
             return False
         self._spot_active = True
+        self._spot_checks = {}
         self._spot_search = {"tracks": found, "beats": [None] + beats, "at": 0, "usable": [],
-                             "bypass": self._control_switches()[1]}
+                             "bypass": self._control_switches()[1], "last": float(song.last_event_time),
+                             "reader": None, "files": [], "ticks": 0}
+        return True
+
+    def _spot_where(self, entry):
+        """(kind, index, count) of a track, as SetReader.track wants it."""
+        song = self.song()
+        if entry["isMaster"]:
+            return "master", 0, 1
+        kind, tracks = ("return", song.return_tracks) if entry["isReturn"] else ("track", song.tracks)
+        tracks = list(tracks)
+        return kind, next(i for i, t in enumerate(tracks) if _same(t, entry["track"])), len(tracks)
+
+    def _spot_read(self, s):
+        """Looks the spots up in the saved set, a slice per call. Anything that isn't as expected: step through the
+        song instead."""
+        if s is not self._spot_search or not self._is_pinging:
+            if s["reader"] is not None:
+                s["reader"].close()
+            return
+        try:
+            song = self.song()
+            if s["reader"] is None:
+                path = _safe_str(getattr(song, "file_path", "") or "")
+                if not path:
+                    raise RuntimeError("the set was never saved")
+                s["reader"] = SetReader(path)
+            s["ticks"] += 1
+            if s["ticks"] > FILE_MAX_TICKS:
+                raise RuntimeError("the set is too big")
+            if not s["reader"].step(FILE_READ_S):
+                self.schedule_message(1, lambda: self._spot_read(s))
+                return
+            home = float(song.current_song_time)
+            beats = [home] + positions(s["last"], FILE_SPOT_COUNT)
+            if len(s["files"]) < len(s["tracks"]):  # one track per call
+                name, _end, ts, where = s["tracks"][len(s["files"])]
+                f = FileSpots(ts, s["reader"].track(*where))
+                if not f.agrees(home):
+                    raise RuntimeError("'%s' has changed since the last save" % name)
+                s["files"].append((f, f.scores(beats)))
+                self.schedule_message(1, lambda: self._spot_read(s))
+                return
+            usable = [True] * len(beats)
+            if s["bypass"] is not None:
+                byp = s["reader"].track("master", 0, 1).plugin_switch(CONTROL_NAME, "Bypass")
+                if byp is None:
+                    raise RuntimeError("PDCFixer Control isn't in the saved set")
+                usable = [i == 0 or byp(b) < 0.5 for i, b in enumerate(beats)]
+            picks = choose([sc for _f, sc in s["files"]], usable)
+            for (name, _end, ts, _where), i in zip(s["tracks"], picks):
+                if not i and ts.most_closed() < 0.5:  # hard to measure: make sure that nothing better was added since
+                    raise RuntimeError("no open spot for '%s' in the saved set" % name)
+            for (f, _sc), i in zip(s["files"], picks):
+                if i:
+                    self._spot_checks.setdefault(beats[i], (s, []))[1].append(f)
+            self._spot_share(s, picks, beats, "from the saved set")
+            self._spot_search = None
+            self._status = "Pinging %d channel(s)..." % len(self._ping_devices)
+            self.schedule_message(1, self._run_next_ping_step)
+        except Exception as exc:
+            self._log("ping: automation not read from the saved set (%s), stepping through the song" % _safe_str(exc))
+            if s["reader"] is not None:
+                s["reader"].close()
+            self._spot_checks = {}
+            self._spot_look(s)
+
+    def _spot_share(self, s, picks, beats, how):
+        beat_of = {}
+        for (name, end, _ts, _where), i in zip(s["tracks"], picks):
+            if i:
+                beat_of[_obj_key(end)] = beats[i]
+                self._log("ping: '%s' is automated, measured at beat %.1f (%s)" % (name, beats[i], how))
+        steps = [(d, w, beat_of.get(_obj_key(d))) for d, w, _b in self._ping_devices]
+        self._ping_devices = sorted(steps, key=lambda x: -1.0 if x[2] is None else x[2])
+
+    def _spot_differs(self, beat):
+        """At a spot from the saved set: if Live's values aren't what the file says, the tracks still to be pinged
+        are looked for by stepping through the song. True if that was started."""
+        s, files = self._spot_checks.pop(beat, (None, []))
+        if s is None or all(f.agrees(beat) for f in files):
+            return False
+        self._log("ping: beat %.1f isn't as in the saved set, stepping through the song" % beat)
+        self._spot_restore()
+        self._spot_checks = {}
+        self._ping_devices = [(d, w, None) for d, w, _b in self._ping_devices]
+        for _n, _e, ts, _where in s["tracks"]:
+            ts.reset()
+        s["at"], s["usable"] = 0, []
+        self._spot_search = s
+        self.schedule_message(SPOT_SETTLE_TICKS, lambda: self._spot_look(s))
         return True
 
     def _spot_look(self, s):
@@ -471,7 +569,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         try:
             if bool(getattr(self.song(), "is_playing", False)):  # the user pressed play: leave the playhead alone
                 raise RuntimeError("playback started")
-            for _name, _end, ts in s["tracks"]:
+            for _name, _end, ts, _where in s["tracks"]:
                 ts.look()
             # Under an automated BYPASS the listeners pass audio through: nothing can be measured there
             s["usable"].append(s["at"] == 0 or s["bypass"] is None or _get_param_norm(s["bypass"]) < 0.5)
@@ -480,14 +578,8 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 self._spot_move(s["beats"][s["at"]])
                 self.schedule_message(SPOT_LOOK_TICKS, lambda: self._spot_look(s))
                 return
-            picks = choose([ts.scores() for _n, _e, ts in s["tracks"]], s["usable"])
-            beat_of = {}
-            for (name, end, _ts), i in zip(s["tracks"], picks):
-                if i:
-                    beat_of[_obj_key(end)] = s["beats"][i]
-                    self._log("ping: '%s' is automated, measured at beat %.1f" % (name, s["beats"][i]))
-            steps = [(d, w, beat_of.get(_obj_key(d))) for d, w, _b in self._ping_devices]
-            self._ping_devices = sorted(steps, key=lambda x: -1.0 if x[2] is None else x[2])
+            picks = choose([ts.scores() for _n, _e, ts, _where in s["tracks"]], s["usable"])
+            self._spot_share(s, picks, s["beats"], "found by stepping through the song")
         except Exception as exc:
             self._log("ping: no search for the best spot: %s" % _safe_str(exc))
         self._spot_search = None
@@ -1276,7 +1368,8 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 ping_steps += [(cls["end"], wait_ticks, None)] * (2 if fix else 1)
                 if not fix:  # Phase Fix fits one setting: the one at the playhead, which the user chose
                     first, last = [next(i for i, d in enumerate(devs) if _same(d, x)) for x in (cls["start"], cls["end"])]
-                    spot_targets.append((_safe_str(getattr(tr, "name", "")), cls["end"], devs[first + 1:last]))
+                    spot_targets.append((_safe_str(getattr(tr, "name", "")), cls["end"], self._spot_where(entry), devs,
+                                         first + 1, last))
 
         if not ping_steps and only_track is not None:
             res = self._cmd_scan(mode=mode, bypass=bypass)
@@ -1315,7 +1408,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         if self._spot_begin(spot_targets):
             self._status += " Finding where automation leaves the effects open first."
             search = self._spot_search
-            self.schedule_message(drain_ticks, lambda: self._spot_look(search))
+            self.schedule_message(drain_ticks, lambda: self._spot_read(search))
         else:
             self.schedule_message(drain_ticks, self._run_next_ping_step)
         return {"ok": True, "busy": True, "status": self._status}
@@ -1342,6 +1435,8 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                     self._log("couldn't move the playhead: %s" % _safe_str(exc))
             self._spot_beat = beat
             self.schedule_message(SPOT_SETTLE_TICKS, self._run_next_ping_step)
+            return
+        if self._ping_stage == 0 and beat is not None and self._spot_differs(beat):
             return
         if self._ping_stage == 0:
             _set_param_norm(p_ping, 1.0, force=True)

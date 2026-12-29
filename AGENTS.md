@@ -12,7 +12,7 @@ Rules and platform constraints for any coding agent working in `ableton-pdc-fix`
   - `tests/core/` — SDK-free DSP/hub/probe tests (`pdc_core_test`).
   - `tests/vst3/` — host-level VST3 tests (`pdc_null_test`), including the simulated-host NULL/DIFF oracle (`test_null_oracle.cpp`).
 - `Remote_Script/PDCFixer/` — Ableton Live 11/12 Python 3 Control Surface package using portless per-user `0700` file IPC (`~/Library/Caches/PDCFixer/ipc` or `%LOCALAPPDATA%\PDCFixer\ipc`) and `Application.browser.load_item()` + `song.move_device()`:
-  - `__init__.py` (entry point), `constants.py`, `ipc.py`, `lom.py`, `params.py`, `timing.py`, `sidechain.py`, `layout.py`, `model.py`, `null_monitor.py`, `spots.py` (where in the song to ping automated tracks), `surface.py`.
+  - `__init__.py` (entry point), `constants.py`, `ipc.py`, `lom.py`, `params.py`, `timing.py`, `sidechain.py`, `layout.py`, `model.py`, `null_monitor.py`, `spots.py` (where in the song to ping automated tracks), `setfile.py` (reads automation lines from the saved `.als`, read-only), `surface.py`.
 - `VST3_Plugin/fonts/` — `JetBrainsMono-Medium.ttf` (`JetBrainsMono-OFL.txt`) auto-installed into per-user OS Fonts by build scripts.
 - `scripts/` — One-step build/install scripts for macOS (`install_mac.sh`) and Windows (`install_win.ps1`), plus the standalone A/B export verifier (`verify_ab_export.py`).
 - `ROADMAP.md` — Tracked PDC/NULL edge cases and planned fixes.

@@ -1,5 +1,6 @@
 # pyright: reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 # (mock objects get Live attributes assigned per test; self._surf is created in each test)
+import gzip
 import json
 import os
 import sys
@@ -9,7 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import PDCFixer  # noqa: E402
-from PDCFixer import constants, layout, null_monitor, params, sidechain, spots, timing  # noqa: E402
+from PDCFixer import constants, layout, null_monitor, params, setfile, sidechain, spots, timing  # noqa: E402
 
 LISTENER = constants.LISTENER_NAME
 
@@ -459,6 +460,122 @@ class BestSpotTests(SurfaceCase):
         surf = self._setup(("Keys", self._filter(lambda t: 0.9 if t > 100 else 0.05)))
         param(listeners(self.song.tracks[0])[-1], "Phase Fix").value = 1.0
         self.assertEqual(self._run(surf), {"Keys": 10.0})
+
+    # ---- spots looked up in the saved set ----
+    def _saved(self, *chains, **kw):
+        """Writes a set with these (devices xml, envelopes xml) tracks and points the song at it."""
+        path = os.path.join(self._tmp.name, "set.als")
+        ours = '<PluginDevice><PluginDesc><Vst3PluginInfo><Name Value="%s"/></Vst3PluginInfo></PluginDesc></PluginDevice>'
+        track = ('<AudioTrack><AutomationEnvelopes><Envelopes>%s</Envelopes></AutomationEnvelopes><DeviceChain>'
+                 '<MainSequencer><Clip><AutomationTarget Id="1"/></Clip></MainSequencer><DeviceChain><Devices>' +
+                 ours % LISTENER + '%s</Devices></DeviceChain></DeviceChain></AudioTrack>')
+        ctl = ('<PluginDevice><PluginDesc><Vst3PluginInfo><Name Value="PDCFixer Control"/></Vst3PluginInfo></PluginDesc>'
+               '<ParameterList><PluginFloatParameter><ParameterName Value="Bypass"/><ParameterValue>'
+               '<Manual Value="0"/><AutomationTarget Id="900"/></ParameterValue></PluginFloatParameter></ParameterList>'
+               '</PluginDevice>')
+        xml = '<Ableton><LiveSet><Tracks>%s<ReturnTrack/></Tracks>%s</LiveSet></Ableton>' % (
+            "".join(track % (env, dev) for dev, env in chains),
+            (track % (kw.get("master_env", ""), ctl)).replace("AudioTrack", "MainTrack"))
+        with gzip.open(path, "wb") as f:
+            f.write(xml.encode("utf-8"))
+        self.song.file_path = path
+        self.song.return_tracks = []
+
+    @staticmethod
+    def _env(target, *points, **kw):
+        return ('<AutomationEnvelope><EnvelopeTarget><PointeeId Value="%d"/></EnvelopeTarget><Automation><Events>%s'
+                '</Events></Automation></AutomationEnvelope>') % (target, "".join(
+                    '<%s Time="%s" Value="%s"/>' % (kw.get("tag", "FloatEvent"), t, v) for t, v in points))
+
+    ON = '<On><Manual Value="true"/><AutomationTarget Id="%d"/></On>'
+    FILTER = ('<AutoFilter>' + ON % 10 + '<FilterType><Manual Value="0"/></FilterType><Cutoff>%s<Manual Value="20"/>'
+              '<MidiControllerRange><Min Value="20"/><Max Value="135"/></MidiControllerRange>'
+              '<AutomationTarget Id="11"/></Cutoff></AutoFilter>')
+    LINE = ((-63072000, 20), (80, 20), (84, 135), (96, 135), (100, 20))  # open from 84 to 96
+
+    @staticmethod
+    def _line(t):
+        return 0.0 if t < 80 or t > 100 else min(1.0, (t - 80) / 4.0, (100 - t) / 4.0)
+
+    def _live_filter(self, curve):
+        d = self._filter(curve)
+        d.class_name = "AutoFilter"
+        return d
+
+    def _logged(self, surf):
+        log = []
+        surf.log_message = log.append
+        return log
+
+    def test_saved_set_gives_the_spot_without_stepping_through_the_song(self):
+        surf = self._setup(("Keys", self._live_filter(self._line)))
+        self._saved((self.FILTER % "", self._env(11, *self.LINE)))
+        at = self._run(surf)
+        self.assertAlmostEqual(at["Keys"], 90.0, delta=0.5)  # the middle of the open stretch
+        self.assertEqual(self.song.moves, [at["Keys"], 10.0])
+        self.assertEqual(self.song.start_time, 4.0)
+
+    def test_saved_set_is_not_trusted_when_it_is_out_of_date(self):
+        live = lambda t: 0.9 if t > 200 else 0.05  # noqa: E731
+        line = self._env(11, *self.LINE)
+        cases = {
+            "changed at the playhead": (self.FILTER % "", self._env(11, (0, 135), (80, 135), (81, 20))),
+            "changed at the spot": (self.FILTER % "", self._env(11, (0, 26), (80, 26), (84, 135), (96, 135), (100, 26))),
+            "automation added since": (self.FILTER % "", ""),
+            "opened since": (self.FILTER % "", self._env(11, (0, 25.75), (80, 25.75))),
+            "device added since": ((self.FILTER % "") * 2, line),
+            "another device": ((self.FILTER % "").replace("AutoFilter", "Reverb"), line),
+        }
+        for why, chain in cases.items():
+            surf = self._setup(("Keys", self._live_filter(live)))
+            log = self._logged(surf)
+            self._saved(chain)
+            at = self._run(surf)
+            self.assertGreater(at["Keys"], 200, why)
+            self.assertGreater(len(self.song.moves), 20, why)
+            self.assertTrue(any("stepping through the song" in x for x in log), why)
+            self.assertEqual(self.song.current_song_time, 10.0)
+            surf.disconnect()
+        for path in ("", os.path.join(self._tmp.name, "gone.als")):
+            surf = self._setup(("Keys", self._live_filter(live)))
+            self.song.file_path = path
+            self.assertGreater(self._run(surf)["Keys"], 200)
+            surf.disconnect()
+
+    def test_saved_bypass_automation_is_avoided(self):
+        surf = self._setup(("Keys", self._live_filter(lambda t: 1.0 if t > 60 else 0.0)))
+        ctl = [d for d in self.song.master_track.devices if d.name == "PDCFixer Control"][0]
+        ctl.parameters.append(AutoParam("Bypass", lambda: self.song, lambda t: 1.0 if 12 < t < 180 else 0.0))
+        self._saved((self.FILTER % "", self._env(11, (0, 20), (60, 20), (60, 135))),
+                    master_env=self._env(900, (0, 0), (12, 0), (12, 1), (180, 1), (180, 0)))
+        at = self._run(surf)
+        self.assertGreater(at["Keys"], 180)
+        self.assertEqual(len(self.song.moves), 2)
+
+    def test_saved_macro_moves_a_filter_inside_a_rack(self):
+        inner = self._live_filter(self._line)
+        inner.parameters[-1].automation_state = 0
+        rack = MockDevice("Rack", class_name="AudioEffectGroupDevice", chains=[MockChain("A", [inner])])
+        rack.parameters.append(AutoParam("Macro 1", lambda: self.song, self._line))
+        surf = self._setup(("R", rack))
+        key = '<KeyMidi><IsNote Value="false"/><Channel Value="16"/><NoteOrController Value="0"/></KeyMidi>'
+        self._saved(('<AudioEffectGroupDevice>' + self.ON % 20 + '<MacroControls.0><Manual Value="0"/>'
+                     '<AutomationTarget Id="21"/></MacroControls.0><Branches><AudioEffectBranch><DeviceChain><X><Devices>'
+                     + self.FILTER % key + '</Devices></X></DeviceChain></AudioEffectBranch></Branches>'
+                     '</AudioEffectGroupDevice>',
+                     self._env(21, (0, 0), (80, 0), (84, 127), (96, 127), (100, 0))))
+        self.assertAlmostEqual(self._run(surf)["R"], 90.0, delta=0.5)
+        self.assertEqual(len(self.song.moves), 2)
+
+    def test_reader_cuts_clips_across_chunks_and_reads_curves(self):
+        r = setfile.SetReader.__new__(setfile.SetReader)
+        r._buf, r._skip = b"", None
+        xml = b"<A><MainSequencer><x>1</x></MainSequencer><b/><MainSequencerX/><FreezeSequencer>y</FreezeSequencer>c</A>"
+        for n in (1, 3, 7, 200):
+            out = b"".join(p for i in list(range(0, len(xml), n)) + [len(xml)] for p in r._without_clips(xml[i:i + n]))
+            self.assertEqual(out, b"<A><b/><MainSequencerX/>c</A>", n)
+        self.assertAlmostEqual(setfile._bezier(0.5, 0.25, 0.25, 0.75, 0.75), 0.5, places=4)
+        self.assertLess(setfile._bezier(0.5, 0.65, 0.12, 0.88, 0.35), 0.25)
 
     def test_choose_shares_positions(self):
         # 1 is best for A and nearly for B; B alone would have taken 2
