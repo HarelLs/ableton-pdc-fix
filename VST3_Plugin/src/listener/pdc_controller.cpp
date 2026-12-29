@@ -93,6 +93,14 @@ Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown
     phaseParam->appendString(STR16("Off"));
     phaseParam->appendString(STR16("On"));
     parameters.addParameter(phaseParam);
+    // Neither is saved with the set: the Remote Script sets the first again, the second is an output.
+    // (Names without "ping", "align", "manual" or "measured": the script matches those by substring.)
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Switch Delay"), kParamSwitchDelay, STR16("smp"), 0.0, static_cast<double>(kMaxPingUnreported), 0.0,
+        kMaxPingUnreported));
+    parameters.addParameter(new Steinberg::Vst::RangeParameter(
+        STR16("Match Count"), kParamMatchCount, STR16(""), 0.0, static_cast<double>(kMaxMatchCount), 0.0,
+        kMaxMatchCount));
 
     return Steinberg::kResultOk;
 }

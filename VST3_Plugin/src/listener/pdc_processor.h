@@ -4,6 +4,7 @@
 #include "core/pdc_hub.h"
 #include "core/pdc_ids.h"
 #include "core/phase_align.h"
+#include "core/switch_delay.h"
 #include "core/ping_correlator.h"
 #include "core/sidechain_probe.h"
 #include "core/ping_pick.h"
@@ -37,6 +38,7 @@ public:
 
     // Test hook: true once process() reported a latency change the controller has not consumed yet.
     bool latencyChangePending() const { return mailbox_ && mailbox_->dirty.load(std::memory_order_acquire); }
+    int matchCount() const { return matchCount_; }  // for tests: pings that found a match
 
 private:
     void unregisterCurrentRole();
@@ -59,6 +61,7 @@ private:
     std::atomic<int> listenerId_{0};    // stable ID assigned by the Remote Script (persisted)
     std::atomic<int> probeKey_{0};      // Sync Point: Listener ID of its key track's Chain End (persisted)
     std::atomic<int> phaseFix_{0};      // Chain End: align every frequency of a VAR track (persisted)
+    std::atomic<int> switchDelay_{0};   // Chain End: hidden latency missing while an effect is off (samples)
 
     // This Chain End's own copy of its last ping (see ChannelSlot::measOwner)
     const uint32_t serial_;
@@ -111,6 +114,11 @@ private:
     bool phasePublishPending_ = false;
     PhaseState phaseFail_ = PhaseState::None;
     PhaseConvolver phaseConv_;
+    static_assert(SwitchDelay::kMaxDelay == kMaxPingUnreported);
+    SwitchDelay switchLine_;
+    uint64_t lastSwitchBlock_ = 0;
+    int matchCount_ = 0;
+    int lastPublishedMatch_ = -1;
     bool phaseWasOn_ = false;
     uint64_t lastPhaseBlock_ = 0;       // procBlock_ of the last block the convolver ran in
     int pingArmAt_ = -1;                // elapsed sample the current ping armed at, -1 = not armed

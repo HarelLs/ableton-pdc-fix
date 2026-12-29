@@ -4,6 +4,7 @@ MAX_CHANNELS = 128
 MAX_MANUAL_LAT = 240000
 MAX_DELAY_SAMPLES = 262143
 MAX_PING_UNREPORTED = 2048  # mirrors kMaxPingUnreported in pdc_ids.h
+MAX_MATCH_COUNT = 1000      # mirrors kMaxMatchCount in pdc_ids.h
 MAX_PHASE_DELAY = 1024      # mirrors PhaseFir::kMaxPre in phase_align.h (delay Phase Fix adds on a VAR track)
 AUTO_SOLVE_INTERVAL_S = 2.0
 MAX_NULL_DELAY = 49152      # mirrors PdcHub::kMaxNullDelay (live NULL timeline: 65536 - 16384 samples)
@@ -13,7 +14,7 @@ MAX_PROBE_ROUNDS = 16       # mirrors kMaxProbeRounds in pdc_ids.h (incl. the si
 MAX_PROBE_MASK = 65535
 MAX_LISTENER_ID = 65535
 
-VERSION = "0.4.2"           # mirrors PDCFIXER_VERSION_STR in pdc_version.h (bump both + CHANGELOG.md)
+VERSION = "0.4.3"           # mirrors PDCFIXER_VERSION_STR in pdc_version.h (bump both + CHANGELOG.md)
 MAX_VERSION_CODE = 999999   # mirrors kMaxVersionCode in pdc_version.h
 
 

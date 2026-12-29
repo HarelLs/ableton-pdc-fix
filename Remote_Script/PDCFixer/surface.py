@@ -33,8 +33,10 @@ from .sidechain import (
 from .setfile import SetReader
 from .spots import (
     FILE_MAX_TICKS, FILE_READ_S, FILE_SPOT_COUNT, SPOT_LOOK_TICKS, SPOT_SETTLE_TICKS, FileSpots, TrackSpots, choose,
-    positions,
+    ping_jobs, positions,
 )
+from .switches import SwitchTable
+
 
 try:
     from _Framework.ControlSurface import ControlSurface
@@ -116,6 +118,8 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         self._spot_active = False  # this PING ALL searched: the Control's reports wait until all of it is done
         self._spot_guard_until = 0.0
         self._spot_deferred = None
+        # Hidden latency of tracks whose effects are switched by automation (see switches.py)
+        self._switches = SwitchTable(self)
         self._last_model = None
         self._last_resp = {"ok": True, "seq": 0, "status": "Connected to Ableton Live. Ready.",
                            "maxLat": 0, "onCount": 0, "pingCount": 0, "missCount": 0, "busy": False, "rows": []}
@@ -137,6 +141,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         self._is_inserting = False
         self._is_pinging = False
         self._spot_restore()
+        self._switches.detach()
         self._detach_mixer_listeners()
         for p in (self._req_path, self._resp_path, self._gains_path):
             try:
@@ -508,7 +513,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 f = FileSpots(ts, s["reader"].track(*where))
                 if not f.agrees(home):
                     raise RuntimeError("'%s' has changed since the last save" % name)
-                s["files"].append((f, f.scores(beats)))
+                s["files"].append((f, f.rows(beats)))
                 self.schedule_message(1, lambda: self._spot_read(s))
                 return
             usable = [True] * len(beats)
@@ -517,14 +522,15 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 if byp is None:
                     raise RuntimeError("PDCFixer Control isn't in the saved set")
                 usable = [i == 0 or byp(b) < 0.5 for i, b in enumerate(beats)]
-            picks = choose([sc for _f, sc in s["files"]], usable)
-            for (name, _end, ts, _where), i in zip(s["tracks"], picks):
+            jobs = self._spot_jobs(s, [rows for _f, rows in s["files"]], usable)
+            for t, _moving, _combo, i in jobs:
+                name, _end, ts, _where = s["tracks"][t]
                 if not i and ts.most_closed() < 0.5:  # hard to measure: make sure that nothing better was added since
                     raise RuntimeError("no open spot for '%s' in the saved set" % name)
-            for (f, _sc), i in zip(s["files"], picks):
+            for t, _moving, _combo, i in jobs:
                 if i:
-                    self._spot_checks.setdefault(beats[i], (s, []))[1].append(f)
-            self._spot_share(s, picks, beats, "from the saved set")
+                    self._spot_checks.setdefault(beats[i], (s, []))[1].append(s["files"][t][0])
+            self._spot_share(s, jobs, beats, "from the saved set")
             self._spot_search = None
             self._status = "Pinging %d channel(s)..." % len(self._ping_devices)
             self.schedule_message(1, self._run_next_ping_step)
@@ -535,13 +541,29 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             self._spot_checks = {}
             self._spot_look(s)
 
-    def _spot_share(self, s, picks, beats, how):
-        beat_of = {}
-        for (name, end, _ts, _where), i in zip(s["tracks"], picks):
-            if i:
-                beat_of[_obj_key(end)] = beats[i]
-                self._log("ping: '%s' is automated, measured at beat %.1f (%s)" % (name, beats[i], how))
-        steps = [(d, w, beat_of.get(_obj_key(d))) for d, w, _b in self._ping_devices]
+    def _spot_jobs(self, s, rows, usable):
+        """[(number of the track in s, effects that are switched, their states or None, position number)]"""
+        jobs = []
+        for t, r in enumerate(rows):
+            pm = _param_map(s["tracks"][t][1])
+            moving, todo = ping_jobs(r, usable, "switchDelay" in pm and "matchCount" in pm)
+            jobs += [(t, moving, combo, scores) for combo, scores in todo]
+        return [(t, moving, combo, i) for (t, moving, combo, _sc), i in zip(jobs, choose([j[3] for j in jobs], usable))]
+
+    def _spot_share(self, s, jobs, beats, how):
+        """Turns the one ping planned for each of these tracks into its jobs, in the order of the song."""
+        todo = {}
+        for t, moving, combo, i in jobs:
+            name, end, ts, _where = s["tracks"][t]
+            beat = beats[i] if i else None
+            if combo is not None:
+                self._switches.expect(end, name, ts, moving)
+            if beat is not None:
+                self._log("ping: '%s' is automated, measured at beat %.1f (%s)" % (name, beat, how))
+            todo.setdefault(_obj_key(end), []).append((beat, combo))
+        steps = []
+        for d, w, b, combo in self._ping_devices:
+            steps += [(d, w, bb, cc) for bb, cc in todo.get(_obj_key(d), [(b, combo)])]
         self._ping_devices = sorted(steps, key=lambda x: -1.0 if x[2] is None else x[2])
 
     def _spot_differs(self, beat):
@@ -553,7 +575,11 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         self._log("ping: beat %.1f isn't as in the saved set, stepping through the song" % beat)
         self._spot_restore()
         self._spot_checks = {}
-        self._ping_devices = [(d, w, None) for d, w, _b in self._ping_devices]
+        left = []
+        for d, w, _b, combo in self._ping_devices:  # back to one ping for each track: it's shared out again
+            if combo is None or not any(_same(d, x[0]) for x in left):
+                left.append((d, w, None, None))
+        self._ping_devices = left
         for _n, _e, ts, _where in s["tracks"]:
             ts.reset()
         s["at"], s["usable"] = 0, []
@@ -578,8 +604,8 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 self._spot_move(s["beats"][s["at"]])
                 self.schedule_message(SPOT_LOOK_TICKS, lambda: self._spot_look(s))
                 return
-            picks = choose([ts.scores() for _n, _e, ts, _where in s["tracks"]], s["usable"])
-            self._spot_share(s, picks, s["beats"], "found by stepping through the song")
+            jobs = self._spot_jobs(s, [ts.rows() for _n, _e, ts, _where in s["tracks"]], s["usable"])
+            self._spot_share(s, jobs, s["beats"], "found by stepping through the song")
         except Exception as exc:
             self._log("ping: no search for the best spot: %s" % _safe_str(exc))
         self._spot_search = None
@@ -1022,6 +1048,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         self._last_model = model
         self._push_listener_params(model, bypass)
         self._sync_mixer_listeners(model)
+        self._switches.sync(model)
 
         rows = []
         on_count = 0
@@ -1365,7 +1392,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 wait_ticks = max(6, min(45, int(math.ceil(ping_sec / TICK_S))))
                 # Phase Fix needs two pings that agree (a phaser or chorus never gives the same phase twice)
                 fix = _phase_fix_on(cls["end"])
-                ping_steps += [(cls["end"], wait_ticks, None)] * (2 if fix else 1)
+                ping_steps += [(cls["end"], wait_ticks, None, None)] * (2 if fix else 1)
                 if not fix:  # Phase Fix fits one setting: the one at the playhead, which the user chose
                     first, last = [next(i for i, d in enumerate(devs) if _same(d, x)) for x in (cls["start"], cls["end"])]
                     spot_targets.append((_safe_str(getattr(tr, "name", "")), cls["end"], self._spot_where(entry), devs,
@@ -1392,6 +1419,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             self._status = "No Start+End pairs yet. Enable ADD PRE-FX LISTENERS + AUTO ADD."
             return {"ok": False, "error": self._status, "status": self._status}
 
+        self._switches.forget([d for d, _w, _b, _c in ping_steps])
         self._ping_devices = ping_steps
         self._ping_mode = mode
         self._ping_bypass = bypass
@@ -1417,6 +1445,11 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         if not self._is_pinging:
             return
         if not self._ping_devices:
+            again = self._switches.finish()
+            if again:
+                self._ping_devices = again
+                self.schedule_message(1, self._run_next_ping_step)
+                return
             if self._spot_restore():
                 self.schedule_message(SPOT_SETTLE_TICKS, self._run_next_ping_step)
                 return
@@ -1425,8 +1458,11 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             self._finish_ping()
             return
 
-        dev, wait_ticks, beat = self._ping_devices[0]
+        dev, wait_ticks, beat, combo = self._ping_devices[0]
         p_ping = _param_map(dev).get("ping")
+        if self._ping_stage == 0 and beat is None and self._spot_restore():  # a repeat, where the playhead was
+            self.schedule_message(SPOT_SETTLE_TICKS, self._run_next_ping_step)
+            return
         if self._ping_stage == 0 and beat is not None and beat != self._spot_beat:
             if not bool(getattr(self.song(), "is_playing", False)):
                 try:
@@ -1438,14 +1474,24 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             return
         if self._ping_stage == 0 and beat is not None and self._spot_differs(beat):
             return
+        if self._ping_stage == 2:  # the End has published its result by now
+            self._switches.record(self._ping_devices.pop(0))
+            self._ping_stage = 0
+            self.schedule_message(1, self._run_next_ping_step)
+            return
         if self._ping_stage == 0:
+            if combo is not None:
+                self._switches.before(dev)
             _set_param_norm(p_ping, 1.0, force=True)
             self._ping_stage = 1
             self.schedule_message(wait_ticks, self._run_next_ping_step)
         else:
             _set_param_norm(p_ping, 0.0, force=True)
-            self._ping_devices.pop(0)
-            self._ping_stage = 0
+            if combo is not None:
+                self._ping_stage = 2
+            else:
+                self._ping_devices.pop(0)
+                self._ping_stage = 0
             self.schedule_message(2, self._run_next_ping_step)
 
 
