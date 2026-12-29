@@ -151,6 +151,8 @@ class RequestServer(object):
                                            mode=int(req.get("mode", 0)), bypass=int(req.get("bypass", 0)))
         if cmd == "describe":
             return self._cmd_describe()
+        if cmd == "meters":
+            return self._cmd_meters()
         return {"ok": False, "error": "unknown cmd: " + cmd}
 
     def _describe_device(self, d):
@@ -182,6 +184,16 @@ class RequestServer(object):
         if inside:
             item["inside"] = inside
         return item
+
+    def _cmd_meters(self):
+        """Read-only diagnostics: every track's output meter (0..1, Live holds a peak for a second)."""
+        levels = []
+        for e in self._all_entries():
+            try:
+                levels.append([_safe_str(e["track"].name), round(float(e["track"].output_meter_level), 4)])
+            except Exception:
+                pass  # MIDI tracks have no audio meter
+        return {"ok": True, "levels": levels, "busy": bool(self._is_inserting or self._is_pinging)}
 
     def _cmd_describe(self):
         """Read-only diagnostics: every track's device chain with raw listener parameter values."""

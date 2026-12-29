@@ -2055,6 +2055,16 @@ class ReviewFixTests(SurfaceCase):
             surf.pump()
             self.assertEqual(song.is_playing, not stop)
 
+    def test_meters_can_be_read_during_a_ping(self):
+        a, b = MockTrack(1, "A", devices=[MockDevice("EQ")]), MockTrack(2, "MIDI")
+        a.output_meter_level = 0.25
+        surf = self.surface(MockSong([a, b]))
+        self.insert(with_start=True)
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        left = len(surf._scheduled)
+        res = self.rpc({"cmd": "meters"})
+        self.assertEqual((res["levels"], res["busy"], len(surf._scheduled)), ([["A", 0.25]], True, left))
+
     def test_second_ping_is_ignored_while_one_runs(self):
         self.surface(MockSong([MockTrack(1, "T", devices=[MockDevice("EQ")])]))
         self.scan()

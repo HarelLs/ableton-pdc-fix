@@ -19,7 +19,7 @@ In the order they should be done. Details are under the same name below.
 | **P1-1** | Do freeze, flatten and export use the same timing as playback? | Live, then maybe code |
 | **P1-3** | Track Delay is read from the saved set for `NULL`: does it also move what a sidechain hears? Do groups wait only for their own tracks? | Live |
 | **P0-2**, **P0-3** | Exact `NULL` through reverb / compressor returns and effects on groups (marked `~` today; timing itself is fixed) | A second copy of those effects: hard |
-| **P2-2** | Try listeners inside racks in Live; hidden latency inside instrument and drum racks | Live, then code |
+| **P2-2** | Hidden latency of plug-ins inside instrument and drum racks; `Pre FX` keys of a track that nothing plays into | Code, then Live |
 | **P2-3** | Split the Remote Script tests into one file per topic; Audio Unit build under Xcode | Code (good first issues) |
 | **R-3** | Notarize for macOS | Apple Developer Program (paid) |
 
@@ -125,7 +125,7 @@ large FFT mode), and `kUnrepHistSize = 4096` and `kMaxNullDelay` bound the NULL 
 allocated off the audio thread (the `DelayBufferService` pattern) and keep the Python and C++ mirrors in sync (see
 `AGENTS.md`). Test: oracle with 6000 and 20000 smp hidden latency. The limit is also what keeps an unrecognised 100% wet delay from being "compensated" away, so anything above it must be confirmed per track (like `Phase Fix`), never applied on its own.
 
-**P2-2 Pre FX keys and rack chains — Built, to be tried in Live.** `AUTO ADD LISTENERS` puts listeners into rack chains: at
+**P2-2 Pre FX keys and rack chains — Built; a kick inside a nested Drum Rack works in Live 12.4.17 (its chain is held 446 smp, 5 of 5 sidechains exact, the same in three pings).** `AUTO ADD LISTENERS` puts listeners into rack chains: at
 the end of a chain that a sidechain listens at, and in front of duckers that one `Sync Point` before the rack can't serve.
 The solver follows Live's rules as measured in 12.4 (top of `model.py`), and `test_wiring.py` checks it on random sets.
 What no delay can fix is warned about with the number of samples: `Pre FX` of a track that nothing plays into, a ducker

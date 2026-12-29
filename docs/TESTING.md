@@ -154,7 +154,7 @@ Method:
 
 By hand, on a copy of a set, for every change of what happens in Live:
 1. Quit Live, run `./scripts/install_mac.sh`, open the copy, click `AUTO ADD LISTENERS`, then `PING ALL`.
-2. It stays silent from the first ping until the status says it is done, also with reverbs and delays in the set.
+2. It stays silent from the first ping until the status says it is done, also with reverbs and delays in the set. To see that instead of hearing it, save the copy with the Main volume all the way down and read the tracks' meters with the script's `meters` request.
 3. The latencies are the known ones of the plug-ins, and a second `PING ALL` gives the same.
 4. `LOG` shows no warning that isn't explained by the set. Live's `Log.txt` has no `RemoteScriptError`.
 5. Play, and switch `BYPASS` on and off: ducking and drums stay tight with the fix on, without clicks.
