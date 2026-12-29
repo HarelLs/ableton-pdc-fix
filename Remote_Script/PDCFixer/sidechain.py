@@ -4,6 +4,7 @@ import itertools
 import re
 from fractions import Fraction
 
+from .constants import LISTENER_NAME
 from .lom import (
     _dev_name, _device_latency, _is_instrument_device, _is_pdc_listener, _is_pdc_master,
     _obj_key, _rack_chains, _safe_str, _same,
@@ -207,15 +208,55 @@ def _is_hidden_key_sidechain(dev):
     return False
 
 
-def _tc_info(dev, ext_keys):
-    """Time-critical info for one top-level device:
-    sc: [(source_track, tap, prefix_latency_inside_device)], synced: prefix or None, hidden: [names],
-    bars: longest LFO cycle of the synced devices."""
+def _plain_path(text):
+    """Live's name of a place inside racks, "Rack | Chain | Post FX". Unnamed chains are called after their devices:
+    ours don't count, so that adding a listener doesn't rename the place."""
+    ours = LISTENER_NAME.lower()
+    return " | ".join(x for x in [x.strip() for x in _safe_str(text).lower().split("|")] if x != ours)
+
+
+def _named_chains(devs, steps=(), path=""):
+    """(((rack key, chain number), ...), its path of names as Live shows it) of every chain in the racks here."""
+    for d in devs:
+        for k, ch in enumerate(_rack_chains(d)):
+            here = steps + ((_obj_key(d), k),)
+            name = "%s%s | %s" % (path, _dev_name(d), _safe_str(getattr(ch, "name", "")))
+            yield here, _plain_path(name)
+            for x in _named_chains(list(getattr(ch, "devices", []) or []), here, name + " | "):
+                yield x
+
+
+def _tap_place(track, tap, saved):
+    """(chain inside the racks of `track` that a sidechain listens at, is it certain); (None, _) when not found.
+    Live tells only names. saved: what the saved set says about them, see routes.py."""
+    plain = _plain_path(tap)
+    chains = list(_named_chains(list(getattr(track, "devices", []) or [])))
+    place = saved.get((_obj_key(track), plain), (None,))[0]
+    if any(steps == place for steps, _name in chains):  # else it was deleted since
+        return place, True
+    want = plain.rpartition(" | ")[0]
+    found = [c for c, name in chains if name == want] or [c for c, name in chains if name.endswith(" | " + want)]
+    return (found[0], len(found) == 1) if found else (None, False)
+
+
+def _tc_info(dev, ext_keys, known=None):
+    """Time-critical info for one device of a chain (racks: of everything in them):
+    sc: [(source_track, tap, latency in front of it inside the rack, the device it keys)], synced: prefix or None, hidden: [names],
+    bars: longest LFO cycle of the synced devices. known: device key -> info, filled as we go."""
+    if known is None:
+        known = {}
+    key = _obj_key(dev)
+    if key not in known:
+        known[key] = _find_tc_info(dev, ext_keys, known)
+    return known[key]
+
+
+def _find_tc_info(dev, ext_keys, known):
     info = {"sc": [], "synced": None, "hidden": [], "bars": 1}
     if _is_pdc_listener(dev) or _is_pdc_master(dev):
         return info
     for src, tap in _sidechain_sources(dev) + list(ext_keys.get(_obj_key(dev), [])):
-        info["sc"].append((src, tap, 0))
+        info["sc"].append((src, tap, 0, dev))
     if _is_synced_ducker(dev):
         info["synced"] = 0
         info["bars"] = _cycle_bars(dev)
@@ -223,9 +264,9 @@ def _tc_info(dev, ext_keys):
         for ch in _rack_chains(dev):
             prefix = 0
             for d in list(getattr(ch, "devices", []) or []):
-                sub = _tc_info(d, ext_keys)
-                for src, tap, p in sub["sc"]:
-                    info["sc"].append((src, tap, prefix + p))
+                sub = _tc_info(d, ext_keys, known)
+                for src, tap, p, by in sub["sc"]:
+                    info["sc"].append((src, tap, prefix + p, by))
                 if sub["synced"] is not None:
                     sp = prefix + sub["synced"]
                     info["synced"] = sp if info["synced"] is None else min(info["synced"], sp)
@@ -352,9 +393,9 @@ def _output_bus(track, master_track=None):
     return "master", None
 
 
-def _reaches_ext_out(track, returns, master_track=None):
+def _reaches_ext_out(track, returns, master_track=None, off=()):
     """True when any path from this track (its group, an 'Audio To' bus, an open send) leaves Live around the
-    Master, where a probe burst would be heard."""
+    Master, where a probe burst would be heard. off: (track key, send number) of the sends that are disabled."""
     todo = [track]
     seen = set()
     while todo:
@@ -371,7 +412,7 @@ def _reaches_ext_out(track, returns, master_track=None):
                 todo.append(nxt)
             sends = list(getattr(getattr(cur, "mixer_device", None), "sends", []) or [])
             for i, s in enumerate(sends):
-                if i < len(returns) and _get_param_norm(s) > 0.0:
+                if i < len(returns) and _get_param_norm(s) > 0.0 and (key, i) not in off:
                     todo.append(returns[i])
         except Exception:
             return True

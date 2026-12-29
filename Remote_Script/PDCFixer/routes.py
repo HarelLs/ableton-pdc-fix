@@ -1,6 +1,6 @@
 """What Live doesn't tell a script about the wiring of a set, read from the saved .als (read-only): the sidechain
 source of plug-ins and of Glue / Gate / Multiband / Auto Filter, the exact place inside a rack a sidechain listens
-at, Track Delays and pre-fader sends.
+at, Track Delays, and which sends are pre-fader or disabled.
 
 Right after a set is opened or saved the file is what is in Live, so that is when it is read, a slice at a time. What
 is changed later counts from the next save on; the sidechain probe of PING ALL finds a changed key before that.
@@ -15,7 +15,7 @@ from .constants import MAX_LISTENER_ID
 from .lom import _dev_name, _is_pdc_listener, _is_pdc_master, _obj_key, _rack_chains, _safe_str
 from .params import _param_map, _param_samples
 from .setfile import SetFileError, SetReader
-from .sidechain import _sidechain_sources
+from .sidechain import _plain_path, _sidechain_sources
 
 CHECK_S = 2.0         # how often to look whether the set was saved
 READ_S = 0.02         # per tick, on Live's main thread
@@ -51,6 +51,7 @@ class SavedRoutes(object):
         self._saved_taps = {}         # (key track, tap as shown) -> ([(rack key, chain number)], tap)
         self._saved_delays = {}       # track key -> (Track Delay, is it in samples)
         self._saved_pre = []          # per return track: is its send pre-fader
+        self._saved_sends = {}        # (track key, send number) -> is it enabled
 
     def _routes_close(self):
         if self._routes_job is not None and self._routes_job["reader"] is not None:
@@ -78,7 +79,7 @@ class SavedRoutes(object):
                     self._routes_clear()
             elif settled and seen != self._routes_file:
                 self._routes_job = {"reader": SetReader(path), "file": seen, "todo": None,
-                                    "found": ({}, {}, {}), "ids": None}
+                                    "found": ({}, {}, {}), "ids": None, "sends": {}}
         except Exception as exc:
             self._routes_give_up(exc)
 
@@ -102,6 +103,7 @@ class SavedRoutes(object):
         self._saved_keys, taps, self._saved_delays = job["found"]
         self._saved_taps = dict((k, v) for k, v in taps.items() if v is not None)
         self._saved_pre = reader.sends_pre()
+        self._saved_sends = job["sends"]
         for dk in self._saved_keys:  # newer than what a probe found before the save
             self._probed.pop(dk, None)
             self._probe_done.discard(dk)
@@ -123,6 +125,8 @@ class SavedRoutes(object):
         return out
 
     def _routes_track(self, saved, track, job):
+        for i, on in enumerate(saved.sends()):
+            job["sends"][(_obj_key(track), i)] = on
         delays = job["found"][2]
         delay = saved.delay()
         if delay[0]:
@@ -158,7 +162,7 @@ class SavedRoutes(object):
             if _obj_key(src) != _obj_key(source[0]) or "|" not in tap or (
                     tap.split("|")[-1].strip() != source[1].split("|")[-1].strip()):
                 continue
-            k = (_obj_key(src), tap.lower())
+            k = (_obj_key(src), _plain_path(tap))
             taps[k] = source[2] if taps.get(k, source[2]) == source[2] else None  # two chains of the same name
 
     @staticmethod
@@ -190,6 +194,10 @@ class SavedRoutes(object):
             devs = list(getattr(chains[chain_no], "devices", []) or [])
             last = _safe_str(getattr(chains[chain_no], "name", ""))
         return track, " | ".join(names + [last, tail]), (tuple(place), tail)
+
+    def _sends_off(self):
+        """(track key, send number) of every disabled send."""
+        return set(k for k, on in self._saved_sends.items() if not on)
 
     def _routes_apply(self, ext, ids):
         """Adds the saved sidechains to the keys the script knows (see _sidechain_keys)."""

@@ -5,7 +5,9 @@ import math
 
 from .constants import MAX_PING_UNREPORTED, TICK_S
 from .layout import _classify_listeners, _ping_eligible
-from .lom import _is_pdc_listener, _live_latency, _obj_key, _safe_str, _same, _sum_devices_latency
+from .lom import (
+    _is_pdc_listener, _listeners_inside, _live_latency, _obj_key, _safe_str, _same, _sum_devices_latency,
+)
 from .params import _get_param_norm, _match_count, _param_map, _phase_fix_on, _set_param_norm
 from .spots import SPOT_SETTLE_TICKS
 
@@ -42,12 +44,17 @@ class Pinging(object):
         waits a bar or more, a ping would start seconds late (with the playhead somewhere else by then) and the
         rounds of the sidechain probe wouldn't line up. So nothing waits for a bar while measuring; the scan that
         ends the ping sets it again. Returns the ticks Live needs for that."""
-        wrapped = [p for e in (self._all_entries() if entries is None else entries)
-                   for p in [_param_map(d).get("mode") for d in list(getattr(e["track"], "devices", []) or [])
-                             if _is_pdc_listener(d)] if p is not None and _get_param_norm(p) >= 0.5]
-        for p in wrapped:
+        waiting = []
+        for e in self._all_entries() if entries is None else entries:
+            devs = list(getattr(e["track"], "devices", []) or [])
+            inside = [_param_map(d) for _ch, d in _listeners_inside(devs)]
+            waiting += [pm.get("mode") for pm in [_param_map(d) for d in devs if _is_pdc_listener(d)] + inside]
+            # A delay in one chain of a rack would pull the chains apart for the ping
+            waiting += [pm.get("alignDelay") for pm in inside]
+        waiting = [p for p in waiting if _get_param_norm(p) > 0.0]
+        for p in waiting:
             _set_param_norm(p, 0.0)
-        return UNWRAP_TICKS if wrapped else 0
+        return UNWRAP_TICKS if waiting else 0
 
     def _measure_ahead(self):
         """Ticks by which the latency that's left can delay a parameter (at worst: on the Main, behind a group)."""
@@ -210,7 +217,8 @@ class Pinging(object):
         if self._probed:
             # A probed plug-in needs a Sync Point in front of it: add it right away
             model = self._build_model(mode, relayout=False)
-            if any(_obj_key(d) in self._probed for n in model.nodes for d in n.plan["missing"]):
+            if any(_obj_key(d) in self._probed for n in model.nodes
+                   for d in n.plan["missing"] + [x for c in n.plan["chains"] for x in c["missing"]]):
                 res = self._cmd_auto_insert(with_start=False, mode=mode, bypass=bypass, auto_ping=False)
                 if res.get("busy"):
                     self._write_response(seq=max(0, self._last_seq), payload=res)

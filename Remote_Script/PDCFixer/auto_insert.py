@@ -76,6 +76,7 @@ class AutoInsert(object):
             return {"ok": False, "error": self._status, "status": self._status}
 
         ext_keys, probe_ids = self._sidechain_keys(self._all_entries())
+        known, tapped = self._tapped_chains(self._all_entries(), ext_keys)
         entries = self._get_target_tracks(with_returns, with_master, skip_groups)
         steps = []
         end_total = 0
@@ -94,7 +95,7 @@ class AutoInsert(object):
             devs = list(getattr(tr, "devices", []))
             if (not entry["isMaster"]) and _is_midi_track_without_instrument(tr, devs, entry["isReturn"]):
                 continue
-            plan = _plan_track(devs, ext_keys, self._intended)
+            plan = _plan_track(devs, ext_keys, self._intended, known, tapped.get(_obj_key(tr), ()))
             cls = plan["cls"]
             if cls["end"] is None:
                 steps.append({"track": tr, "role": "end"})
@@ -105,6 +106,15 @@ class AutoInsert(object):
             for _d in plan["missing"]:
                 steps.append({"track": tr, "role": "sync"})
                 sync_total += 1
+            for c in plan["chains"]:
+                # In front of a ducker inside a rack, and behind everything in a chain that a sidechain listens at
+                for d in c["missing"] + ([None] if c["tapped"] and not c["spares"] else []):
+                    steps.append({"track": tr, "role": "sync", "chain": c["chain"], "before": d})
+                    sync_total += 1
+                for d in c["all"]:
+                    if _needs_upgrade(d):
+                        steps.append({"track": tr, "role": "sync", "chain": c["chain"], "before": d, "replace": d})
+                        upgrade_total += 1
             # Live restores a saved plug-in with the parameters it had when the set was saved, so older listeners
             # miss the ones added since (see _needs_upgrade): replace them (same role; the layout re-places them;
             # Listener ID and Probe Key carry over).
@@ -180,20 +190,44 @@ class AutoInsert(object):
                 pm = _param_map(added[-1])
                 _set_param_norm(pm.get("position"), _POS_NORM[pos], force=True)
                 _set_param_norm(pm.get("role"), ROLE_START if pos == POS_START else ROLE_END)
+                home = tr
+                if step.get("chain") is not None:
+                    home = step["chain"]
+                    self._move_into_chain(song, tr, added[-1], home, step["before"])
                 old = step.get("replace")
                 if old is not None:
                     self._carry_listener_state(old, added[-1])
-                    for i, x in enumerate(list(getattr(tr, "devices", []))):
+                    for i, x in enumerate(list(getattr(home, "devices", []))):
                         if _same(x, old):
-                            tr.delete_device(i)
+                            home.delete_device(i)
                             break
                     self._intended.pop(_obj_key(old), None)
-            _layout_track(song, tr, self._sidechain_keys(self._all_entries())[0], self._intended)
+            entries = self._all_entries()
+            ext_keys = self._sidechain_keys(entries)[0]
+            known, tapped = self._tapped_chains(entries, ext_keys)
+            _layout_track(song, tr, ext_keys, self._intended, known, tapped.get(_obj_key(tr), ()))
             self._status = "Inserting listeners (%d left)..." % len(self._insert_steps)
         except Exception as exc:
             self._status = "Insert error: %s" % _safe_str(exc)
 
         self.schedule_message(1, self._run_next_insert_step)
+
+    def _move_into_chain(self, song, track, listener, chain, before):
+        """Live's browser only adds to the track itself, so a listener for a chain in a rack is moved there."""
+        there = list(chain.devices)
+        at = next((i for i, d in enumerate(there) if before is not None and _same(d, before)), len(there))
+        try:
+            song.move_device(listener, chain, at)
+        except Exception as exc:
+            self._log("no listener in chain '%s' of '%s': %s" % (
+                _safe_str(getattr(chain, "name", "")), _safe_str(getattr(track, "name", "")), _safe_str(exc)))
+        if any(_same(d, listener) for d in list(chain.devices)):
+            return
+        for i, d in enumerate(list(track.devices)):  # it couldn't go there: don't leave it lying around
+            if _same(d, listener):
+                self._intended.pop(_obj_key(listener), None)
+                track.delete_device(i)
+                break
 
     def _finish_auto_insert(self):
         self._is_inserting = False

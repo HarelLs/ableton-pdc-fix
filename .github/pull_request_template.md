@@ -5,7 +5,7 @@
 
 ## How it was tested
 
-- [ ] `python3 -B Remote_Script/tests/test_remote_script.py` passes
+- [ ] `python3 -B Remote_Script/tests/test_remote_script.py` and `test_wiring.py` pass
 - [ ] `ctest` passes (only needed if `VST3_Plugin/` changed)
 - [ ] A new test fails without this change
 - [ ] Tried inside Ableton Live (version and system):

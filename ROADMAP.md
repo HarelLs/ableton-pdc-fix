@@ -17,9 +17,9 @@ In the order they should be done. Details are under the same name below.
 | **V-4** | Listen to the correction for switched effects inside Live once more; `Phase Fix` on automated filters | Live, then code |
 | **P2-1** | Hidden latency above 2048 samples, confirmed per track | Code |
 | **P1-1** | Do freeze, flatten and export use the same timing as playback? | Live, then maybe code |
-| **P1-3** | Track Delay is read from the saved set for `NULL`: does it also move what a sidechain hears? | Live |
+| **P1-3** | Track Delay is read from the saved set for `NULL`: does it also move what a sidechain hears? Do groups wait only for their own tracks? | Live |
 | **P0-2**, **P0-3** | Exact `NULL` through reverb / compressor returns and effects on groups (marked `~` today; timing itself is fixed) | A second copy of those effects: hard |
-| **P2-2** | Delay a key taken from inside a rack (a kick in a Drum Rack) with a listener in that chain; `Pre FX` keys | Code, then Live |
+| **P2-2** | Try listeners inside racks in Live; hidden latency inside instrument and drum racks | Live, then code |
 | **P2-3** | Split the Remote Script tests into one file per topic; Audio Unit build under Xcode | Code (good first issues) |
 | **R-3** | Notarize for macOS | Apple Developer Program (paid) |
 
@@ -42,7 +42,7 @@ In the order they should be done. Details are under the same name below.
 | Freeze / offline export latency | Unverified | P1-1 |
 | Track Delay, negative delay, External Instrument/Effect, Delay Compensation off | External & Delay Comp off warned; Track Delay read from the saved set | P1-3 |
 | Ping limits (2048 smp, history 4096, null delay about 1 s) | Limitation | P2-1 |
-| `Pre FX` keys, keys from inside racks | Known exactly and lined up when the ducked track is early; not when the key is early (warned) | P2-2 |
+| `Pre FX` keys, keys from inside racks | Lined up with a listener in the tapped chain (racks) or on a track in front (groups); other `Pre FX` keys only when the ducked track is early, else warned | P2-2 |
 
 ## Open from the v0.4.1 review
 
@@ -125,8 +125,14 @@ large FFT mode), and `kUnrepHistSize = 4096` and `kMaxNullDelay` bound the NULL 
 allocated off the audio thread (the `DelayBufferService` pattern) and keep the Python and C++ mirrors in sync (see
 `AGENTS.md`). Test: oracle with 6000 and 20000 smp hidden latency. The limit is also what keeps an unrecognised 100% wet delay from being "compensated" away, so anything above it must be confirmed per track (like `Phase Fix`), never applied on its own.
 
-**P2-2 Pre FX keys and rack chains.** Still unfixable by pads because the tap precedes any device that could delay it.
-Plan: probe inside racks by loading a listener into the chain, then align at the rack output.
+**P2-2 Pre FX keys and rack chains — Built, to be tried in Live.** `AUTO ADD LISTENERS` puts listeners into rack chains: at
+the end of a chain that a sidechain listens at, and in front of duckers that one `Sync Point` before the rack can't serve.
+The solver follows Live's rules as measured in 12.4 (top of `model.py`), and `test_wiring.py` checks it on random sets.
+What no delay can fix is warned about with the number of samples: `Pre FX` of a track that nothing plays into, a ducker
+behind latency on a return or the Main, a key from a return with latency behind the ducker. A way out of those would be
+a silent extra chain at the end of the key's track whose listener delays without telling Live, with the sidechain
+switched to that chain; it changes the user's routing, so only on request. Still open: hidden latency of plug-ins inside
+instrument and drum racks isn't measured, as no ping can go through an instrument (a `Chain Start` in the chain could).
 
 **P2-3 Engineering.**
 - `surface.py` is split by topic (server, mixer_watch, auto_insert, pinging, spot_search, probe). Still open: the tests

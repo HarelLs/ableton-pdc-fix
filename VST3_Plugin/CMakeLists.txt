@@ -162,5 +162,7 @@ if(PDCFIXER_BUILD_TESTS)
     if(Python3_Interpreter_FOUND)
         add_test(NAME remote_script
                  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/../Remote_Script/tests/test_remote_script.py)
+        add_test(NAME remote_script_wiring
+                 COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/../Remote_Script/tests/test_wiring.py)
     endif()
 endif()

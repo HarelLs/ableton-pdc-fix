@@ -13,6 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 Remote_Script/tests/test_remote_script.py
+      - run: python3 Remote_Script/tests/test_wiring.py
 
   build-macos:
     runs-on: macos-latest

@@ -255,9 +255,9 @@ def _group_has_nontransparent_devices(node):
     return False
 
 
-def _send_null_routes(node, returns, null_delays, master_track=None, pre=()):
+def _send_null_routes(node, returns, null_delays, master_track=None, pre=(), off=()):
     """P0-2: computes linear return send contributions ([delay, gLQ, gRQ, gLRQ, gRLQ], max 4)
-    and whether any active send targets a non-linear / time-based return track."""
+    and whether any active send targets a non-linear / time-based return track. off: see _reaches_ext_out."""
     if node.entry.get("isMaster") or not returns:
         return [], False
     try:
@@ -275,7 +275,7 @@ def _send_null_routes(node, returns, null_delays, master_track=None, pre=()):
         if idx >= len(returns):
             break
         ret_node = returns[idx]
-        if ret_node.key == node.key:
+        if ret_node.key == node.key or (node.key, idx) in off:
             continue
         sg = _send_linear_gain(send_p)
         if sg <= 0.0:

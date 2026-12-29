@@ -34,7 +34,7 @@ class SidechainProbe(object):
                 continue
             if cls["end"] is None:
                 continue
-            if not _reaches_ext_out(node.track, returns):  # anything heading to Ext. Out never bursts
+            if not _reaches_ext_out(node.track, returns, off=self._sends_off()):  # anything heading to Ext. Out never bursts
                 keys.append((node, cls["end"],
                              _param_samples(_param_map(cls["end"]).get("listenerId"), MAX_LISTENER_ID)))
             if cls["start"] is not None:
@@ -47,7 +47,7 @@ class SidechainProbe(object):
             self._probe_warnings = ["Sidechain probe skipped: Master needs an up-to-date End listener "
                                     "(AUTO ADD) so the test bursts never reach the speakers."]
             return False
-        if any(_param_map(d).get("probeRounds") is None for n in model.nodes for d in n.plan["cls"]["all"]):
+        if any(_param_map(d).get("probeRounds") is None for n in model.nodes for d in n.listeners()):
             self._probe_warnings = ["Sidechain probe needs v0.3.0 listeners: click AUTO ADD LISTENERS once to "
                                     "upgrade the older ones."]
             return False
@@ -186,7 +186,7 @@ class SidechainProbe(object):
             # A dip from a key this track already uses (Live's Compressor, Audio To) is that device's doing
             known = set()
             for d in node.devs:
-                for src, _tap, _prefix in _tc_info(d, ext_keys)["sc"]:  # racks included
+                for src, _tap, _prefix, _by in _tc_info(d, ext_keys)["sc"]:  # racks included
                     known.add(_obj_key(src))
             keys = [k for k in keys if pr["keys"][k][0].key not in known]
             if not keys:

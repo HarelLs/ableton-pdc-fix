@@ -20,6 +20,17 @@
 - When a plug-in with hidden latency sat in front of a compressor keyed from another track, the compressor ducked too early by that latency: only the whole chain was measured. `Sync Points` now measure the ping as well, so the key (or the track) is delayed by the right amount, and tempo-synced effects snap to the right place in the bar.
 - While automation has such a plug-in switched off, the track is held back at the first `Sync Point` behind it, so the compressor stays in time then too.
 
+### Sidechains line up wherever they are wired
+- The latency model now follows Live's own rules, measured sample by sample in Live 12.4:
+  - returns and the Main start as late as the slowest track of the whole set, also when it doesn't send there. Compressors on returns were off when a slower track didn't send to them;
+  - a return waits for every return with an enabled send to it. A disabled one (Live's default between returns) plays nothing even with its knob up; the saved set tells which is which;
+  - `Pre FX` on a track or chain with an instrument is heard behind the instrument, with its latency.
+- **Keys from inside a rack** (the kick of a Drum Rack): `AUTO ADD LISTENERS` puts a listener at the end of the chain the sidechain listens at. It delays only that chain, so such a key can now be lined up like any other.
+- **Compressors inside racks**: when one delay in front of the rack can't serve all of them, each gets its own `Sync Point` in its chain, also inside instrument and drum racks. Behind a plug-in it also measures that plug-in's hidden latency.
+- A key from another chain of the same rack or track (the kick of a kit ducking its bass) is lined up instead of being refused as feedback.
+- `Pre FX` of a group or bus is lined up by delaying a track that plays into it.
+- A compressor keyed from a return, or on a return behind latency, no longer makes the delays grow. It gets the closest delay possible and a warning with the samples that remain and what to do about them.
+
 ### `PING ALL` measures at the right moment
 - Live hands a plug-in its parameters later by all the latency in front of it. With `MAX LATENCY` on, a ping behind a `Sync Point` that waits for whole bars (and every ping on the Main) started seconds late, when the next track was already being measured or the playhead was elsewhere. Nothing waits for a bar any more while `PING ALL` and the sidechain probe measure; the wait is set again right after.
 - `PING ALL` now waits for each result to arrive instead of a fixed time: usually shorter, and longer where a chain needs it.

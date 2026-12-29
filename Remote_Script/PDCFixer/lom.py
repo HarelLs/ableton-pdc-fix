@@ -94,6 +94,16 @@ def _rack_chains(dev):
     return out
 
 
+def _listeners_inside(devs):
+    """[(chain, listener)] of our listeners inside the racks of a chain."""
+    out = []
+    for d in devs:
+        for ch in _rack_chains(d) if not _is_pdc_listener(d) else ():
+            inner = list(getattr(ch, "devices", []) or [])
+            out += [(ch, x) for x in inner if _is_pdc_listener(x)] + _listeners_inside(inner)
+    return out
+
+
 def _device_latency(dev):
     """LOM latency of one non-listener device (racks: slowest chain, as Live compensates chains)."""
     try:

@@ -166,6 +166,12 @@ class SavedTrack(object):
         return (_num(_child_value(self._el, "TrackDelay/Value", "0")),
                 _child_value(self._el, "TrackDelay/IsValueSampleBased") == "true")
 
+    def sends(self):
+        """Per send: is it enabled? Live plays nothing through the others, wherever their knob is. Those between return
+        tracks aren't until "Enable Send" is chosen."""
+        return [_child_value(s, "EnabledByUser", "true") == "true"
+                for s in self._el.findall("DeviceChain/Mixer/Sends/TrackSendHolder")]
+
     @staticmethod
     def sidechain(dev):
         """(routing target, "" when switched off) of a device's sidechain input; None when it has none."""

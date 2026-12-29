@@ -39,6 +39,9 @@ class MockChain:
         self.name = name
         self.devices = list(devices)
 
+    def delete_device(self, idx):
+        del self.devices[idx]
+
 
 class MockDevice:
     def __init__(self, name, dev_type=2, class_name="PluginDevice", latency=0,
@@ -165,8 +168,13 @@ class MockSong:
         self.is_playing = True
 
     def move_device(self, dev, target_track, pos):
-        cur = target_track.devices.index(dev)
-        target_track.devices.pop(cur)
+        cur = len(target_track.devices)
+        if dev in target_track.devices:
+            cur = target_track.devices.index(dev)
+            target_track.devices.pop(cur)
+        else:  # from a track into a chain of one of its racks
+            home = next(t for t in list(self.tracks) + list(self.return_tracks) + [self.master_track] if dev in t.devices)
+            home.devices.remove(dev)
         ins_pos = pos - 1 if cur < pos else pos
         ins_pos = max(0, min(len(target_track.devices), ins_pos))
         target_track.devices.insert(ins_pos, dev)
@@ -903,7 +911,7 @@ class RemoteScriptTests(SurfaceCase):
                                                      MockDevice("OTT", latency=300)], extra=[grp])
         bass.group_track = grp
         rack = MockDevice("Audio Effect Rack", class_name="AudioEffectGroupDevice", chains=[
-            MockChain("Duck", [MockDevice("EQ Eight", latency=100),
+            MockChain("Duck", [MockDevice("EQ Eight", class_name="Eq8", latency=100),
                                MockDevice("Compressor", class_name="CompressorDevice", sc_source=kick)]),
             MockChain("Dry", []),
         ])
@@ -1305,14 +1313,17 @@ class SavedRoutesTests(SurfaceCase):
             '<Branch Id="%d"><DeviceChain><AudioToAudioDeviceChain><Devices>%s</Devices></AudioToAudioDeviceChain>'
             '</DeviceChain></Branch>' % c for c in chains), tag)
 
-    def _save(self, song, chains, delays=(), pre=()):
+    def _save(self, song, chains, delays=(), pre=(), sends=()):
+        """sends: per return track, which of its sends are enabled"""
         path = os.path.join(self._tmp.name, "routes.als")
         track = ('<AudioTrack Id="%d"><TrackDelay><Value Value="%s"/><IsValueSampleBased Value="%s"/></TrackDelay>'
                  '<DeviceChain><DeviceChain><Devices>%s</Devices></DeviceChain></DeviceChain></AudioTrack>')
         delays = list(delays) + [(0, "false")] * len(chains)
         xml = '<Ableton><LiveSet><Tracks>%s%s</Tracks><MainTrack/><SendsPre>%s</SendsPre></LiveSet></Ableton>' % (
             "".join(track % ((50 + i,) + tuple(delays[i]) + (c,)) for i, c in enumerate(chains)),
-            "".join('<ReturnTrack Id="%d"/>' % (2 + i) for i in range(len(song.return_tracks))),
+            "".join('<ReturnTrack Id="%d"><DeviceChain><Mixer><Sends>%s</Sends></Mixer></DeviceChain></ReturnTrack>' % (
+                2 + i, "".join('<TrackSendHolder Id="%d"><EnabledByUser Value="%s"/></TrackSendHolder>' % x
+                               for x in enumerate(sends[i] if sends else ()))) for i in range(len(song.return_tracks))),
             "".join('<SendPreBool Id="0" Value="%s"/>' % p for p in pre))
         with gzip.open(path, "wb") as f:
             f.write(xml.encode("utf-8"))
@@ -1429,6 +1440,25 @@ class SavedRoutesTests(SurfaceCase):
         ka, kb = [sidechain._obj_key(t) for t in (a, b)]
         self.assertEqual((after[ka], after[kb]), (0, 100 + 24 - 30 + 10))
         self.assertEqual(surf._saved_pre, [True, False])
+
+    def test_disabled_send_between_returns_plays_nothing(self):
+        """Its knob can be up all the same, and Live's API shows only the knob."""
+        a, b = MockTrack(30, "A"), MockTrack(31, "B", devices=[MockDevice("Slow", latency=700)])
+        a.mixer_device.sends = [MockParam("A"), MockParam("B")]
+        b.mixer_device.sends = [MockParam("A", value=1.0), MockParam("B")]
+        song = MockSong([MockTrack(1, "T")])
+        song.return_tracks = [a, b]
+        surf = self.surface(song)
+        for sends, want in ((None, [31]), (("false", "false"), []), (("true", "false"), [31])):
+            if sends:
+                self._save(song, [""], sends=[("false", "false"), sends])
+                self._read(surf)
+            model = surf._build_model(0, relayout=False)
+            self.assertEqual(model.by_key[30].senders, want)
+            self.assertEqual(model.out(model.by_key[30]), 700 if want else 0)
+            self.assertEqual((31, 0) in surf._sends_off(), sends == ("false", "false"))
+        b.mixer_device.sends[0].value = 0.0  # Live waits for an enabled one anyway
+        self.assertEqual(surf._build_model(0, relayout=False).by_key[30].senders, [31])
 
     def test_armed_track_on_auto_hears_its_input(self):
         t = MockTrack(11, "T", devices=[])

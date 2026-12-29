@@ -2,8 +2,8 @@ from __future__ import absolute_import, division, unicode_literals
 
 from .constants import POS_START, POS_SYNC
 from .lom import (
-    _dev_name, _find_instrument_index, _is_pdc_listener, _obj_key, _rack_chains, _safe_str,
-    _same,
+    _dev_name, _device_latency, _find_instrument_index, _is_instrument_device, _is_pdc_listener, _obj_key,
+    _rack_chains, _safe_str, _same,
 )
 from .params import _listener_position
 from .sidechain import _is_time_critical, _tc_info
@@ -97,18 +97,61 @@ def _classify_listeners(devs, intended=None):
     return out
 
 
-def _plan_track(devs, ext_keys, intended=None):
-    cls = _classify_listeners(devs, intended)
-    non = [d for d in devs if not _is_pdc_listener(d)]
-    tcs = []
-    hidden = []
-    for d in non:
-        info = _tc_info(d, ext_keys)
-        hidden.extend(info["hidden"])
-        if _is_time_critical(d, info):
-            tcs.append((d, info))
+def _may_hide_latency(dev):
+    cls = _safe_str(getattr(dev, "class_name", "")).lower()
+    return "plugin" in cls or cls.startswith("mx") or any(
+        _may_hide_latency(d) for ch in _rack_chains(dev) for d in list(getattr(ch, "devices", []) or [])
+        if not _is_pdc_listener(d))
 
-    sync_keys = set(_obj_key(s) for s in cls["syncs"])
+
+def _critical_inside(rack, ext_keys, known, keyed_only, prefix=0, unsure=False):
+    """[(latency in front of it, needs its own Sync Point, info)] of the time-critical devices in a rack."""
+    out = []
+    for ch in _rack_chains(rack):
+        run, alone, listener = prefix, unsure, False
+        for d in list(getattr(ch, "devices", []) or []):
+            if _is_pdc_listener(d):
+                listener = True
+                continue
+            if getattr(d, "can_have_chains", False):
+                out += _critical_inside(d, ext_keys, known, keyed_only, run, alone)
+            else:
+                info = _tc_info(d, ext_keys, known)
+                if _is_time_critical(d, info) and (info["sc"] or not keyed_only):
+                    out.append((run, alone or listener, info))
+            run += _device_latency(d)
+            alone = alone or _may_hide_latency(d)
+            listener = False
+    return out
+
+
+def _critical_here(devs, ext_keys, known, keyed_only=False):
+    """[(device, info)] that want a Sync Point right in front of them in this very chain. A rack is one of them when
+    one Sync Point in front of it serves everything inside; otherwise the ones inside get their own (and also when
+    a plug-in in front of them may have latency that only a measurement right there finds). keyed_only: tempo-synced
+    devices in an instrument rack play with the instrument and are left alone."""
+    out = []
+    for d in devs:
+        if _is_pdc_listener(d):
+            continue
+        info = _tc_info(d, ext_keys, known)
+        if not getattr(d, "can_have_chains", False):
+            if _is_time_critical(d, info) and (info["sc"] or not keyed_only):
+                out.append((d, info))
+            continue
+        if _is_instrument_device(d):
+            continue  # nothing can be put in front of an instrument
+        inside = _critical_inside(d, ext_keys, known, keyed_only)
+        kinds = set((run, x["synced"] is None, tuple(sorted((_obj_key(src), tap) for src, tap, _p, _by in x["sc"])))
+                    for run, _alone, x in inside)
+        if len(kinds) == 1 and not any(alone for _run, alone, _x in inside):
+            out.append((d, dict(info, synced=None) if keyed_only else info))
+    return out
+
+
+def _give_sync_points(devs, tcs, syncs):
+    """(device key -> its Sync Point, Sync Points left over, devices without one)"""
+    sync_keys = set(_obj_key(s) for s in syncs)
     assign = {}
     used = set()
     for d, _info in tcs:
@@ -123,11 +166,45 @@ def _plan_track(devs, ext_keys, intended=None):
             if pk in sync_keys and pk not in used:
                 assign[_obj_key(d)] = prev
                 used.add(pk)
-    remaining = [s for s in cls["syncs"] if _obj_key(s) not in used]
+    remaining = [s for s in syncs if _obj_key(s) not in used]
     for d, _info in tcs:
         if _obj_key(d) not in assign and remaining:
             assign[_obj_key(d)] = remaining.pop(0)
-    missing = [d for d, _info in tcs if _obj_key(d) not in assign]
+    return assign, remaining, [d for d, _info in tcs if _obj_key(d) not in assign]
+
+
+def _plan_chains(devs, tcs, ext_keys, known, tapped, steps=(), keyed_only=False):
+    """The chains inside the racks here that have listeners or need some: Sync Points in front of what is
+    time-critical there, and one at the end of a chain that a sidechain listens at (tapped), which can delay just
+    what that sidechain hears."""
+    out = []
+    served = set(_obj_key(d) for d, _info in tcs)
+    for d in devs:
+        if _is_pdc_listener(d) or not getattr(d, "can_have_chains", False):
+            continue
+        alone = keyed_only or _is_instrument_device(d)
+        for k, ch in enumerate(_rack_chains(d)):
+            here = steps + ((_obj_key(d), k),)
+            inner = list(getattr(ch, "devices", []) or [])
+            want = [] if _obj_key(d) in served else _critical_here(inner, ext_keys, known, alone)
+            ours = [x for x in inner if _is_pdc_listener(x)]
+            if want or ours or here in tapped:
+                assign, spares, missing = _give_sync_points(inner, want, ours)
+                out.append({"chain": ch, "steps": here, "devs": inner, "tcs": want, "assign": assign, "all": ours,
+                            "spares": spares, "missing": missing, "tapped": here in tapped})
+            if _obj_key(d) in served:
+                want = [(x, None) for x in inner]  # one Sync Point in front of it all: nothing in here needs its own
+            out += _plan_chains(inner, want, ext_keys, known, tapped, here, alone)
+    return out
+
+
+def _plan_track(devs, ext_keys, intended=None, known=None, tapped=()):
+    known = {} if known is None else known
+    cls = _classify_listeners(devs, intended)
+    non = [d for d in devs if not _is_pdc_listener(d)]
+    hidden = [name for d in non for name in _tc_info(d, ext_keys, known)["hidden"]]
+    tcs = _critical_here(non, ext_keys, known)
+    assign, remaining, missing = _give_sync_points(devs, tcs, cls["syncs"])
     return {
         "cls": cls,
         "non": non,
@@ -136,6 +213,7 @@ def _plan_track(devs, ext_keys, intended=None):
         "spares": remaining,
         "missing": missing,
         "hidden": hidden,
+        "chains": _plan_chains(non, tcs, ext_keys, known, tapped),
     }
 
 
@@ -162,31 +240,36 @@ def _desired_order(plan):
     return desired
 
 
-def _apply_order(song, track, desired):
+def _apply_order(song, container, desired):
     for i, d in enumerate(desired):
-        cur = list(getattr(track, "devices", []))
+        cur = list(getattr(container, "devices", []))
         if i < len(cur) and _same(cur[i], d):
             continue
         try:
-            song.move_device(d, track, i)
+            song.move_device(d, container, i)
         except Exception:
             return False
     return True
 
 
-def _layout_track(song, track, ext_keys=None, intended=None):
-    """Moves this track's listeners to [Instrument][Start] ... [Sync][Device] ... [End]."""
+def _layout_track(song, track, ext_keys=None, intended=None, known=None, tapped=()):
+    """Moves this track's listeners to [Instrument][Start] ... [Sync][Device] ... [End], and those inside its racks
+    in front of their devices or to the end of their chains."""
     try:
         devs = list(getattr(track, "devices", []))
-        if not any(_is_pdc_listener(d) for d in devs):
-            return
-        plan = _plan_track(devs, ext_keys or {}, intended)
-        desired = _desired_order(plan)
-        if len(desired) != len(devs):
-            return
-        if all(_same(a, b) for a, b in zip(desired, devs)):
-            return
-        _apply_order(song, track, desired)
+        plan = _plan_track(devs, ext_keys or {}, intended, known, tapped)
+        orders = [(track, devs, _desired_order(plan))] if plan["cls"]["all"] else []
+        for c in plan["chains"]:
+            if c["all"]:
+                desired = []
+                for d in c["devs"]:
+                    if not _is_pdc_listener(d):
+                        s = c["assign"].get(_obj_key(d))
+                        desired += [d] if s is None else [s, d]
+                orders.append((c["chain"], c["devs"], desired + c["spares"]))
+        for container, now, desired in orders:
+            if len(desired) == len(now) and not all(_same(a, b) for a, b in zip(desired, now)):
+                _apply_order(song, container, desired)
     except Exception:
         pass
 

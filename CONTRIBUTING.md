@@ -33,6 +33,7 @@ One topic per branch. Delete the branch once it is merged.
    ```bash
    # Remote Script only: no build needed
    python3 -B Remote_Script/tests/test_remote_script.py
+   python3 -B Remote_Script/tests/test_wiring.py
 
    # Everything (macOS; on Windows: VST3_Plugin/scripts/build_win.ps1)
    cmake -S VST3_Plugin -B VST3_Plugin/build-mac -DCMAKE_BUILD_TYPE=Release

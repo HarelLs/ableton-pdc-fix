@@ -19,7 +19,9 @@ from .null_monitor import _effective_mix_matrix, _group_has_nontransparent_devic
 from .params import (
     _get_param_norm, _listener_version, _param_map, _param_samples, _phase_fix_on, _set_param_norm, _set_samples,
 )
-from .sidechain import _automated_device, _collect_ext_keys, _hears_its_input, _output_bus, _routing_source
+from .sidechain import (
+    _automated_device, _collect_ext_keys, _hears_its_input, _output_bus, _routing_source, _tap_place, _tc_info,
+)
 from .switches import SwitchTable
 from .auto_insert import AutoInsert
 from .mixer_watch import MixerWatch
@@ -303,7 +305,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         old = 0
         other = set()
         for node in model.nodes:
-            for d in node.plan["cls"]["all"]:
+            for d in node.listeners():
                 code = _listener_version(d)
                 if code == 0:
                     old += 1
@@ -389,6 +391,19 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                     ids[dk] = lid
         return ext, ids
 
+    def _tapped_chains(self, entries, ext_keys):
+        """(device key -> _tc_info of every device, track key -> the chains in its racks a sidechain listens at)"""
+        known = {}
+        tapped = {}
+        for e in entries:
+            for d in list(getattr(e["track"], "devices", []) or []):
+                _tc_info(d, ext_keys, known)
+        for src, tap in set((src, tap) for info in known.values() for src, tap, _p, _by in info["sc"] if "|" in tap):
+            steps, certain = _tap_place(src, tap, self._saved_taps)
+            if certain and "pre" not in tap.split("|")[-1].lower():  # Pre FX is heard before our listener
+                tapped.setdefault(_obj_key(src), set()).add(steps)
+        return known, tapped
+
     def _track_delays(self):
         """Track key -> Track Delay in samples, as last saved."""
         sr = self._sample_rate if self._sample_rate > 8000.0 else 48000.0
@@ -400,18 +415,15 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         if not self._is_inserting:
             self._ensure_listener_ids(entries)
         ext_keys, probe_ids = self._sidechain_keys(entries)
+        known, tapped = self._tapped_chains(entries, ext_keys)
 
         nodes = []
         for i, entry in enumerate(entries):
             ch = MAX_CHANNELS if entry["isMaster"] else min(i + 1, MAX_CHANNELS - 1)
             if relayout and (not self._is_inserting):
-                _layout_track(song, entry["track"], ext_keys, self._intended)
+                _layout_track(song, entry["track"], ext_keys, self._intended, known, tapped.get(_obj_key(entry["track"]), ()))
             node = _Node(entry, ch)
-            node.plan = _plan_track(node.devs, ext_keys, self._intended)
-            for t, (tc_dev, _info) in enumerate(node.plan["tcs"]):
-                lst = node.plan["assign"].get(_obj_key(tc_dev))
-                if lst is not None:
-                    node.sync_tc[_obj_key(lst)] = t
+            node.plan = _plan_track(node.devs, ext_keys, self._intended, known, tapped.get(node.key, ()))
             node.pingable = _ping_eligible(entry, node.devs, node.plan["cls"])
             end = node.plan["cls"]["end"]
             if end is not None and node.plan["cls"]["start"] is not None and node.pingable:
@@ -432,7 +444,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                         node.ping_rejected = meas - manual
                 else:
                     self._settled_unrep.pop(node.key, None)
-                for d in node.plan["cls"]["all"]:
+                for d in node.listeners():
                     if not _same(d, end) and not _same(d, node.plan["cls"]["start"]):
                         node.sync_raw[_obj_key(d)] = _param_samples(_param_map(d).get("measuredLat"), MAX_MANUAL_LAT)
             nodes.append(node)
@@ -461,9 +473,11 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             if n.entry["isMaster"]:
                 continue
             try:
+                # Live tells only the knob. A return waits for another one with an enabled send to it at any knob.
                 sends = list(getattr(getattr(n.track, "mixer_device", None), "sends", []) or [])
                 for idx, s in enumerate(sends):
-                    if idx < len(returns) and returns[idx].key != n.key and _get_param_norm(s) > 0.0:
+                    if idx < len(returns) and returns[idx].key != n.key and self._saved_sends.get((n.key, idx), True) and (
+                            _get_param_norm(s) > 0.0 or (n.entry["isReturn"] and (n.key, idx) in self._saved_sends)):
                         returns[idx].senders.append(n.key)
             except Exception:
                 pass
@@ -481,9 +495,9 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
 
         tempo, num, den = self._song_timing()
         delay_comp = getattr(song, "delay_compensation", True) if song is not None else True
-        model = LatencyModel(nodes, mode, tempo, self._sample_rate_guess(nodes), num, den, delay_comp=delay_comp)
+        model = LatencyModel(nodes, mode, tempo, self._sample_rate_guess(nodes), num, den, delay_comp=delay_comp,
+                             saved_taps=self._saved_taps)
         model.probe_ids = probe_ids
-        model.tap_places = self._saved_taps
         model.track_delays = self._track_delays()
         model.solve()
         # Remember every listener's identity (also prunes deleted devices); _push_listener_params then
@@ -494,7 +508,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
     def _push_listener_params(self, model, bypass):
         for node in model.nodes:
             ch_norm = float(node.channel - 1) / float(MAX_CHANNELS - 1)
-            for d in node.plan["cls"]["all"]:
+            for d in node.listeners():
                 lp = model.listener_params.get(_obj_key(d))
                 if lp is None:
                     continue
@@ -515,7 +529,9 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                 if lp["pos"] != POS_START:
                     _set_samples(pm.get("manualLat"), lp["manual"], MAX_MANUAL_LAT)
                     _set_samples(pm.get("preLat"), lp["pre"], MAX_MANUAL_LAT)
-                    _set_samples(pm.get("alignDelay"), lp["align"], MAX_DELAY_SAMPLES)
+                    # (inside a rack Live would hold back the other chains, but not the ping)
+                    hold = 0 if self._is_pinging and lp.get("inside") else lp["align"]
+                    _set_samples(pm.get("alignDelay"), hold, MAX_DELAY_SAMPLES)
                 if "probeKey" in lp:
                     _set_samples(pm.get("probeKey"), lp["probeKey"], MAX_LISTENER_ID)
                 _set_param_norm(pm.get("role"), role)
@@ -571,7 +587,8 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             gain_lrq = int(round(g_lr * 10000.0))
             gain_rlq = int(round(g_rl * 10000.0))
             gain_q = int(round(0.5 * (gain_lq + gain_rq)))
-            send_routes, nonlinear_send = _send_null_routes(node, returns, null_delays, master_track, self._saved_pre)
+            send_routes, nonlinear_send = _send_null_routes(node, returns, null_delays, master_track, self._saved_pre,
+                                                            self._sends_off())
             group_nontransparent = _group_has_nontransparent_devices(node)
             child_unrep = any(
                 model.by_key.get(ck) is not None and model.by_key[ck].unreported > 0
@@ -585,7 +602,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                 extra_warnings.append("'%s' sends to a non-linear/time-based return (send path not nulled)." % raw_name)
             if node.unreported > 0 and group_nontransparent and not e["isGroup"]:
                 extra_warnings.append("NULL on '%s' is approximate (group track holds audio FX)." % raw_name)
-            codes = [_listener_version(d) for d in cls["all"]]
+            codes = [_listener_version(d) for d in node.listeners()]
             row = {"trackId": node.key, "name": t_name, "type": status, "samples": own,
                    "ch": int(node.channel), "gainQ": gain_q, "gainLQ": gain_lq, "gainRQ": gain_rq,
                    "gainLRQ": gain_lrq, "gainRLQ": gain_rlq, "nullDelay": null_delays.get(node.key, 0),

@@ -64,7 +64,8 @@ Ableton Live compensates track *outputs* using only each plug-in's *declared* la
      - The key track's **Chain End** delays `Post FX` / `Post Mixer` keys when the main signal is later.
      - **Parallel Sidechain Probe**: For VST/AU plug-ins whose sidechain key is picked in Live's hidden sidechain panel (Pro-C 3, Trackspacer, kHs Compactor), `PING ALL` runs a muted constant-weight coded burst probe (`1` warm-up + `6` coded + `1` control round for 12 tracks) to identify each hidden key automatically and persist it via `Listener ID` / `Probe Key`.
      - **Routing from the saved set**: right after a set is opened or saved, the script reads its `.als` (read-only) for what Live doesn't show to scripts: the sidechain source of every plug-in, the exact chain inside nested racks a sidechain listens at, Track Delays and pre-fader sends. So hidden sidechains are lined up without a `PING ALL`; one you change later is found by `PING ALL` or the next save.
-     - *Not fixable (warned)*: `Pre FX` / rack-chain taps and feedback loops.
+     - **Inside racks**: a key tapped in a rack chain (the kick of a Drum Rack) gets a listener at the end of that chain, which delays only what the sidechain hears. Compressors in parallel chains of a rack each get their own `Sync Point`.
+     - *Not fixable (warned, with the number of samples)*: `Pre FX` keys of a track that nothing plays into, a ducker behind latency on a return or the Main (Live makes those wait for the key's track too), a key from a return when there is latency behind the ducker or on the return, and feedback loops.
 3. **Live `NULL` Monitor & Matched `DIFF` Spectrum** — Both run on the **same audio pass** (zero bypass, zero loop capture, so free-running synths/LFOs cancel to exact `0.0f` / `-inf dB`).
    - Every `Chain End` fixing unreported latency writes its 2×2 stereo-weighted residual (`M · (x(t) − x(t − unreported))`, tracking volume, stereo/split pan, mute/solo, groups, and A/B crossfader live via LOM listeners) into `PdcHub`'s lock-free 65536-frame timeline, shifted ahead by the exact PDC delay (`nullDelay`) Live adds between that track and Master.
    - `PDCFixer Control` drains the timeline on Master: **`NULL`** auditions that exact residual (64-sample click-free fade), and **`DIFF`** feeds both the live mix (`FIXED`) and the residual (`NULL`) into its 4096-pt analyzer so `ORIG = FIXED − NULL` and the orange **`DIFF`** curve matches what you hear in **`NULL`** bin-for-bin.
@@ -125,8 +126,10 @@ ctest --test-dir VST3_Plugin/build-mac --output-on-failure
 4. **Remote Script Solver, Probe, Mixer & Null-Delay Suite (`Remote_Script/tests/test_remote_script.py`)**
    ```bash
    python3 -B Remote_Script/tests/test_remote_script.py
+   python3 -B Remote_Script/tests/test_wiring.py
    ```
    - Tests the integer pad solver across groups, racks, returns/sends, monitored inputs, `Audio To` routes, feedback rejection, `MAX LATENCY` scoping, constant-weight probe coding/decoding/re-testing/Cue-solo/Ext-Out safety, `nullDelay` calculation, listener version upgrades, portless IPC, and where `PING ALL` measures automated tracks (reading the saved `.als`, and the fallback when it is out of date), and hidden latency of effects that automation switches.
+   - `test_wiring.py` checks 400 random sets (groups, returns, racks in racks, every kind of tap) against an independent stand-in for Live's delay compensation: every sidechain is sample-exact or warned about with the right number.
 5. **End-to-End Ableton Live A/B Export Verifier ([`scripts/verify_ab_export.py`](scripts/verify_ab_export.py))**
    - Export a 16–32 bar section of **All Individual Tracks** (24-bit WAV, Normalize Off, No Dither) twice: once **`ON`** (`ab/on/`) and once **`BYPASS`** (`ab/bypass/`).
    ```bash
