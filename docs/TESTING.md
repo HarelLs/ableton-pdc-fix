@@ -70,7 +70,7 @@ Proves the maths. Says nothing about how a host calls it.
 | `test_state_latency.cpp` | Settings from every older version still load. Many quick latency changes reach Live as one |
 | `test_live_null.cpp` | `NULL` is the exact difference between corrected and uncorrected mix, and stays safe with broken input (not-a-number, huge values) or a missing Control |
 | `test_null_oracle.cpp` | A small host written only for this test mixes random tracks with random latencies, pans and block sizes (1 to 20000 samples), once with and once without the fix. The plug-in's `NULL` and `DIFF` have to match its result within 5e-7 |
-| `test_master_ui.cpp` | The Control window: layout at every size, the analyzer, meters, version check, saved settings |
+| `test_master_ui.cpp` | The Control window: layout at every size, the analyzer, meters, version check, saved settings, and `READ .ALS`: its explanations, and a click that goes to a stand-in for the script and back |
 
 Proves the plug-in keeps its promises to a host that follows the rules. Live has rules of its own: see 7.
 
@@ -101,6 +101,7 @@ python3 -B Remote_Script/tests/test_solver.py              # one topic
 | `PING ALL` | Order, waiting for each result, repeated and missed pings, automated effects, restoring the playhead, and starting playback again only after the effects have rung out | `test_automation.py`, `test_solver.py` |
 | Sidechain probe | Finds the key behind a hidden sidechain with every number of tracks, repeats unclear answers, never uses a track that reaches `Ext. Out` | `test_probe.py` |
 | Saved set | Reads automation, sidechains, Track Delays and sends from an `.als`, and ignores a file that doesn't match the open set | `test_automation.py`, `test_routes.py` |
+| `READ .ALS` | Switched off, no `.als` is opened or even looked at, by the reader, `PING ALL` or after a restart; a file being read is closed at once; a choice that can't be read counts as off | `test_routes.py`, `test_automation.py` |
 | `NULL` data | Volume, pan, mute, solo, crossfader and sends as sent to the listeners | `test_null.py` |
 
 ## 5. Wiring tests

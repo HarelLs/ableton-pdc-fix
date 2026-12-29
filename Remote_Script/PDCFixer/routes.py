@@ -14,7 +14,7 @@ import time
 from .constants import MAX_LISTENER_ID
 from .lom import _dev_name, _is_pdc_listener, _is_pdc_master, _obj_key, _rack_chains, _safe_str
 from .params import _param_map, _param_samples
-from .setfile import SetFileError, SetReader
+from .setfile import SetFileError
 from .sidechain import _plain_path, _sidechain_sources
 
 CHECK_S = 2.0         # how often to look whether the set was saved
@@ -60,7 +60,7 @@ class SavedRoutes(object):
 
     def _routes_poll(self):
         """Called about ten times a second."""
-        if self._is_inserting or self._is_pinging:
+        if self._is_inserting or self._is_pinging or not self._settings.read_set:
             return
         try:
             if self._routes_job is not None:
@@ -78,7 +78,7 @@ class SavedRoutes(object):
                     self._routes_file = None
                     self._routes_clear()
             elif settled and seen != self._routes_file:
-                self._routes_job = {"reader": SetReader(path), "file": seen, "todo": None,
+                self._routes_job = {"reader": self._settings.open_set(path), "file": seen, "todo": None,
                                     "found": ({}, {}, {}), "ids": None, "sends": {}}
         except Exception as exc:
             self._routes_give_up(exc)

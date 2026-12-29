@@ -32,6 +32,7 @@
 #   null_monitor.py  mixer gain + per-track delay data for the live NULL monitor
 #   spots.py         where in the song automation leaves a track's effects open
 #   setfile.py       automation lines from the saved .als (read-only)
+#   settings.py      the user's choice whether the saved .als may be read
 #   routes.py        wiring Live does not show to scripts, from the saved .als (read-only)
 #   switches.py      hidden latency of effects that automation switches on and off
 #   surface.py       the Control Surface: state, solve loop, listener parameters; its other methods are in

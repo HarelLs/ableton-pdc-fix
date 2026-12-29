@@ -18,6 +18,7 @@ class RequestServer(object):
     def _write_response(self, seq, payload):
         out = dict(payload)
         out.setdefault("version", VERSION)
+        out["readSet"] = self._settings.read_set
         out["seq"] = int(seq)
         out["ts"] = int(time.time() * 1000)
         self._last_resp = out
@@ -149,6 +150,9 @@ class RequestServer(object):
         if cmd == "set_phase_fix":
             return self._cmd_set_phase_fix(int(req.get("track_id", 0)), bool(req.get("on", False)),
                                            mode=int(req.get("mode", 0)), bypass=int(req.get("bypass", 0)))
+        if cmd == "set_read_set":
+            return self._cmd_set_read_set(req.get("on") is True, mode=int(req.get("mode", 0)),
+                                          bypass=int(req.get("bypass", 0)))
         if cmd == "describe":
             return self._cmd_describe()
         if cmd == "meters":

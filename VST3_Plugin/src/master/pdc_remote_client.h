@@ -45,6 +45,7 @@ struct RemoteSnapshot {
     int missCount = 0;
     std::string status = "Connecting to PDCFixer Remote Script...";
     std::string scriptVersion;  // the Remote Script's VERSION ("" until it answers)
+    int readSet = -1;           // READ .ALS: 1 = the script may read the saved set, 0 = it may not, -1 = it didn't say
     std::vector<TrackLatencyRow> rows;
 };
 
@@ -68,6 +69,7 @@ public:
     void requestSetBypass(int bypass, int mode);
     void requestSelectTrack(int64_t trackId);
     void requestPhaseFix(int64_t trackId, bool on, int mode, int bypass);
+    void requestReadSet(bool on, int mode, int bypass);
 
     void setDesiredState(int mode, int bypass);
     // One request without the worker thread and without waiting for the reply (no window open). It carries a

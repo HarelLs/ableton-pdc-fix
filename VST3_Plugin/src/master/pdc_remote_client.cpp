@@ -590,6 +590,14 @@ void RemoteBridgeClient::requestPhaseFix(int64_t trackId, bool on, int mode, int
     enqueueCommand(os.str(), true);
 }
 
+void RemoteBridgeClient::requestReadSet(bool on, int mode, int bypass) {
+    setDesiredState(mode, bypass);
+    std::ostringstream os;
+    os << "{\"cmd\":\"set_read_set\",\"on\":" << (on ? "true" : "false") << ",\"mode\":" << mode
+       << ",\"bypass\":" << bypass << "}";
+    enqueueCommand(os.str(), true);
+}
+
 RemoteSnapshot RemoteBridgeClient::snapshot() const {
     std::lock_guard<std::mutex> lock(stateMu_);
     return snap_;
@@ -738,6 +746,7 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
     std::string statusVal;
     bool hasVersion = false;
     std::string versionVal;
+    int readSet = -1;
     int64_t tsMs = 0;
     std::vector<TrackLatencyRow> rows;
 
@@ -782,6 +791,9 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
             }
         } else if (key == "status") {
             hasStatus = parseStringOrSkip(line, i, statusVal);
+        } else if (key == "readSet") {
+            bool b = false;
+            if (parseBoolOrSkip(line, i, b)) readSet = b ? 1 : 0;
         } else if (key == "version") {
             hasVersion = parseStringOrSkip(line, i, versionVal);
         } else if (key == "rows") {
@@ -827,6 +839,7 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
     if (hasMiss) snap_.missCount = missCnt;
     if (hasStatus) snap_.status = statusVal;
     if (hasVersion) snap_.scriptVersion = versionVal;
+    snap_.readSet = readSet;
     if (hasRows) {
         auto& hub = PdcHub::instance();
         for (const auto& r : rows) {
