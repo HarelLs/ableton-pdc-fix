@@ -2,9 +2,9 @@ name: Build & Test PDCFixer (macOS & Windows)
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, develop ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, develop ]
   workflow_dispatch:
 
 jobs:

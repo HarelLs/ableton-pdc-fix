@@ -1,12 +1,15 @@
 name: Update plugins page
 
 # Publishing a release rebuilds the web preview from that version's UI code and pushes it to the
-# plugins page. A push to main only checks that the preview still builds.
+# plugins page. A push to main or develop, or a pull request, only checks that the preview still builds.
 on:
   release:
     types: [published]
   push:
-    branches: [main]
+    branches: [main, develop]
+    paths: ['web/**', 'VST3_Plugin/src/**', '.github/workflows/web-preview.yml']
+  pull_request:
+    branches: [main, develop]
     paths: ['web/**', 'VST3_Plugin/src/**', '.github/workflows/web-preview.yml']
   workflow_dispatch:
 
@@ -34,7 +37,7 @@ jobs:
           bash web/build.sh
 
       - name: Check out the plugins page
-        if: github.event_name != 'push'
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
         uses: actions/checkout@v4
         with:
           repository: HarelLs/plugins
@@ -42,7 +45,7 @@ jobs:
           path: site
 
       - name: Push the preview to the plugins page
-        if: github.event_name != 'push'
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
         run: |
           mkdir -p site/previews
           cp web/dist/pdcfix.js site/previews/pdcfix.js

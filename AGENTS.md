@@ -15,7 +15,9 @@ Rules and platform constraints for any coding agent working in `ableton-pdc-fix`
   - `__init__.py` (entry point), `constants.py`, `ipc.py`, `lom.py`, `params.py`, `timing.py`, `sidechain.py`, `layout.py`, `model.py`, `null_monitor.py`, `spots.py` (where in the song to ping automated tracks), `setfile.py` (reads automation lines from the saved `.als`, read-only), `surface.py`.
 - `VST3_Plugin/fonts/` — `JetBrainsMono-Medium.ttf` (`JetBrainsMono-OFL.txt`) auto-installed into per-user OS Fonts by build scripts.
 - `scripts/` — One-step build/install scripts for macOS (`install_mac.sh`) and Windows (`install_win.ps1`), plus the standalone A/B export verifier (`verify_ab_export.py`).
-- `ROADMAP.md` — Tracked PDC/NULL edge cases and planned fixes.
+- `ROADMAP.md` — Tracked PDC/NULL edge cases and planned fixes, starting with the list of what is still open.
+- `CONTRIBUTING.md` — Branches, pull requests and bug reports, for people.
+- `web/` — Web preview of the UI (`build.sh`; `pdc_web_demo.cpp` needs a stand-in for every new `RemoteBridgeClient` request, or the preview no longer links).
 
 ## 2. VST3 UI, Remote Script & Real-Time Rules
 - **Vendor tag & Plugin names**: Keep factory vendor `"HL-Plugins"`, track listener `"PDCFixer Listener"`, and Master controller `"PDCFixer Control"`; preserve exact `"PDCFixer Listener"` lookup in `Remote_Script/PDCFixer/` (`lom._is_pdc_listener`, `surface._find_pdc_browser_item`) and `"PDCFixer Control"` exclusion in `lom._is_pdc_master`.
@@ -32,11 +34,19 @@ Rules and platform constraints for any coding agent working in `ableton-pdc-fix`
 - **Always update docs when committing and pushing**: Update `CHANGELOG.md` and `README.md` with every release/feature/bugfix commit.
 - **Safe git commits**: Stage specific paths with `--` and double quotes; never commit `.DS_Store`, `__pycache__/`, `*.pyc`, `VST3_Plugin/build-mac/`, `VST3_Plugin/build-win/`, or temporary binaries.
 
-## 4. Releasing (the only way a version goes out)
+## 4. Branches
+[`CONTRIBUTING.md`](CONTRIBUTING.md) has the full table. In short:
+- `main` is the released version or the one about to be released. Never build new work on it.
+- `develop` is the next version: pull requests and finished branches go there. The version number is bumped on `develop`.
+- New work starts from `develop` on its own branch: `feature/<topic>`, `fix/<topic>` or `docs/<topic>`, one topic each. Merge it with `git merge --no-ff` once every check passes (and Live was tried, if it changes what happens in Live), then delete it.
+- An urgent fix of the released version starts from `main` as `hotfix/<topic>` and is merged into `main` and `develop`.
+- **Push only when the owner asks.** A push to `main` or `develop` and a pull request only run the checks; `web-preview.yml` may touch the plugins page only for a published release or a manual run.
+
+## 5. Releasing (the only way a version goes out)
 Every release is done the same way, with `scripts/release.sh`:
-1. Set the new version in `VST3_Plugin/src/core/pdc_version.h`, `Remote_Script/PDCFixer/constants.py` and the `README.md` title, and add `## vX.Y.Z (YYYY-MM-DD)` at the top of `CHANGELOG.md`.
+1. On `develop`: set the new version in `VST3_Plugin/src/core/pdc_version.h`, `Remote_Script/PDCFixer/constants.py` and the `README.md` title, and add `## vX.Y.Z (YYYY-MM-DD)` at the top of `CHANGELOG.md`.
 2. If installing or using the plug-in changed, update `.github/release/INSTALL-*.txt`, the release notes in `.github/workflows/release.yml` and `web/site.json`.
-3. Commit, then run `bash scripts/release.sh`. It checks the versions and runs the tests, and changes nothing on GitHub.
+3. Commit, merge `develop` into `main` (`git switch main && git merge --no-ff develop`), then run `bash scripts/release.sh`. It checks the versions and runs the tests, and changes nothing on GitHub.
 4. When the owner says to release: `bash scripts/release.sh --push`. It archives the previous release into `deprecated versions/`, pushes `main`, waits for CI on macOS and Windows, makes a trial build of both downloads, and only then pushes the tag and waits for GitHub to build the **draft** release (DMG, Windows zip, MD5 codes).
 5. Report the draft's link and stop.
 
@@ -44,5 +54,5 @@ Rules:
 - **Never publish the draft release, and never publish or update the plugins website.** The owner chooses the release day (publishing the draft updates the plugins page).
 - Never tag by hand, and never move or delete a pushed tag: a fix after tagging is a new patch version.
 - Never edit `deprecated versions/` snapshots by hand.
-- `main` asks for pull requests from others; the owner's own push goes through directly.
+- `main` asks for a reviewed pull request from others; the owner's own push goes through directly.
 

@@ -67,7 +67,7 @@ Ableton Live compensates track *outputs* using only each plug-in's *declared* la
    - Every `Chain End` fixing unreported latency writes its 2×2 stereo-weighted residual (`M · (x(t) − x(t − unreported))`, tracking volume, stereo/split pan, mute/solo, groups, and A/B crossfader live via LOM listeners) into `PdcHub`'s lock-free 65536-frame timeline, shifted ahead by the exact PDC delay (`nullDelay`) Live adds between that track and Master.
    - `PDCFixer Control` drains the timeline on Master: **`NULL`** auditions that exact residual (64-sample click-free fade), and **`DIFF`** feeds both the live mix (`FIXED`) and the residual (`NULL`) into its 4096-pt analyzer so `ORIG = FIXED − NULL` and the orange **`DIFF`** curve matches what you hear in **`NULL`** bin-for-bin.
 
-> **Known gaps & planned edge-case fixes** (non-linear send/return mixes, Track Delay offsets, raising buffer caps): see **[`ROADMAP.md`](ROADMAP.md)**.
+> **Known gaps & planned edge-case fixes** (non-linear send/return mixes, effects on groups in `NULL`, Track Delay offsets, hidden latency above 2048 samples): see **[`ROADMAP.md`](ROADMAP.md)**.
 
 ## Codebase Layout
 
@@ -75,14 +75,16 @@ Ableton Live compensates track *outputs* using only each plug-in's *declared* la
 VST3_Plugin/
   src/
     pdc_entry.cpp         VST3 factory (HL-Plugins: Listener + Control)
-    core/                 pdc_hub, delay_line, ping_correlator, ping_pick, sidechain_probe, ids, version
+    core/                 pdc_hub, delay_line, ping_correlator, ping_pick, phase_align, sidechain_probe,
+                          ids, version
     listener/             PDCFixer Listener processor & controller
     master/               PDCFixer Control processor, controller, UI, spectrum/FFT, IPC client
     platform/             native Cocoa (macOS) & GDI+ (Windows) resizable views
   tests/{core,vst3}/      pdc_core_test & pdc_null_test (incl. simulated-host NULL/DIFF oracle)
 Remote_Script/PDCFixer/   Live 11/12 Control Surface package (constants, ipc, lom, params,
-                          timing, sidechain, layout, model, null_monitor, surface)
-scripts/                  install_mac.sh, install_win.ps1, verify_ab_export.py
+                          timing, sidechain, layout, model, null_monitor, spots, setfile, surface)
+scripts/                  install_mac.sh, install_win.ps1, release.sh, verify_ab_export.py
+web/                      the plug-in's UI as a web preview, with made-up tracks
 ```
 
 ## Proof & Test Methodology (Third-Party Reproducible)
@@ -110,17 +112,17 @@ ctest --test-dir VST3_Plugin/build-mac --output-on-failure
 1. **Core DSP, Hub & Probe Unit Tests (`pdc_core_test` — `VST3_Plugin/tests/core/test_core.cpp`)**
    - Checks sample-accurate `StereoDelayLine`, closest-bar wrap math (`computeClosestBarDelay`), lock-free `PdcHub`, `PingCorrelator` (GCC-PHAT on pure delay, linear-phase FIR, heavy saturator + polarity invert, frequency-dependent 16-stage all-pass bulk lag + dispersion check), the `Phase Fix` filter (residual below -30 dB against the dry signal, noise refused), `PingPick`, and `SidechainProbe`.
 2. **Host-Level VST3 & Simulated-Host NULL/DIFF Oracle (`pdc_null_test` — `VST3_Plugin/tests/vst3/`)**
-   - Instantiates compiled VST3 processors and controllers directly through the Steinberg SDK host: `0.0f` bit-exact null and `0.0 rad` phase shift across passthrough/BYPASS/Master, Sync Point bar-wrap live tempo tracking, UI-thread `restartComponent(kLatencyChanged)` with burst-coalescing & playback-cooldown hysteresis, end-to-end MLS GCC-PHAT ping, v1–v5 state migration, probe audio/muting, collapsible/scaled UI & version checks, and the **independent simulated-host NULL/DIFF oracle** (`test_null_oracle.cpp`) verifying sample-exact residuals (`< 5e-7`) across randomized callback sizes (`1` to `20000` samples), mixed latencies, 2×2 stereo/split pan, live `gains.json` fast-path updates, rapid toggling, oversized-block recovery, and `ORIG = FIXED − NULL` spectrum ring alignment.
+   - Instantiates compiled VST3 processors and controllers directly through the Steinberg SDK host: `0.0f` bit-exact null and `0.0 rad` phase shift across passthrough/BYPASS/Master, Sync Point bar-wrap live tempo tracking, UI-thread `restartComponent(kLatencyChanged)` with burst-coalescing & playback-cooldown hysteresis, end-to-end MLS GCC-PHAT ping, v1–v6 state migration, probe audio/muting, collapsible/scaled UI & version checks, and the **independent simulated-host NULL/DIFF oracle** (`test_null_oracle.cpp`) verifying sample-exact residuals (`< 5e-7`) across randomized callback sizes (`1` to `20000` samples), mixed latencies, 2×2 stereo/split pan, live `gains.json` fast-path updates, rapid toggling, oversized-block recovery, and `ORIG = FIXED − NULL` spectrum ring alignment.
 3. **Official Steinberg VST3 Validator (94 Spec Checks)**
    ```bash
    ./VST3_Plugin/build-mac/bin/Release/validator VST3_Plugin/build-mac/VST3/Release/PDCFixer.vst3
    ```
    - Validates bus arrangements, parameter normalization/string round-trips, thread safety, silence flags, state persistence, and view lifecycle for both plugins.
-4. **Remote Script Solver, Probe, Mixer & Null-Delay Suite (`Remote_Script/tests/test_remote_script.py` — 47 tests)**
+4. **Remote Script Solver, Probe, Mixer & Null-Delay Suite (`Remote_Script/tests/test_remote_script.py`)**
    ```bash
    python3 -B Remote_Script/tests/test_remote_script.py
    ```
-   - Tests the integer pad solver across groups, racks, returns/sends, monitored inputs, `Audio To` routes, feedback rejection, `MAX LATENCY` scoping, constant-weight probe coding/decoding/re-testing/Cue-solo/Ext-Out safety, `nullDelay` calculation, listener version upgrades, and portless IPC.
+   - Tests the integer pad solver across groups, racks, returns/sends, monitored inputs, `Audio To` routes, feedback rejection, `MAX LATENCY` scoping, constant-weight probe coding/decoding/re-testing/Cue-solo/Ext-Out safety, `nullDelay` calculation, listener version upgrades, portless IPC, and where `PING ALL` measures automated tracks (reading the saved `.als`, and the fallback when it is out of date).
 5. **End-to-End Ableton Live A/B Export Verifier ([`scripts/verify_ab_export.py`](scripts/verify_ab_export.py))**
    - Export a 16–32 bar section of **All Individual Tracks** (24-bit WAV, Normalize Off, No Dither) twice: once **`ON`** (`ab/on/`) and once **`BYPASS`** (`ab/bypass/`).
    ```bash
@@ -132,7 +134,7 @@ ctest --test-dir VST3_Plugin/build-mac --output-on-failure
 
 ## Contributing and Making Your Own Version
 
-Fork it. Fixes and ideas are welcome as pull requests.
+Fork it. Fixes and ideas are welcome as pull requests **to the `develop` branch**: `main` holds the released version, `develop` the next one. [`CONTRIBUTING.md`](CONTRIBUTING.md) has the steps, and [`ROADMAP.md`](ROADMAP.md) starts with a list of what is still open.
 
 You can also publish your own version. The [Apache License 2.0](LICENSE) asks you to:
 - keep the `LICENSE` file, and the credit in [`NOTICE`](NOTICE): PDCFIX by Harel Lesnick (HL-Plugins), with a link to this project;
