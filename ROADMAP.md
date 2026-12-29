@@ -1,9 +1,28 @@
 # PDCFixer roadmap: where it stands and what is still open
 
-State at v0.4.2. Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
+State at v0.4.3. Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
 planned fix and, where it applies, the test that will prove it. "Oracle test" means the simulated-host test in
 `VST3_Plugin/tests/vst3/test_null_oracle.cpp`, which compares the plug-in sample by sample against an independent model
 of Live's compensation.
+
+## Still open at a glance
+
+In the order they should be done. Details are under the same name below.
+
+| Item | What is missing | Needs |
+|---|---|---|
+| **R-2** | Try the Windows build and the Audio Unit inside Live | Live on Windows; Live with the Audio Unit |
+| **R-4** | Check the disk image on a second Mac | Another Mac |
+| **R-1**, **R-5** | Publish the first release; create the plugins page repository and its key | The owner |
+| **V-1** – **V-3** | Three short checks inside Live: triplet / dotted / 16th LFO names, `Bypass` automation with the window closed, the sync switch of the new Auto Filter | Live |
+| **V-4** | Try the correction for switched effects inside Live; `Phase Fix` on automated filters | Live, then code |
+| **P2-1** | Hidden latency above 2048 samples, confirmed per track | Code |
+| **P1-1** | Do freeze, flatten and export use the same timing as playback? | Live, then maybe code |
+| **P1-3** | Track Delay: Live doesn't show it to scripts, a ping from the track to the Master could measure it | Code, then Live |
+| **P0-2**, **P0-3** | Exact `NULL` through reverb / compressor returns and effects on groups (marked `~` today; timing itself is fixed) | A second copy of those effects: hard |
+| **P2-2** | `Pre FX` keys and sidechains inside racks | Code, then Live |
+| **P2-3** | Split the Remote Script tests into one file per topic; Audio Unit build under Xcode | Code (good first issues) |
+| **R-3** | Notarize for macOS | Apple Developer Program (paid) |
 
 ## Coverage matrix
 
@@ -37,16 +56,19 @@ triplet / dotted / 16th modes are assumed.
 **V-2 Control window closed — Fixed.** The Control's controller posts `Bypass` / `Delay Mode` itself once the host
 plays audio (`PdcMasterController::pollPendingState`). Checked in Live 12.4.17: an automated `Bypass` reaches every listener. Still to try: the same with the window closed.
 
-**V-4 Automated effects — Partly.** Switching a device off keeps its latency in Live 12.4.17 (Limiter in a rack: `latency_in_samples`
-and the ping both stay at 131 smp), so on/off automation moves nothing in time for latency that is reported. `PING ALL` measures a track with automated
-effects where they are most open (`spots.py`, looked up in the saved `.als` by `setfile.py`); third-party filters whose type can't be read, and automation in Session
-clips, are not searched. Still open: a
-plug-in whose *hidden* latency goes away when it is off (measure both states, report the longer one, make up the
-difference in the Chain End), and `Phase Fix` on automated filters (only warned about).
+**V-4 Automated effects — Built; the first try in Live found results arriving too late (fixed), to be tried again.** Reported latency stays when a device is switched off (Live
+12.4.17, Limiter in a rack: `latency_in_samples` and the ping both stay at 131 smp), so it moves nothing in time. Latency
+a plug-in *hides* goes away with it: Shifter with a 10 ms delay read 758 smp while on, and nothing of it was left on
+another track where it was off. `PING ALL` therefore measures each on/off combination, and the Chain End's `Switch Delay`
+makes up the difference (`switches.py`). It measures filters and levels where automation leaves them most open
+(`spots.py`, looked up in the saved `.als` by `setfile.py`). Still open: third-party filters whose type can't be read and
+automation in Session clips are not searched, the correction follows a switch by up to 0.1 s, effects switched by hand
+need a new `PING ALL`, and `Phase Fix` on automated filters is only warned about.
 
 **V-3 Analyzer edge cases — Fixed, one check left.** Frames copied across a sample-rate reset are dropped; only one
-`PDCFixer Control` owns the null timeline and the analyzer (`PdcHub::ownsMaster`). Still open: Auto Filter's and Auto
-Pan's sync switches are matched by parameter name and need checking inside Live.
+`PDCFixer Control` owns the null timeline and the analyzer (`PdcHub::ownsMaster`). Sync switches are matched by parameter
+name: Auto Pan-Tremolo's and the older Auto Filter's (`LFO Sync`) were checked in Live 12.4.17. Still open: the new Auto
+Filter's (Live 12.2+).
 
 ## Release and distribution
 
@@ -90,7 +112,8 @@ all-pass FIR instead (`PingCorrelator::designPhaseFir`, `phase_align.h`), verifi
 `test_ping_probe.cpp`. Limits: one filter for both channels (measured on L+R); steep phase below about 90 Hz is only
 followed as far as 1024 samples allow; chains whose two pings disagree are refused; a filter that is automated later is only warned about. Tried in Live 12.4.17
 (Rain Or Shine demo set) on 2026-12-29. A nearly closed filter (below about 60 Hz), or a closed one into a hard-working
-compressor, still falls back to the peak picker and can read its phase shift as latency: ping where filters are open.
+compressor, still falls back to the peak picker and can read its phase shift as latency; for filters that automation
+opens, `PING ALL` now finds the open spot by itself (V-4).
 
 ## P2: limits and structure
 
@@ -103,20 +126,12 @@ allocated off the audio thread (the `DelayBufferService` pattern) and keep the P
 Plan: probe inside racks by loading a listener into the chain, then align at the rack output.
 
 **P2-3 Engineering.**
-- `surface.py` is about 1300 lines; split it by concern (IPC server, auto-insert, ping, probe, solve loop) behind the
-  same class, one test module each.
+- `surface.py` is split by topic (server, mixer_watch, auto_insert, pinging, spot_search, probe). Still open: the tests
+  are one file of about 1800 lines.
 - ASan/UBSan and TSan builds of `pdc_core_test` and `pdc_null_test` added to CI (`sanitizer-tests` in `.github/workflows/build.yml`).
 - Randomized latency sets and stereo gains with a fixed seed list added to `test_null_oracle.cpp`.
 - The Audio Unit target only builds with the Makefile or Ninja generators: under Xcode it looks for the VST3 as
   `PDCFixer.bundle`.
-
-## Execution order
-
-1. R-2 and R-4, before the first release is published.
-2. P0-5.
-3. P0-2 and P0-3 (flag first, then model the send/return and group bus residuals).
-4. P1-1 and P1-3.
-5. R-3 and P2.
 
 ## Sources
 

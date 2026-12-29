@@ -19,8 +19,10 @@ FILE_READ_S = 0.04       # time per tick for reading it in Live's main thread
 FILE_MAX_TICKS = 25      # a set that takes longer to read than stepping through the song isn't read
 SPOT_LOOK_TICKS = 1      # wait before reading the parameters at a position
 SPOT_SETTLE_TICKS = 5    # wait after moving the playhead for a ping (delay lines and Live's own PDC settle)
+MAX_COMBOS = 4           # on/off combinations of its effects that a track is pinged in
 _TOLERANCE = 0.15        # a spot this close to the best score is as good (about half an octave of cutoff)
 
+_NEVER = -1e9
 _W_STATE, _W_FILTER, _W_LEVEL = 4.0, 2.0, 1.0
 _FREQ_RE = re.compile(r"^(\d+ )?(?:filter )?(?:frequency|freq|cutoff)( [ab])?$")
 _LEVEL_NAMES = ("gain", "volume", "output", "output gain", "gainlow", "gainmid", "gainhi", "gainlo")
@@ -124,15 +126,44 @@ class TrackSpots(object):
             score += _W_LEVEL * (min(1.0, v / 0.5) if v >= 0.0 else 1.0)
         self._rows.append((states, score))
 
-    def scores(self):
-        """One score per position."""
-        return _scores(self._rows)
+    def rows(self):
+        """One (states, openness) per looked-at position."""
+        return self._rows
+
+    def switch(self, i):
+        """(Device On parameter, a name for it that survives saving and reopening the set) of effect i."""
+        p, (path, cls, _name) = self._state[i]
+        return p, "%s:%s" % ("/".join("%d.%d" % step for step in path), cls)
+
+    def find_switch(self, key):
+        return next((p for i, (p, _pl) in enumerate(self._state) if self.switch(i)[1] == key), None)
 
 
 def _open(v, side):
     if not side or v < 0.0:
         return 1.0
     return min(1.0, (v if side > 0 else 1.0 - v) / 0.85)  # the last octave or two don't matter
+
+
+def ping_jobs(rows, usable, by_state):
+    """What to ping on one track: (numbers of the effects that automation switches, [(their states, a score per
+    position)]). Hidden latency can go away with the effect, so each combination that occurs in the song is one job.
+    ([], [(None, scores)]) when nothing is switched, or by_state is False: then one ping has to do."""
+    if by_state:
+        seen = [r[0] for r, u in zip(rows, usable) if u]
+        moving = [i for i in range(len(rows[0][0])) if len(set(s[i] for s in seen)) > 1]
+        if moving:
+            count = {}
+            for s in seen:
+                k = tuple(s[i] for i in moving)
+                count[k] = count.get(k, 0) + 1
+            combos = sorted(count, key=lambda k: (-count[k], k))[:MAX_COMBOS]
+            most_on = max(count, key=lambda k: (sum(k), k))  # most likely the longest one
+            if most_on not in combos:
+                combos[-1] = most_on
+            return moving, [(k, [r[1] if tuple(r[0][i] for i in moving) == k else _NEVER for r in rows])
+                            for k in combos]
+    return [], [(None, _scores(rows))]
 
 
 def _scores(rows):
@@ -174,8 +205,8 @@ class FileSpots(object):
             raise SetFileError("automation was added after the last save")
         return line
 
-    def scores(self, beats):
-        """One score per beat."""
+    def rows(self, beats):
+        """One (states, openness) per beat."""
         total = [0.0] * len(beats)
         for (f, moves, side) in self._filters:
             for i, b in enumerate(beats) if moves else ():
@@ -183,8 +214,9 @@ class FileSpots(object):
         for f, moves in self._levels:
             for i, b in enumerate(beats) if moves else ():
                 total[i] += _W_LEVEL * f(b)
-        states = [[f(b) >= 0.5 for b in beats] for f, moves in self._states if moves]
-        return _scores([(tuple(s[i] for s in states), t) for i, t in enumerate(total)])
+        states = [[f(b) >= 0.5 for b in beats] if moves else [_get_param_norm(p) >= 0.5] * len(beats)
+                  for (p, _pl), (f, moves) in zip(self._ts._state, self._states)]
+        return [(tuple(s[i] for s in states), t) for i, t in enumerate(total)]
 
     def agrees(self, beat):
         """Do Live's own values at the playhead (which is at this beat) match the file?"""

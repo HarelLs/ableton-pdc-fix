@@ -66,7 +66,7 @@ grep -qE "^VERSION *= *\"${VERSION//./\\.}\"" Remote_Script/PDCFixer/constants.p
     fail "Remote_Script/PDCFixer/constants.py does not say $VERSION"
 grep -m1 '^## v' CHANGELOG.md | grep -qE "^## v${VERSION//./\\.}( |$)" || fail "the top CHANGELOG.md entry is not $TAG"
 sed -n 1p README.md | grep -qF "$TAG" || fail "the README.md title does not say $TAG"
-[ "$(git branch --show-current)" = main ] || fail "release from main"
+[ "$(git branch --show-current)" = main ] || fail "release from main (merge develop into it first, see AGENTS.md)"
 [ -z "$(git status --porcelain)" ] || fail "commit (or remove) your local changes first"
 git fetch -q --tags origin main
 git merge-base --is-ancestor origin/main HEAD || fail "main is behind GitHub: pull first"

@@ -73,6 +73,43 @@ void runPingProbeTests() {
         CHECK(endProc.terminate() == Steinberg::kResultOk);
     }
 
+    // 7b. Switch Delay: an effect with 500 hidden samples is switched off and on again. The track stays where the
+    //     reported latency puts it, that latency never changes, and it is never held back by more than is hidden.
+    {
+        hub.resetAll();
+        PdcFixer::PdcFixerProcessor e;
+        setupProc(e);
+        hub.channel(1).startCount.store(1);
+        hub.channel(1).measuredLatency.store(600);
+        SimpleParamChanges p;
+        p.add(PdcFixer::kParamRole, 0.0);
+        p.add(PdcFixer::kParamChannel, 0.0);
+        p.add(PdcFixer::kParamManualLatency, 100.0 / PdcFixer::kMaxManualLatency);
+        const int blk = 256, blocks = 40;
+        std::vector<float> src(static_cast<size_t>(blk * blocks)), dummy(src.size());
+        fillTestAudio(src, dummy, blk * blocks, 0);
+        auto at = [&](int t) { return t < 0 ? 0.0f : src[static_cast<size_t>(t)]; };
+        std::vector<float> in(blk), oL(blk), oR(blk);
+        for (int b = 0; b < blocks; ++b) {
+            const bool off = b >= 10 && b < 25;
+            for (int i = 0; i < blk; ++i) in[static_cast<size_t>(i)] = at(b * blk + i - (off ? 100 : 600));
+            SimpleParamChanges sw;
+            if (b == 10) sw.add(PdcFixer::kParamSwitchDelay, 1.0);  // 2048: more than is hidden
+            if (b == 25) sw.add(PdcFixer::kParamSwitchDelay, 0.0);
+            runBlock(e, in.data(), in.data(), oL.data(), oR.data(), blk, b == 0 ? &p : (b == 10 || b == 25 ? &sw : nullptr));
+            CHECK(e.getLatencySamples() == 500);
+            const bool settling = (b >= 10 && b < 13) || (b >= 25 && b < 27);
+            for (int i = 0; i < blk && !settling; ++i) CHECK(oL[static_cast<size_t>(i)] == at(b * blk + i - 600));
+        }
+        // A ping that nothing comes back from must not count as a match (the script would take it for "no latency")
+        hub.channel(1).pingInFlight.store(true);
+        const std::vector<float> quiet(blk, 0.0f);
+        std::vector<float> q = quiet;
+        for (int b = 0; b < 400 && hub.isAnyPingInFlight(); ++b) runBlock(e, q.data(), q.data(), oL.data(), oR.data(), blk, nullptr);
+        CHECK(!hub.isAnyPingInFlight() && e.matchCount() == 0);
+        CHECK(e.terminate() == Steinberg::kResultOk);
+    }
+
     // 14a. Channels are numbered by track position: a track that moves keeps its own ping result and never
     //      inherits the one stored by the track that had the number before.
     {
@@ -701,6 +738,7 @@ void runPingProbeTests() {
             CHECK(!hub.channel(1).pingInFlight.load());
             runAtSr(eProc, zL.data(), zR.data(), oL.data(), oR.data(), nullptr);
             CHECK(hub.channel(1).measuredLatency.load() == totalLat);
+            CHECK(eProc.matchCount() == 1);
             CHECK(eProc.getLatencySamples() == static_cast<Steinberg::uint32>(unrep));
             CHECK(sProc.terminate() == Steinberg::kResultOk);
             CHECK(eProc.terminate() == Steinberg::kResultOk);

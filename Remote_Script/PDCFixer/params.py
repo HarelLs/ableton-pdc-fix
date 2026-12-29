@@ -31,6 +31,10 @@ def _param_map(dev):
                 out["probeKey"] = p
             elif pn == "phase fix":
                 out["phaseFix"] = p
+            elif pn == "switch delay":
+                out["switchDelay"] = p
+            elif pn == "match count":
+                out["matchCount"] = p
             elif pn == "listener version":
                 out["listenerVersion"] = p
             elif "manual" in pn:
@@ -101,9 +105,13 @@ def _listener_version(dev):
 
 def _needs_upgrade(dev):
     """True for a listener Live restored with an older parameter list although this build is running: before v0.3.2
-    without 'Listener Version', before v0.4.2 without 'Phase Fix'. Replacing it is the only way to get them."""
+    without 'Listener Version', before v0.4.2 without 'Phase Fix', before v0.4.3 without 'Switch Delay'. Replacing
+    it is the only way to get them."""
     code = _listener_version(dev)
-    return code == 0 or (code == VERSION_CODE and "phaseFix" not in _param_map(dev))
+    if code == 0:
+        return True
+    pm = _param_map(dev)
+    return code == VERSION_CODE and ("phaseFix" not in pm or "switchDelay" not in pm)
 
 
 def _phase_fix_on(dev):

@@ -6,6 +6,7 @@
 #include "core/ping_correlator.h"
 #include "core/sidechain_probe.h"
 #include "core/ping_pick.h"
+#include "core/switch_delay.h"
 
 #include <cmath>
 #include <iostream>
@@ -590,6 +591,37 @@ int main() {
                 assert(1000 + wrap == barSmp);
             }
         }
+    }
+
+    // Switch Delay: exact delay, and a change is a crossfade in continuing audio (no gap, no click)
+    {
+        PdcFixer::SwitchDelay sd;
+        sd.prepare(512);
+        const int total = 6000;
+        std::vector<float> x(total);
+        for (int i = 0; i < total; ++i) x[static_cast<size_t>(i)] = std::sin(0.01f * static_cast<float>(i));
+        std::vector<float> y;
+        const int blocks[] = {1, 64, 512, 100, 7};
+        for (int p = 0, b = 0; p < total; ++b) {
+            const int n = std::min(blocks[b % 5], total - p);
+            sd.process(x.data() + p, x.data() + p, n, p < 2000 ? 0 : (p < 4000 ? 532 : 0));
+            for (int i = 0; i < n; ++i) {
+                y.push_back(sd.outL()[i]);
+                assert(sd.outL()[i] == sd.outR()[i]);
+            }
+            p += n;
+        }
+        float step = 0.0f;
+        for (int i = 1; i < total; ++i) step = std::max(step, std::fabs(y[static_cast<size_t>(i)] - y[static_cast<size_t>(i - 1)]));
+        assert(step < 0.025f);
+        for (int i = 0; i < 1900; ++i) assert(y[static_cast<size_t>(i)] == x[static_cast<size_t>(i)]);
+        for (int i = 3000; i < 3900; ++i) assert(y[static_cast<size_t>(i)] == x[static_cast<size_t>(i - 532)]);
+        for (int i = 5000; i < total; ++i) assert(y[static_cast<size_t>(i)] == x[static_cast<size_t>(i)]);
+        // after a reset it starts at its delay right away, without old audio
+        sd.reset();
+        const std::vector<float> one(512, 1.0f);
+        sd.process(one.data(), one.data(), 512, 100);
+        assert(sd.outL()[99] == 0.0f && sd.outL()[100] == 1.0f);
     }
 
     std::cout << "ALL PDCFIXER VST3 CORE TESTS PASSED!" << std::endl;

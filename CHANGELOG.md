@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.4.3 (2026-12-29)
+
+### Effects switched by automation keep their track in time (V-4)
+- Latency that a plug-in hides from Live is gone while the plug-in is switched off, so its track played early whenever automation turned it off. `PING ALL` now measures such a track in each on/off combination that occurs in the song (up to four). The longest one is reported to Live, and while a shorter one is active the `Chain End` holds the track back by the difference.
+- The change is a 5 ms crossfade, at most about 0.1 s after the switch, and the latency reported to Live stays the same, so playback isn't interrupted. `NULL` / `DIFF` take it into account.
+- The measurements are saved with the set. They are dropped when the track's chain or latency changes, until the next `PING ALL`. A ping that found nothing no longer counts as "no latency".
+- Not covered: effects you switch by hand (run `PING ALL` again) and tracks with `Phase Fix` on.
+- Listeners from older sets don't have the new parameter: `AUTO ADD LISTENERS` upgrades them.
+
+### `PING ALL` measures at the right moment
+- Live hands a plug-in its parameters later by all the latency in front of it. With `MAX LATENCY` on, a ping behind a `Sync Point` that waits for whole bars (and every ping on the Main) started seconds late, when the next track was already being measured or the playhead was elsewhere. Nothing waits for a bar any more while `PING ALL` and the sidechain probe measure; the wait is set again right after.
+- `PING ALL` now waits for each result to arrive instead of a fixed time: usually shorter, and longer where a chain needs it.
+- Each on/off combination of a switched effect is measured until two pings in a row agree.
+
 ## v0.4.2 (2026-12-29)
 
 ### Phase Fix: align every frequency of a `VAR` track (P1-4)

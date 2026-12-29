@@ -207,6 +207,25 @@ void runLiveNullTests() {
         }
         CHECK(hub.liveNullRmsDb() > -40.0f);
 
+        // Track 2's effect is switched off: its 77 hidden samples are gone and Switch Delay makes up for them.
+        // Without the fix the track would now be on time, so there is nothing to null.
+        {
+            SimpleParamChanges off;
+            off.add(PdcFixer::kParamSwitchDelay, 77.0 / PdcFixer::kMaxPingUnreported);
+            for (int b = 0; b < 2; ++b) {
+                const int64_t at = (1 + b) * blk;
+                runProcAt(tr1, s1L.data() + at, s1R.data() + at, o1L.data(), o1R.data(), at, nullptr);
+                runProcAt(tr2, s2L.data() + at, s2R.data() + at, o2L.data(), o2R.data(), at, b == 0 ? &off : nullptr);
+                CHECK(tr2.getLatencySamples() == 77);
+                for (int i = 0; i < blk; ++i) {
+                    mInL[i] = o1L[i] + 0.5f * o2L[i];
+                    mInR[i] = o1R[i] + 0.5f * o2R[i];
+                }
+                runProcAt(mp, mInL.data(), mInR.data(), mOutL.data(), mOutR.data(), at, nullptr);
+            }
+            for (int i = 0; i < blk; ++i) CHECK(mOutL[i] == 0.0f && mOutR[i] == 0.0f);
+        }
+
         // Muting Track 2 (mixGain = 0) while Track 1 keeps playing -> exact 0.0f silence (free-running synth cancelled!)
         hub.channel(2).setMixGain(0.0f);
         runProcAt(tr1, s1L.data() + 2 * blk, s1R.data() + 2 * blk, o1L.data(), o1R.data(), 2 * blk, nullptr);
