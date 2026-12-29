@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.4 (in development)
+
+### Engineering (P2-3)
+- The Remote Script tests are one file per topic (`Remote_Script/tests/test_*.py`) on a shared stand-in for Live (`live_mock.py`). `ctest` runs every file as its own test, so `ctest -j4` runs them side by side.
+- The Audio Unit also builds with the Xcode generator (it looked for the VST3 under the wrong name). CI builds it that way and checks the finished component.
+
 ## v0.4.3 (2026-12-29)
 
 ### Effects switched by automation keep their track in time (V-4)

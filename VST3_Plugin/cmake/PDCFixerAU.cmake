@@ -67,13 +67,17 @@ target_link_libraries(PDCFixerAUWrapper PRIVATE
     "-framework CoreFoundation" "-framework Carbon" "-framework Cocoa"
 )
 
+# Xcode names the bundles by its own WRAPPER_EXTENSION, which $<TARGET_BUNDLE_DIR> doesn't know: it says
+# PDCFixer.bundle there. The folder is right with every generator, so the names are spelled out.
+set(PDCFIXER_VST3_BUNDLE "$<TARGET_BUNDLE_DIR:PDCFixer>/../PDCFixer.vst3")
+
 # The finished component carries its own copy of the VST3 + bundle icon and is signed (ad hoc) as one bundle.
 add_custom_target(PDCFixerAU
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_DIR:PDCFixerAUWrapper>/Contents/Resources
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/resource/PDCFixer.icns
             $<TARGET_BUNDLE_DIR:PDCFixerAUWrapper>/Contents/Resources/PDCFixer.icns
     COMMAND ${CMAKE_COMMAND} -E rm -rf $<TARGET_BUNDLE_DIR:PDCFixerAUWrapper>/Contents/Resources/plugin.vst3
-    COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_BUNDLE_DIR:PDCFixer>
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${PDCFIXER_VST3_BUNDLE}
             $<TARGET_BUNDLE_DIR:PDCFixerAUWrapper>/Contents/Resources/plugin.vst3
     COMMAND codesign --force --deep --sign - $<TARGET_BUNDLE_DIR:PDCFixerAUWrapper>
     VERBATIM

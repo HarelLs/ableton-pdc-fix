@@ -14,6 +14,7 @@ Rules and platform constraints for any coding agent working in `ableton-pdc-fix`
 - `Remote_Script/PDCFixer/` — Ableton Live 11/12 Python 3 Control Surface package using portless per-user `0700` file IPC (`~/Library/Caches/PDCFixer/ipc` or `%LOCALAPPDATA%\PDCFixer\ipc`) and `Application.browser.load_item()` + `song.move_device()`:
   - `__init__.py` (entry point), `constants.py`, `ipc.py`, `lom.py`, `params.py`, `timing.py`, `sidechain.py`, `layout.py`, `model.py`, `null_monitor.py`, `spots.py` (where in the song to ping automated tracks), `setfile.py` (reads automation lines from the saved `.als`, read-only), `routes.py` (hidden sidechain sources, places inside racks, Track Delays and pre-fader sends from the saved `.als`, read right after a set is opened or saved; chains are found by Id, never by name), `switches.py` (hidden latency of effects that automation switches), `surface.py` (the Control Surface class: state, solve loop, listener parameters), and its mixins `server.py` (requests), `mixer_watch.py`, `auto_insert.py`, `pinging.py`, `spot_search.py`, `probe.py`.
 - `VST3_Plugin/fonts/` — `JetBrainsMono-Medium.ttf` (`JetBrainsMono-OFL.txt`) auto-installed into per-user OS Fonts by build scripts.
+  - `Remote_Script/tests/` — one test file per topic (`test_solver.py`, `test_automation.py`, `test_null.py`, `test_routes.py`, `test_probe.py`, `test_wiring.py`) on a shared stand-in for Live (`live_mock.py`).
 - `scripts/` — One-step build/install scripts for macOS (`install_mac.sh`) and Windows (`install_win.ps1`), plus the standalone A/B export verifier (`verify_ab_export.py`).
 - `ROADMAP.md` — Tracked PDC/NULL edge cases and planned fixes, starting with the list of what is still open.
 - `CONTRIBUTING.md` — Branches, pull requests and bug reports, for people.
@@ -30,7 +31,7 @@ Rules and platform constraints for any coding agent working in `ableton-pdc-fix`
 
 ## 3. Build, Verification & Git Workflow
 - **Cross-platform scripts**: Keep `scripts/install_mac.sh`, `scripts/install_win.ps1`, `VST3_Plugin/scripts/build_mac.sh`, and `VST3_Plugin/scripts/build_win.ps1` working on both macOS and Windows (quote paths with spaces, check `$LASTEXITCODE` in PowerShell, copy all `Remote_Script/PDCFixer/*.py`, keep `Gdiplus` `NOMINMAX` guard in `pdc_view_win.cpp`).
-- **Verify changes before committing**: Run `ctest --test-dir VST3_Plugin/build-mac --output-on-failure` (runs `pdc_core_test`, `pdc_null_test`, `test_remote_script.py`, `test_wiring.py`), the Steinberg VST3 `validator`, and `./scripts/install_mac.sh`.
+- **Verify changes before committing**: Run `ctest --test-dir VST3_Plugin/build-mac -j4 --output-on-failure` (runs `pdc_core_test`, `pdc_null_test` and every `Remote_Script/tests/test_*.py`), the Steinberg VST3 `validator`, and `./scripts/install_mac.sh`.
 - **Always update docs when committing and pushing**: Update `CHANGELOG.md` and `README.md` with every release/feature/bugfix commit.
 - **Safe git commits**: Stage specific paths with `--` and double quotes; never commit `.DS_Store`, `__pycache__/`, `*.pyc`, `VST3_Plugin/build-mac/`, `VST3_Plugin/build-win/`, or temporary binaries.
 - **Explain the tests**: `docs/TESTING.md` describes every test method. A new kind of test, test signal or measurement in Live is added there in the same commit.
