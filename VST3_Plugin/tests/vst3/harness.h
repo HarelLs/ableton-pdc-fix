@@ -308,13 +308,13 @@ public:
     Steinberg::uint32 PLUGIN_API release() override { return 1; }
 };
 
-inline void setupProc(PdcFixer::PdcFixerProcessor& proc) {
+inline void setupProc(PdcFixer::PdcFixerProcessor& proc, double sampleRate = 48000.0) {
     CHECK(proc.initialize(nullptr) == Steinberg::kResultOk);
     Steinberg::Vst::ProcessSetup setup{};
     setup.processMode = Steinberg::Vst::kRealtime;
     setup.symbolicSampleSize = Steinberg::Vst::kSample32;
     setup.maxSamplesPerBlock = 2048;
-    setup.sampleRate = 48000.0;
+    setup.sampleRate = sampleRate;
     CHECK(proc.setupProcessing(setup) == Steinberg::kResultOk);
     CHECK(proc.setActive(true) == Steinberg::kResultOk);
 }

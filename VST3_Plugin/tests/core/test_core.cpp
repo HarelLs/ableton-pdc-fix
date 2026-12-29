@@ -108,9 +108,16 @@ int main() {
     assert(PdcFixer::computeClosestBarDelay(2048, 120.0, 48000.0, 4, 4, 768000) == 93952);
     assert(PdcFixer::computeClosestBarDelay(96000, 120.0, 48000.0, 4, 4, 768000) == 0);
     assert(PdcFixer::computeClosestBarDelay(100000, 120.0, 48000.0, 4, 4, 768000) == 92000);
+    // A wrap that doesn't fit the buffer is skipped, never cut short (a partial bar lines up with nothing)
+    assert(PdcFixer::computeClosestBarDelay(1000, 120.0, 192000.0, 4, 4, 262143) == 0);
+    assert(PdcFixer::computeClosestBarDelay(1000, 1.0e-9, 48000.0, 4, 4, 262143) == 0);
     // 3/4: 1 bar = 72,000 samples
     assert(PdcFixer::computeClosestBarDelay(2048, 120.0, 48000.0, 3, 4, 768000) == 69952);
     // Global ping-in-flight sync gate test
+    hub.channel(7).startCount.store(1);
+    hub.requestPing(7);  // no End on the channel: nothing would ever finish this ping
+    assert(!hub.channel(7).pingRequested.load());
+    hub.channel(7).startCount.store(0);
     assert(!hub.isAnyPingInFlight());
     hub.channel(2).pingInFlight.store(true);
     assert(hub.isAnyPingInFlight());
@@ -298,8 +305,9 @@ int main() {
         }
 
         // 4) Frequency-dependent minimum-phase all-pass chain (16 cascaded 1st-order all-pass stages, a=0.72):
-        //    low frequencies experience ~30+ samples more group delay than high frequencies -> must fail closed!
-        {
+        //    low frequencies experience ~30+ samples more group delay than high frequencies.
+        //    Verify across 44.1..384 kHz that every band has >= 28 bins, bulk delay is kept, and varLoHz/varHiHz are reported.
+        for (double sr : {44100.0, 48000.0, 96000.0, 192000.0, 384000.0}) {
             constexpr int kStages = 16;
             const float a = 0.72f;
             float x1[kStages] = {};
@@ -316,9 +324,12 @@ int main() {
                 }
                 corr.push(t, s);
             }
-            const auto r = corr.analyze(48000.0);
+            const auto r = corr.analyze(sr);
             assert(r.matchedProbe);
             assert(r.uncertain && r.dispersion >= 3 && r.confidence < 50);
+            assert(r.lagSamples >= 40 && r.lagSamples <= 52);
+            assert((r.varBandMask & 0x3) != 0);
+            assert(r.varLoHz >= 100 && r.varHiHz > r.varLoHz);
         }
 
         // 5) Synthetic 1-sample spike: must NOT claim matchedProbe (allows PingPick fallback)
@@ -327,6 +338,30 @@ int main() {
             corr.push(1024, 0.10f);
             const auto r = corr.analyze(48000.0);
             assert(!r.matchedProbe);
+        }
+
+        // 6) All Ableton-supported sample rates (22.05 kHz .. 384 kHz): PingCorrelator, SidechainProbe timing,
+        //    and computeClosestBarDelay behave accurately at every rate.
+        for (double sr : {22050.0, 32000.0, 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0, 352800.0, 384000.0}) {
+            const int actual = 123;
+            corr.reset(0);
+            for (int t = 0; t < actual + PingCorrelator::kProbeLen + 128; ++t) {
+                const int ri = t - actual;
+                corr.push(t, (ri >= 0 && ri < PingCorrelator::kProbeLen) ? ref[static_cast<size_t>(ri)] : 0.0f);
+            }
+            const auto r = corr.analyze(sr);
+            assert(r.matchedProbe && !r.uncertain && r.lagSamples == actual && r.confidence >= 85);
+
+            const auto pt = PdcFixer::SidechainProbe::timing(sr, 512);
+            assert(pt.period > 0 && pt.baseFirst > 0 && pt.probeWins >= 1 &&
+                   pt.probeFirst + pt.probeWins * pt.win <= pt.period);
+
+            constexpr int kMaxDelay = 262143;
+            const int barSmp = static_cast<int>(2.0 * sr + 0.5); // 120 BPM, 4/4 = 2.0 s/bar
+            if (barSmp <= kMaxDelay) {
+                const int wrap = PdcFixer::computeClosestBarDelay(1000, 120.0, sr, 4, 4, kMaxDelay);
+                assert(1000 + wrap == barSmp);
+            }
         }
     }
 

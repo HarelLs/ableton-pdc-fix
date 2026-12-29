@@ -1,6 +1,6 @@
 # PDCFixer roadmap: where it stands and what is still open
 
-State at v0.4.0. Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
+State at v0.4.1. Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
 planned fix and, where it applies, the test that will prove it. "Oracle test" means the simulated-host test in
 `VST3_Plugin/tests/vst3/test_null_oracle.cpp`, which compares the plug-in sample by sample against an independent model
 of Live's compensation.
@@ -11,20 +11,31 @@ of Live's compensation.
 |---|---|---|
 | Unreported plug-in latency on audio / MIDI / group / return tracks | Fixed (PING ALL + reported to Live) | Capped at 2048 smp of *hidden* latency |
 | Sidechain key later or earlier than main input | Fixed (Sync Point + Chain End pads) | Hidden-key plug-ins found by the parallel probe |
-| Tempo-synced devices after latent devices | Fixed (Sync Point, SNAP TO BAR) | Live's own FAQ lists this as uncompensated |
+| Tempo-synced devices after latent devices | Fixed (Sync Point, MAX LATENCY) | Live's own FAQ lists this as uncompensated |
 | NULL monitor: direct track to Master path | Exact (oracle test, error < 5e-7) | |
 | DIFF analyzer | Exact | |
 | Pan, split-stereo pan, crossfader A/B, group fader and pan in NULL | Fixed | |
 | Fader / mute / pan moves while running | Fixed | Live listeners, about 35 ms |
 | Latency churn (host restarts plug-in on each change) | Fixed | Settle time, playback cooldown, 1-smp jitter guard |
-| Frequency-dependent latency (minimum-phase, oversampling) | Detected, not corrected | Shows `VAR` and keeps Live's value (P1-4) |
-| Send / return contribution in NULL | Missing | P0-2 |
-| Devices on a group bus in NULL | Approximated | P0-3 |
-| Host skips `process()` calls (suspended plug-ins) | Missing | P0-5 |
+| Frequency-dependent latency (minimum-phase, oversampling) | Bulk latency fixed; dispersed band shown (`VAR`) | Shows `VAR` + affected freq range in `LOG` (P1-4) |
+| Send / return contribution in NULL | Linear sends fixed; non-linear flagged | P0-2 (wet-path tap open) |
+| Devices on a group bus in NULL | Approximate marker (`~`) + warning | P0-3 (group output null open) |
+| Host skips `process()` calls (suspended plug-ins) | Fixed (oracle test) | P0-5 |
 | Freeze / offline export latency | Unverified | P1-1 |
-| Track Delay, negative delay, External Instrument/Effect, Delay Compensation off | Missing | P1-3 |
+| Track Delay, negative delay, External Instrument/Effect, Delay Compensation off | External & Delay Comp off warned; Track Delay open | P1-3 |
 | Ping limits (2048 smp, history 4096, null delay about 1 s) | Limitation | P2-1 |
 | `Pre FX` keys, plug-ins inside racks | Not fixable today | P2-2 |
+
+## Open from the v0.4.1 review
+
+**V-1 Long LFO cycles.** `MAX LATENCY` wraps to one bar, so a 2- or 4-bar ducker shape can still be a whole number of
+bars off. Where one bar doesn't fit `kMaxDelaySamples` (high sample rate, slow tempo) nothing is snapped.
+
+**V-2 Control window closed.** Automating `Bypass` / `Delay Mode`, or opening a set, reaches the Remote Script only once
+the Control window has been opened.
+
+**V-3 Analyzer edge cases.** A sample-rate change can tear one analyzer frame; two `PDCFixer Control` instances share one
+ring. Auto Filter's and Auto Pan's sync switches are matched by parameter name and need checking inside Live.
 
 ## Release and distribution
 
@@ -44,27 +55,11 @@ not been checked on a second Mac.
 
 ## P0: make NULL / DIFF correct for real mixes
 
-**P0-2 Sends and returns.** A track's residual also travels through its sends into return chains (reverbs, delays,
-compressors) that are non-linear and time-based, so `x(t) - x(t - U)` at the track End is not what reaches the Master
-through that path. `null_monitor.py` handles `Sends Only` routing but not the sends themselves. Plan: (a) include the
-send gain and the return's own `nullDelay`, treating the return as linear when it holds only EQ/gain devices;
-(b) otherwise flag the channel as "send path not nulled" in the UI so the null level is never silently wrong;
-(c) later, tap the return's input listener to null the real wet path. Ableton does not compensate a return that is
-routed back into an audio track while its send is active
-([Delay Compensation FAQ](https://help.ableton.com/hc/en-us/articles/209072409-Delay-Compensation-FAQ)), so that
-routing must be detected and warned about. Test: oracle with a linear return (shelving EQ) and a non-linear return.
+**P0-2 Sends and returns (partial).** Linear gain/EQ returns now include the send gain and the return's own `nullDelay` in `PdcHub::ChannelSlot::sendRoutes_` (supporting `Sends Only` too), non-linear/time-based return sends flag the track (`~` + warning `"send path not nulled"`), and Return-to-audio loops with active sends are warned about (Ableton disables PDC on that loop). Still open: (c) tap the return's input listener to null the real wet/filtered path (shelving EQ / reverb / compressor).
 
-**P0-3 Devices on group tracks.** Group mute, solo, fader, pan and crossfader are applied to each child, but the
-group's own devices are not: the model assumes a direct path. Nulls stay exact when the group chain is transparent.
-Plan: compute a per-group transfer flag in the solver and show a small "approximate" marker on affected rows; longer
-term, null the group output instead of its children. Test: oracle with a nested group holding a gain, and one holding
-a saturator.
+**P0-3 Devices on group tracks (flagged).** Tracks with unreported latency inside a group holding enabled non-transparent audio FX (and those group rows) are flagged approximate (`~` badge + warning in `LOG`) while transparent/Utility groups remain exact. Longer term: null the group output instead of its children.
 
-**P0-5 Host-skipped blocks.** A host may stop calling `process()` for a plug-in and later resume it (legal per the
-[VST3 FAQ](https://steinbergmedia.github.io/vst3_dev_portal/pages/FAQ/Processing.html)). `procBlock_` only counts calls,
-so such a gap is not seen and the residual reads stale history. Fix: use `ProcessContext::continousTimeSamples` (when
-`kContTimeValid`) to detect gaps, and reset `unrepFilled_` on `setProcessing`. Test: oracle scenario with a skipped
-callback for one track.
+**P0-5 Host-skipped blocks — Fixed.** `PdcFixerProcessor` monitors `ProcessContext::continousTimeSamples` (`kContTimeValid`) for host-skipped callbacks and resets `unrepFilled_` in `setProcessing()`, verified in `test_null_oracle.cpp`.
 
 ## P1: host behaviour and Live-specific routing
 
@@ -74,15 +69,14 @@ that freeze, flatten and Export Audio use the same compensation as playback. Tes
 with a freeze-vs-live comparison and log `processMode`. If Live ignores the change offline, lock the solution during
 export.
 
-**P1-3 Track Delay, negative delay, External devices, Delay Compensation off.** Live's FAQ lists these as latency
-sources or exceptions, and none of them is in `LatencyModel`. The LOM documentation found does not list a Track Delay
-property, so first verify in Live 12.x what a Remote Script can read; if it is hidden, detect it with PING ALL and warn
-when it disagrees with the model. Test: Python model tests for each routing, plus a manual checklist in `docs/`.
+**P1-3 Track Delay, negative delay, External devices, Delay Compensation off (partial).** Live's `delay_compensation = False` and 0-latency `External Instrument` / `External Audio Effect` devices are now detected and warned about. Still open: verify in Live 12.x whether Track Delay is exposed anywhere in LOM and detect discrepancies via `PING ALL`.
 
-**P1-4 Frequency-dependent latency.** Minimum-phase filters and IIR oversamplers delay different frequencies by
-different amounts, so one integer cannot compensate them
-([Pulp latency proof guide](https://www.generouscorp.com/pulp/guides/latency-proof.html)). PING ALL detects this and
-fails closed (`VAR`). Idea: let the user pick which band to align on a `VAR` track.
+**P1-4 Frequency-dependent latency (bulk fixed + band display).** Minimum-phase filters and IIR oversamplers delay
+different frequencies by different amounts, so one integer cannot align every band identically
+([Pulp latency proof guide](https://www.generouscorp.com/pulp/guides/latency-proof.html)). `PingCorrelator` now
+compensates the bulk passband latency (`minBandLag`) instead of discarding the measurement, flags the track **`VAR`**,
+and displays the specific lagging frequency range (`120Hz–14kHz`) in `LOG`. Still open: optional per-band alignment
+override on `VAR` tracks.
 
 ## P2: limits and structure
 
@@ -95,10 +89,10 @@ allocated off the audio thread (the `DelayBufferService` pattern) and keep the P
 Plan: probe inside racks by loading a listener into the chain, then align at the rack output.
 
 **P2-3 Engineering.**
-- `surface.py` is about 1270 lines; split it by concern (IPC server, auto-insert, ping, probe, solve loop) behind the
+- `surface.py` is about 1300 lines; split it by concern (IPC server, auto-insert, ping, probe, solve loop) behind the
   same class, one test module each.
-- Add ASan/TSan builds of `pdc_null_test` to CI for the lock-free null bus.
-- Add random latency sets and gains with a fixed seed list to the oracle test (callback sizes are already random).
+- ASan/UBSan and TSan builds of `pdc_core_test` and `pdc_null_test` added to CI (`sanitizer-tests` in `.github/workflows/build.yml`).
+- Randomized latency sets and stereo gains with a fixed seed list added to `test_null_oracle.cpp`.
 - The Audio Unit target only builds with the Makefile or Ninja generators: under Xcode it looks for the VST3 as
   `PDCFixer.bundle`.
 

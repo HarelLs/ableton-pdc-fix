@@ -10,7 +10,7 @@ MAX_PROBE_ROUNDS = 16       # mirrors kMaxProbeRounds in pdc_ids.h (incl. the si
 MAX_PROBE_MASK = 65535
 MAX_LISTENER_ID = 65535
 
-VERSION = "0.4.0"           # mirrors PDCFIXER_VERSION_STR in pdc_version.h (bump both + CHANGELOG.md)
+VERSION = "0.4.1"           # mirrors PDCFIXER_VERSION_STR in pdc_version.h (bump both + CHANGELOG.md)
 MAX_VERSION_CODE = 999999   # mirrors kMaxVersionCode in pdc_version.h
 
 

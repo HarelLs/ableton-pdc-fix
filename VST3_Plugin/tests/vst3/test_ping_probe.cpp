@@ -43,10 +43,12 @@ void runPingProbeTests() {
         impL[0] = 0.10f;
         impR[0] = 0.10f;
         runBlock(endProc, impL.data(), impR.data(), outL.data(), outR.data(), 512, nullptr);
-        // the End keeps listening until declared + kMaxPingUnreported (480 + 2048) for a stronger arrival
+        // the End keeps listening for a stronger arrival until a whole probe at the largest plausible latency
+        // (declared + kMaxPingUnreported + kProbeLen) has come in
         CHECK(hub.channel(1).pingInFlight.load());
-        runBlock(endProc, silL.data(), silR.data(), outL.data(), outR.data(), 512, nullptr);
-        runBlock(endProc, silL.data(), silR.data(), outL.data(), outR.data(), 512, nullptr);
+        for (int b = 0; b < 4; ++b) {
+            runBlock(endProc, silL.data(), silR.data(), outL.data(), outR.data(), 512, nullptr);
+        }
         CHECK(!hub.channel(1).pingInFlight.load());
         CHECK(hub.channel(1).measuredLatency.load() == 1024);
         CHECK(endProc.getLatencySamples() == 544); // 1024 - 480 unreported reported cleanly
@@ -59,6 +61,65 @@ void runPingProbeTests() {
 
         CHECK(startProc.terminate() == Steinberg::kResultOk);
         CHECK(endProc.terminate() == Steinberg::kResultOk);
+    }
+
+    // 14a. Channels are numbered by track position: a track that moves keeps its own ping result and never
+    //      inherits the one stored by the track that had the number before.
+    {
+        hub.resetAll();
+        PdcFixer::PdcFixerProcessor a, b;
+        setupProc(a);
+        setupProc(b);
+        std::vector<float> zL(256, 0.0f), zR(256, 0.0f), oL(256, 0.0f), oR(256, 0.0f);
+        auto run = [&](PdcFixer::PdcFixerProcessor& p, SimpleParamChanges* c) {
+            runBlock(p, zL.data(), zR.data(), oL.data(), oR.data(), 256, c);
+        };
+        auto chan = [](int ch) {
+            SimpleParamChanges c;
+            c.add(PdcFixer::kParamChannel, static_cast<double>(ch - 1) / (PdcFixer::kMaxChannels - 1));
+            return c;
+        };
+        // a's set was saved with a 300-sample ping result on channel 1
+        hub.channel(1).startCount.store(1);
+        hub.channel(2).startCount.store(1);
+        hub.channel(1).measuredLatency.store(300);
+        VecStream saved;
+        CHECK(a.getState(&saved) == Steinberg::kResultOk);
+        saved.seek(0, Steinberg::IBStream::kIBSeekSet, nullptr);
+        hub.channel(1).measuredLatency.store(-1);
+        CHECK(a.setState(&saved) == Steinberg::kResultOk);
+        auto two = chan(2);
+        run(b, &two);
+        run(a, nullptr);
+        CHECK(a.getLatencySamples() == 300);
+        CHECK(b.getLatencySamples() == 0);
+        // the two tracks swap places
+        auto aTo2 = chan(2);
+        auto bTo1 = chan(1);
+        run(a, &aTo2);
+        run(b, &bTo1);
+        run(a, nullptr);
+        CHECK(a.getLatencySamples() == 300);
+        CHECK(b.getLatencySamples() == 0);
+        CHECK(a.terminate() == Steinberg::kResultOk);
+        CHECK(b.terminate() == Steinberg::kResultOk);
+        hub.resetAll();
+    }
+
+    // 14b. A ping whose End stops running is given up after 15 s instead of muting every track for good
+    {
+        hub.resetAll();
+        PdcFixer::PdcFixerProcessor other;
+        setupProc(other);
+        hub.channel(5).pingRequested.store(true);
+        std::vector<float> inL(4800, 0.5f), inR(4800, 0.5f), oL(4800, 0.0f), oR(4800, 0.0f);
+        for (int b = 0; b < 160; ++b) {
+            runBlock(other, inL.data(), inR.data(), oL.data(), oR.data(), 4800, nullptr);
+        }
+        CHECK(!hub.isAnyPingInFlight());
+        CHECK(oL[4799] == 0.5f);
+        CHECK(other.terminate() == Steinberg::kResultOk);
+        hub.resetAll();
     }
 
     // 14. Ping plausibility: a 100%-wet delay's first echo "measures" like latency (Live: 11025 smp on a
@@ -255,13 +316,18 @@ void runPingProbeTests() {
         }, meas, conf, disp, pdc);
         CHECK(meas == 88 && conf >= 80 && disp <= 1 && pdc == 88);
 
-        // Case B: Frequency-dependent 16-stage all-pass chain -> fails closed (measured == -1, pdc == 0, conf < 50)
+        // Case B: Frequency-dependent 16-stage all-pass chain + 77 smp bulk delay -> marks VAR (conf < 50,
+        //         disp >= 3, varBandMask != 0) while STILL compensating the bulk unreported latency!
         constexpr int kStages = 16;
         float x1[kStages] = {}, y1[kStages] = {};
+        std::vector<float> bulkBuf(77, 0.0f);
+        size_t bulkPos = 0;
         runMlsChain(0, 128, [&](const std::vector<float>& inL, const std::vector<float>&,
                                 std::vector<float>& outL, std::vector<float>& outR) {
             for (size_t i = 0; i < inL.size(); ++i) {
-                float s = inL[i];
+                float s = bulkBuf[bulkPos];
+                bulkBuf[bulkPos] = inL[i];
+                bulkPos = (bulkPos + 1) % bulkBuf.size();
                 for (int st = 0; st < kStages; ++st) {
                     const float y = -0.72f * s + x1[st] + 0.72f * y1[st];
                     x1[st] = s;
@@ -271,6 +337,72 @@ void runPingProbeTests() {
                 outL[i] = outR[i] = s;
             }
         }, meas, conf, disp, pdc);
-        CHECK(meas == -1 && conf >= 0 && conf < 50 && disp >= 3 && pdc == 0);
+        CHECK(conf >= 0 && conf < 50 && disp >= 3 && (hub.channel(1).pingVarBands.load() & 0x3) != 0);
+        CHECK(meas >= 77 && meas <= 90 && pdc == static_cast<Steinberg::uint32>(meas));
+
+        // Case C: High sample rates (192 kHz & 384 kHz) with > 96,000 samples of declared latency (110,000 smp)
+        // must NOT hit the old 96,000-sample ping timeout!
+        for (double sr : {44100.0, 96000.0, 192000.0, 384000.0}) {
+            hub.resetAll();
+            PdcFixer::PdcFixerProcessor sProc, eProc;
+            setupProc(sProc, sr);
+            setupProc(eProc, sr);
+            const int decl = (sr >= 192000.0) ? 110000 : 1000;
+            const int unrep = 65;
+            const int totalLat = decl + unrep;
+            SimpleParamChanges sp, ep;
+            sp.add(PdcFixer::kParamRole, 0.5);
+            sp.add(PdcFixer::kParamChannel, 0.0);
+            ep.add(PdcFixer::kParamRole, 0.0);
+            ep.add(PdcFixer::kParamChannel, 0.0);
+            ep.add(PdcFixer::kParamManualLatency, static_cast<double>(decl) / PdcFixer::kMaxManualLatency);
+            const int b = 512;
+            std::vector<float> zL(b, 0.0f), zR(b, 0.0f), sL(b), sR(b), oL(b), oR(b);
+            std::vector<float> ringL(static_cast<size_t>(totalLat), 0.0f);
+            size_t rp = 0;
+            auto runAtSr = [&](PdcFixer::PdcFixerProcessor& fx, const float* iL, const float* iR,
+                               float* outL, float* outR, SimpleParamChanges* pc) {
+                Steinberg::Vst::AudioBusBuffers inBus{}, outBus{};
+                float* inCh[2] = {const_cast<float*>(iL), const_cast<float*>(iR)};
+                float* outCh[2] = {outL, outR};
+                inBus.numChannels = outBus.numChannels = 2;
+                inBus.channelBuffers32 = inCh;
+                outBus.channelBuffers32 = outCh;
+                Steinberg::Vst::ProcessContext ctx{};
+                ctx.sampleRate = sr;
+                Steinberg::Vst::ProcessData pd{};
+                pd.processMode = Steinberg::Vst::kRealtime;
+                pd.symbolicSampleSize = Steinberg::Vst::kSample32;
+                pd.numSamples = b;
+                pd.numInputs = pd.numOutputs = 1;
+                pd.inputs = &inBus;
+                pd.outputs = &outBus;
+                pd.inputParameterChanges = pc;
+                pd.processContext = &ctx;
+                CHECK(fx.process(pd) == Steinberg::kResultOk);
+            };
+            runAtSr(sProc, zL.data(), zR.data(), oL.data(), oR.data(), &sp);
+            runAtSr(eProc, zL.data(), zR.data(), oL.data(), oR.data(), &ep);
+            SimpleParamChanges trig;
+            trig.add(PdcFixer::kParamPing, 1.0);
+            runAtSr(eProc, zL.data(), zR.data(), oL.data(), oR.data(), &trig);
+            std::vector<float> cL(b), cR(b);
+            for (int blkIdx = 0; blkIdx < 300 && (blkIdx == 0 || hub.channel(1).pingInFlight.load()); ++blkIdx) {
+                runAtSr(sProc, zL.data(), zR.data(), sL.data(), sR.data(), nullptr);
+                for (int i = 0; i < b; ++i) {
+                    const float y = ringL[rp];
+                    ringL[rp] = sL[static_cast<size_t>(i)];
+                    rp = (rp + 1) % ringL.size();
+                    cL[static_cast<size_t>(i)] = cR[static_cast<size_t>(i)] = y;
+                }
+                runAtSr(eProc, cL.data(), cR.data(), oL.data(), oR.data(), nullptr);
+            }
+            CHECK(!hub.channel(1).pingInFlight.load());
+            runAtSr(eProc, zL.data(), zR.data(), oL.data(), oR.data(), nullptr);
+            CHECK(hub.channel(1).measuredLatency.load() == totalLat);
+            CHECK(eProc.getLatencySamples() == static_cast<Steinberg::uint32>(unrep));
+            CHECK(sProc.terminate() == Steinberg::kResultOk);
+            CHECK(eProc.terminate() == Steinberg::kResultOk);
+        }
     }
 }

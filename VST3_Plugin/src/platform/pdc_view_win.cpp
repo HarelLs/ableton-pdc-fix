@@ -118,7 +118,10 @@ public:
             delete outFam;
             outFam = new Gdiplus::FontFamily(L"Consolas");
         }
-        return new Gdiplus::Font(outFam, fontSize, style, Gdiplus::UnitPixel);
+        // Only Medium is bundled: GDI+ draws nothing at all for a style the family doesn't have
+        return new Gdiplus::Font(outFam, fontSize,
+                                 outFam->IsStyleAvailable(style) ? style : Gdiplus::FontStyleRegular,
+                                 Gdiplus::UnitPixel);
     }
 
     void drawText(const std::string& text, float x, float y, float w, float h,
@@ -248,6 +251,8 @@ LRESULT CALLBACK MasterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             HDC memDc = CreateCompatibleDC(hdc);
             HBITMAP bmp = CreateCompatibleBitmap(hdc, cw, ch);
             HGDIOBJ oldBmp = SelectObject(memDc, bmp);
+            // A new bitmap holds garbage, which fractional DPI scaling can leave showing at the edges
+            PatBlt(memDc, 0, 0, cw, ch, BLACKNESS);
 
             if (st && st->ui) {
                 Gdiplus::Graphics g(memDc);

@@ -12,6 +12,13 @@
 namespace PdcFixer {
 
 struct TrackLatencyRow {
+    struct SendRoute {
+        int nullDelay = 0;
+        float gainL = 0.0f;
+        float gainR = 0.0f;
+        float crossLR = 0.0f;
+        float crossRL = 0.0f;
+    };
     int64_t trackId = 0;
     std::string name;
     std::string type; // "PING", "LOM", "NONE"
@@ -24,6 +31,8 @@ struct TrackLatencyRow {
     int nullDelay = 0;      // samples from this End's input to the Master, relative to the latest track
     int listenerVersion = -1; // lowest Listener Version code on the track (0: a listener too old to have one;
                               // -1: no listener)
+    bool approxNull = false;  // P0-2/P0-3: group devices or non-linear return send makes NULL approximate
+    std::vector<SendRoute> sendRoutes; // P0-2: linear return send contributions
 };
 
 struct RemoteSnapshot {

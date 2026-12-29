@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.4.1 (2026-12-29)
+
+### Bug fixes from a full code review
+- **Ping results**: each Chain End now keeps its own measurement, so adding, deleting or moving tracks can't hand one track another's result; a restored set no longer applies a ping to a chain that has since changed; a ping can no longer mute every track for good when its End is missing or switched off; the capture window holds a whole probe at the largest plausible latency; a second `PING ALL` is ignored while one runs.
+- **Routing**: tracks sent `Audio To` another track's input now count towards that bus (latency, `NULL` mix, group-FX flag); send residuals use the sending track's delay (they were early); two tracks that sidechain each other are warned about instead of growing their pads.
+- **Sidechains and duckers**: keyed compressors and racks named "Sidechain" or "Duck" are no longer treated as tempo-synced; synced Auto Pan's `LFO Type` switch is recognised; more tempo-synced plug-ins; MIDI effects are skipped; rack-chain taps are no longer counted as fixable; `PING ALL` re-tests previously found keys (a new answer replaces the old one) and probes even when nothing can be pinged.
+- **Safety**: the sidechain probe stays silent on any track that reaches `Ext. Out` through a group, bus or send.
+- **Reverbs and delays**: more third-party names (Valhalla, plates, chambers, springs, Lexicon, EMT) keep Live's own latency instead of being pinged.
+- **MAX LATENCY**: a bar wrap that doesn't fit the delay buffer is skipped with a warning (it used to apply a partial bar, which lines up with nothing).
+- **Stability**: fixed a deleted track stalling the Remote Script, live `NULL` glitching on every Control refresh, older `resp.json` gains overwriting fader moves, a delay-buffer allocation race, a click when a delay drops to zero, and crashes on empty audio buses.
+- **Display and install**: RMS / True Peak cover the whole refresh interval at 96/192 kHz; bold text can't vanish on Windows without a bold font; `install_mac.sh --au` finds the Audio Unit and keeps the installed copy if the build is missing.
+
+### New since v0.4.0
+- **`MIN LATENCY` / `MAX LATENCY`, Full Unwrapped `LOG` Messages & Larger Default UI (`pdc_master_ui.*`, `pdc_master_controller.cpp`, `pdc_controller.cpp`, `pdc_ids.h`, `surface.py`, `model.py`)**:
+  - Renamed `LOCK TO PLAYHEAD` and `SNAP TO BAR` to `MIN LATENCY` and `MAX LATENCY` (keeping parameter IDs and state values backwards-compatible) and added `LOG` hover explanations for both mode buttons.
+  - Added word-wrapped multi-line rendering in the `LOG` box (`wrapLogText`) so full status messages, warnings, and mode explanations display completely without trailing `...` truncation.
+  - Increased the default `PDCFixer Control` window scale to `1.5×` (`792 × 258` default, `1104 × 258` with `DIFF` open; still resizable down to `1×` or up to `3×`).
+- **Calibrated `DIFF` Spectrum & `RMS / TP / LUFS` Selector (`pdc_fft.h`, `pdc_master_spectrum.h`, `pdc_master_ui.*`, `pdc_master_processor.*`, `pdc_master_controller.cpp`, `pdc_ids.h`)**:
+  - Removed the arbitrary `+4.5 dB/oct` tilt in favor of calibrated `RMS` (`-3.01 dB` for a `0 dBFS` sine), `TP` (ITU-R BS.1770 4× oversampled True Peak `dBTP`), and `LUFS` (BS.1770-4 K-weighted 400 ms Momentary `LUFS` & K-weighted spectrum) modes with **`METERING MODE`** (`RMS | TP | LUFS`) and `ORIG / FIXED / DIFF` controls aligned to the inner FFT plot frame, `+12 dB` over-0 dB spectrum headroom (meters up to `+24 dB`), and a live color-coded readout in the bottom-left corner of the FFT frame tracking `FIXED`, `DIFF` (when `DIFF` / `NULL` is selected or clicked), or `ORIG` (when `BYPASS` is on or `FIXED == ORIG`), persisted in Master state v2.
+- **Low-latency buffer detection & notice (`pdc_master_spectrum.h`, `pdc_master_processor.*`, `pdc_master_ui.*`)**:
+  - `PdcMasterProcessor` tracks the rolling max audio block size (immune to occasional loop-wrap split blocks) and `MasterUiController` displays a buffer-size notice in the `LOG` header (`Use 256-512+ smp buffer` / `Buf: N smp (256+ OK)`), turning bright orange (`LOW BUF N smp! Use 256-512+` + status warning) whenever the host buffer is below `256` samples.
+- **Auto-ping & sidechain probe after `AUTO ADD LISTENERS` (`surface.py`, `sidechain.py`, `pdc_master_ui.h`, `pdc_master_processor.h`, `pdc_master_controller.cpp`)**:
+  - `ADD PRE-FX LISTENERS` now defaults to `ON` so `Chain Start` listeners are inserted out of the box, and `AUTO ADD LISTENERS` automatically launches `PING ALL LISTENERS` (latency ping + parallel hidden-sidechain probe + `Sync Point` insertion) once all listeners finish loading.
+- **Roadmap items**:
+  - **P0-5 (Host-skipped blocks)**: `PdcFixerProcessor` monitors `ProcessContext::continousTimeSamples` (`kContTimeValid`) and resets `unrepFilled_` on `setProcessing()` so suspended/resumed tracks never emit stale-history residuals.
+  - **P0-2 & P0-3 (Sends/returns & group devices in `NULL`)**: `ChannelSlot::sendRoutes_` adds linear return send residuals at each return's `nullDelay` (supporting `Sends Only`); non-linear/time-based sends and non-transparent group FX flag affected rows with an orange `~` badge and warning; Return-to-audio loops with active sends are detected and warned about.
+  - **P1-3 (Delay Compensation & External devices)**: Warns when Live's `delay_compensation` is off or 0-latency External Instrument/Audio Effect devices lack ping coverage.
+  - **P1-4 (`VAR` bulk PDC + dispersed frequency range display)**: `PingCorrelator` enforces at least `28` bins per sub-band (with main-lobe-aware PSR guards and dynamic Hz bounds across `22.05–384 kHz`) and compensates the earliest passband bulk latency instead of discarding `VAR` chains to LOM, while showing the exact lagging frequency range and sample offset in `LOG` (and on row hover).
+  - **P2-3 (Oracle seeds & sanitizer CI)**: Added randomized multi-seed latency/gain oracle sweeps to `test_null_oracle.cpp` and an ASan/UBSan + TSan job to `.github/workflows/build.yml`.
+
 ## v0.4.0 (2026-12-27)
 - **Audio Unit (macOS)**: `PDCFixer.component` with both `PDCFixer Listener` and `PDCFixer Control`, built from the same code through Steinberg's VST3-to-AU wrapper (`VST3_Plugin/cmake/PDCFixerAU.cmake`). Included in the disk image; `scripts/install_mac.sh --au` installs it from source.
 - **License**: now Apache-2.0 with a `NOTICE` credit file (versions up to 0.3.2 were MIT).

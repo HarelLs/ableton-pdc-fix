@@ -5,7 +5,7 @@ from .lom import (
     _dev_name, _device_latency, _is_pdc_listener, _obj_key, _rack_chains, _safe_str, _same,
     _sum_devices_latency,
 )
-from .timing import closest_bar_delay
+from .timing import bar_samples, closest_bar_delay
 
 
 # -----------------------------------------------------------------------------
@@ -30,7 +30,7 @@ class _Node(object):
 
 
 class LatencyModel(object):
-    def __init__(self, nodes, mode, tempo=120.0, sample_rate=48000.0, sig_num=4, sig_den=4):
+    def __init__(self, nodes, mode, tempo=120.0, sample_rate=48000.0, sig_num=4, sig_den=4, delay_comp=True):
         self.nodes = nodes
         self.by_key = dict((n.key, n) for n in nodes)
         self.mode = 1 if mode else 0
@@ -38,6 +38,7 @@ class LatencyModel(object):
         self.sr = sample_rate
         self.sig_num = sig_num
         self.sig_den = sig_den
+        self.delay_comp = bool(delay_comp)
         self.p = dict((n.key, int(0)) for n in nodes)   # Chain End (key-side) pads
         self.q = {}                                  # (track_key, tc_index) -> Sync Point delay
         self.listener_params = {}
@@ -46,6 +47,7 @@ class LatencyModel(object):
         self.drifting = 0
         self.pad_by_track = {}
         self._upstream_cache = {}
+        self._loop_edges = set()  # (track, key track) links whose pads would grow forever
         self.probe_ids = {}   # device key -> Listener ID of its probed key's Chain End (saved on the Sync Point)
 
     # ---- graph helpers ---------------------------------------------------------
@@ -119,36 +121,83 @@ class LatencyModel(object):
             if "pre" in kind_txt:
                 return self._in_lat(node, memo, visiting), "pre"
             return self._out(node, memo, visiting), "post"
-        rack_name = parts[0]
+        # "<rack> | <chain> | <tap>", "<chain> | <tap>" or "<rack> | <tap>": none of these can be delayed
+        name = parts[0]
         chain_name = parts[1] if len(parts) >= 3 else ""
         run = self._in_lat(node, memo, visiting)
         for d in node.devs:
             if _is_pdc_listener(d):
                 run += self._listener_delay(node, d)
                 continue
-            if getattr(d, "can_have_chains", False) and _dev_name(d).lower() == rack_name:
-                for ch in _rack_chains(d):
-                    if (not chain_name) or _safe_str(getattr(ch, "name", "")).strip().lower() == chain_name:
-                        inner = 0 if "pre" in kind_txt else _sum_devices_latency(list(getattr(ch, "devices", []) or []))
-                        return run + inner, "chain"
-                return run + _device_latency(d), "chain"
+            if getattr(d, "can_have_chains", False):
+                rack = _dev_name(d).lower() == name
+                wanted = chain_name if chain_name else name
+                if rack or not chain_name:
+                    for ch in _rack_chains(d):
+                        if _safe_str(getattr(ch, "name", "")).strip().lower() == wanted:
+                            inner = 0 if "pre" in kind_txt else _sum_devices_latency(
+                                list(getattr(ch, "devices", []) or []))
+                            return run + inner, "chain"
+                if rack:
+                    return run + (0 if "pre" in kind_txt else _device_latency(d)), "chain"
             run += _device_latency(d)
-        return self._out(node, memo, visiting), "post"
+        return self._out(node, memo, visiting), "chain"
 
     # ---- solver ---------------------------------------------------------------
+    def _depends(self, key, target, seen):
+        """True when `target` feeds `key` through audio routing or sidechain keys."""
+        if key in seen:
+            return False
+        seen.add(key)
+        node = self.by_key.get(key)
+        if node is None:
+            return False
+        feeders = list(node.children) + list(node.senders)
+        if node.input_src is not None:
+            feeders.append(_obj_key(node.input_src[0]))
+        for _dev, info in node.plan.get("tcs", []):
+            feeders.extend(_obj_key(src) for src, _tap, _prefix in info["sc"])
+        return any(k == target or self._depends(k, target, seen) for k in feeders if k != key)
+
+    def _growing_loop_edges(self, before, bumps):
+        """Sidechain links on a cycle whose pads were still growing when the solver gave up."""
+        found = set()
+        for node in self.nodes:
+            for t, (_dev, info) in enumerate(node.plan.get("tcs", [])):
+                grew = self.q.get((node.key, t), 0) > before.get((node.key, t), 0)
+                for src, _tap, _prefix in info["sc"]:
+                    sk = _obj_key(src)
+                    if sk != node.key and (grew or sk in bumps) and self._depends(sk, node.key, set()):
+                        found.add((node.key, sk))
+        return found
+
     def solve(self, max_passes=16):
-        for _ in range(max_passes):
-            new_q, bumps = self._pass(record=False)
-            changed = (new_q != self.q)
-            self.q = new_q
-            for k, r in bumps.items():
-                old = self.p.get(k, 0)
-                newp = min(MAX_DELAY_SAMPLES, old + r)
-                if newp != old:
-                    self.p[k] = newp
-                    changed = True
-            if not changed:
-                break
+        self._loop_edges = set()
+        for _attempt in range(len(self.nodes) + 1):
+            self.p = dict((n.key, 0) for n in self.nodes)
+            self.q = {}
+            bumps = {}
+            before = {}
+            for _ in range(max_passes):
+                before = self.q
+                new_q, bumps = self._pass(record=False)
+                changed = (new_q != self.q)
+                self.q = new_q
+                for k, r in bumps.items():
+                    old = self.p.get(k, 0)
+                    newp = min(MAX_DELAY_SAMPLES, old + r)
+                    if newp != old:
+                        self.p[k] = newp
+                        changed = True
+                if not changed:
+                    break
+            else:
+                # Never settled: tracks sidechain each other. Leave those links unaligned and solve again.
+                loops = self._growing_loop_edges(before, bumps) - self._loop_edges
+                if loops:
+                    self._loop_edges |= loops
+                    continue
+            break
         self._pass(record=True)
 
     def _pass(self, record):
@@ -162,6 +211,30 @@ class LatencyModel(object):
             self.aligned = 0
             self.drifting = 0
             self.pad_by_track = {}
+            if not self.delay_comp:
+                self.warnings.append(
+                    "Ableton Live Delay Compensation is OFF: turn it ON in Options for PDCFIX to work.")
+            # P0-2: Live disables PDC on a Return routed back into an audio track while sends are active.
+            for rn in self.nodes:
+                if not rn.entry.get("isReturn") or not rn.senders:
+                    continue
+                rname = _safe_str(getattr(rn.track, "name", "Return"))
+                try:
+                    ort = getattr(rn.track, "output_routing_type", None)
+                    dst = getattr(ort, "attached_object", None) if ort is not None else None
+                    if dst is not None and _obj_key(dst) in self.by_key and _obj_key(dst) != rn.key:
+                        dnode = self.by_key[_obj_key(dst)]
+                        if not dnode.entry.get("isMaster"):
+                            self.warnings.append(
+                                "Return '%s' feeds '%s' while sends are active: Live disables PDC on this loop."
+                                % (rname, _safe_str(getattr(dst, "name", "Track"))))
+                except Exception:
+                    pass
+                for an in self.nodes:
+                    if an.input_src is not None and _obj_key(an.input_src[0]) == rn.key:
+                        self.warnings.append(
+                            "Return '%s' feeds '%s' while sends are active: Live disables PDC on this loop."
+                            % (rname, _safe_str(getattr(an.track, "name", "Track"))))
         for node in self.nodes:
             cls = node.plan["cls"]
             run = self._in_lat(node, memo, visiting)
@@ -204,6 +277,13 @@ class LatencyModel(object):
                         if record:
                             self.warnings.append("'%s' is keyed from its own signal path (feedback): skipped." % _dev_name(tc_dev))
                         continue
+                    if (node.key, _obj_key(src)) in self._loop_edges:
+                        if record:
+                            self.warnings.append(
+                                "'%s' on '%s' and its key '%s' sidechain each other: no delay lines both up." % (
+                                    _dev_name(tc_dev), _safe_str(getattr(node.track, "name", "")),
+                                    _safe_str(getattr(src, "name", "key"))))
+                        continue
                     lkey, kind = self._key_lat(src, tap, memo, visiting)
                     if lkey is None:
                         continue
@@ -211,11 +291,18 @@ class LatencyModel(object):
                     need = max(need, lkey - (run + prefix))
                 q = max(0, need)
                 wrap = 0
-                # Master stays in Playhead Sync (mode 0) so the mix and analyzer never lag a bar.
+                # Master stays in Min Latency (mode 0) so the mix and analyzer never lag a bar.
                 is_master = bool(node.entry.get("isMaster", False))
                 bar_wrap = (self.mode == 1 and info["synced"] is not None and not is_master)
                 if bar_wrap:
                     wrap = self._bar(run + info["synced"] + q)
+                    if q + wrap > MAX_DELAY_SAMPLES:
+                        wrap = 0
+                    bar = bar_samples(self.tempo, self.sr, self.sig_num, self.sig_den)
+                    if record and bar and (run + info["synced"] + q + wrap) % bar:
+                        self.warnings.append(
+                            "'%s' on '%s' can't be snapped: one bar is longer than the delay buffer at this tempo "
+                            "and sample rate." % (_dev_name(tc_dev), _safe_str(getattr(node.track, "name", ""))))
                 delay = min(MAX_DELAY_SAMPLES, q + wrap)
                 new_q[(node.key, t)] = delay
                 for src, tap, prefix, lkey, kind in keys:
@@ -241,7 +328,7 @@ class LatencyModel(object):
                         self.drifting += 1
                         if is_master and self.mode == 1:
                             self.warnings.append(
-                                "'%s' on Master runs %d smp early: Master stays in Playhead Sync - move it to a "
+                                "'%s' on Master runs %d smp early: Master stays in Min Latency - move it to a "
                                 "group or return track to snap it." % (_dev_name(tc_dev), run + info["synced"]))
                     self.listener_params[lk] = {
                         "pos": POS_SYNC, "manual": seg_lom,
@@ -260,6 +347,22 @@ class LatencyModel(object):
                     self.warnings.append(
                         "'%s' on '%s': sidechain source is hidden from Live's API - set the key track's "
                         "Audio To to this plug-in for exact alignment." % (nm, _safe_str(getattr(node.track, "name", ""))))
+                # P1-3: External Instrument / External Audio Effect 0-latency warning
+                for d in node.devs:
+                    if _is_pdc_listener(d):
+                        continue
+                    d_cls = _safe_str(getattr(d, "class_name", "")).lower()
+                    d_nm = _dev_name(d).lower()
+                    if ("externalinstrument" in d_cls or "external instrument" in d_nm) and _device_latency(d) == 0:
+                        self.warnings.append(
+                            "'%s' on '%s' reports 0 smp: External Instrument hardware latency is unknown to Live."
+                            % (_dev_name(d), _safe_str(getattr(node.track, "name", ""))))
+                    elif ("externalaudioeffect" in d_cls or "external audio effect" in d_nm or
+                          d_cls == "proxyaudioeffectdevice") and _device_latency(d) == 0:
+                        if cls["start"] is None or not node.pingable:
+                            self.warnings.append(
+                                "'%s' on '%s' reports 0 smp: enable ADD PRE-FX + PING ALL to measure hardware latency."
+                                % (_dev_name(d), _safe_str(getattr(node.track, "name", ""))))
         if record:
             self._out_memo = memo
         return new_q, bumps

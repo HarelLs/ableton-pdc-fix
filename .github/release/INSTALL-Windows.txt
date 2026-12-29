@@ -20,8 +20,11 @@ copying anything.
    Folders" is on. In Settings > Link, Tempo & MIDI > Control Surface, choose
    PDCFixer (Input and Output: None).
 
-4. Put "PDCFixer Control" (Plug-Ins > VST3 > HL-Plugins) on the Master track,
-   then click AUTO ADD LISTENERS and PING ALL LISTENERS.
+4. In Settings > Audio, use a buffer size of 256-512+ samples (512 recommended;
+   low-latency buffers under 256 samples can cause dropouts or missed syncs).
+   Put "PDCFixer Control" (Plug-Ins > VST3 > HL-Plugins) on the Master track,
+   then click AUTO ADD LISTENERS (automatically pings and probes sidechains
+   once all listeners are inserted).
 
 Optional: right-click "Optional font.ttf" and choose Install for the intended
 look. Without it the plug-in uses Consolas.

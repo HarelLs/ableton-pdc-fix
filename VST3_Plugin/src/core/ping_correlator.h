@@ -25,12 +25,17 @@ public:
     static constexpr int kPreDeclaredMargin = 1024;
     static constexpr float kProbeAmp = 0.25f; // -12 dBFS peak & RMS
 
+    static constexpr int kMinBandBins = 28; // >= 28 bins guarantees theoretical PSR >= sqrt(56) = 7.48
+
     struct Result {
         bool matchedProbe = false; // true if the captured audio correlates with the 512-smp MLS probe
-        bool uncertain = false;    // true if frequency-dependent group delay or weak peak -> fail closed
-        int lagSamples = -1;       // measured latency relative to ping start (samples), or -1
-        int confidence = 0;        // 0..100
-        int dispersion = 0;        // |lagLow - lagHigh| samples across low vs high bands
+        bool uncertain = false;    // true if frequency-dependent group delay (dispersion >= 3 smp)
+        int lagSamples = -1;       // bulk integer latency (earliest passband arrival when dispersed)
+        int confidence = 0;        // 0..100 (<50 indicates VAR dispersion)
+        int dispersion = 0;        // max - min lag (samples) across frequency bands (0 = constant)
+        int varBandMask = 0;       // bitmask of bands lagging >= 3 smp
+        int varLoHz = 0;           // lowest frequency (Hz) of the lagging band(s), 0 if none
+        int varHiHz = 0;           // highest frequency (Hz) of the lagging band(s), 0 if none
         float psr = 0.0f;          // peak-to-sidelobe ratio of full-band GCC-PHAT
     };
 
@@ -181,35 +186,122 @@ public:
             return res;
         }
         res.matchedProbe = true;
-        res.lagSamples = winStart_ + lagFull;
 
-        // 4. Split-band dispersion check: compare low band (120..1200 Hz) vs high band (2000..14000 Hz)
-        const int bLowLo = std::max(bPassLo, static_cast<int>(std::ceil(120.0 / binHz)));
-        const int bLowHi = std::min(bPassHi, static_cast<int>(std::floor(1200.0 / binHz)));
-        const int bHighLo = std::max(bPassLo, static_cast<int>(std::ceil(2000.0 / binHz)));
+        // 4. Multi-band dispersion check: each band gets >= kMinBandBins (28 bins) so narrow bands
+        //    at high sample rates (96..384 kHz) still have high GCC-PHAT SNR and non-overlapping edges.
+        struct BandDef { double fLo; double fHi; };
+        constexpr BandDef kBands[4] = {
+            {120.0, 600.0},
+            {600.0, 2000.0},
+            {2000.0, 6000.0},
+            {6000.0, 14000.0},
+        };
+        const float overallMean = static_cast<float>(sumMag / static_cast<double>(passBins));
+        const int searchLo = std::max(0, lagFull - 128);
+        const int searchHi = std::min(maxSearchLag, lagFull + 128);
+
+        int bandLags[4] = {-1, -1, -1, -1};
+        int bandLoBin[4] = {0, 0, 0, 0};
+        int bandHiBin[4] = {0, 0, 0, 0};
+        int validCount = 0;
+        int minBandLag = 0;
+        int maxBandLag = 0;
+        int nextMinBin = bPassLo;
+        for (int b = 0; b < 4; ++b) {
+            int bLo = std::max(nextMinBin, static_cast<int>(std::ceil(kBands[b].fLo / binHz)));
+            int bHi = std::min(bPassHi, static_cast<int>(std::floor(std::min(kBands[b].fHi, 0.40 * sr) / binHz)));
+            if (bHi - bLo + 1 < kMinBandBins) bHi = std::min(bPassHi, bLo + kMinBandBins - 1);
+            if (bHi - bLo + 1 < kMinBandBins) break;
+            nextMinBin = bHi + 1;
+            const float bMean = bandMeanMag(bLo, bHi);
+            if (bMean <= 0.05f * overallMean) continue;
+            float pk = 0.0f, psrB = 0.0f;
+            const int bLag = findBandLag(bLo, bHi, 0.02f * bMean, searchLo, searchHi, pk, psrB);
+            const float bMaxPeak = static_cast<float>(2 * (bHi - bLo + 1)) / static_cast<float>(kFftN);
+            const float bCoh = (bMaxPeak > 1e-6f) ? (pk / bMaxPeak) : 0.0f;
+            if (bLag >= 0 && psrB >= 4.0f && bCoh >= 0.14f) {
+                bandLags[b] = bLag;
+                bandLoBin[b] = bLo;
+                bandHiBin[b] = bHi;
+                if (validCount == 0) {
+                    minBandLag = maxBandLag = bLag;
+                } else {
+                    minBandLag = std::min(minBandLag, bLag);
+                    maxBandLag = std::max(maxBandLag, bLag);
+                }
+                ++validCount;
+            }
+        }
+
+        // Coarse 2-band check (low >= 28 bins vs high >= 28 bins)
+        int bLowLo = std::max(bPassLo, static_cast<int>(std::ceil(120.0 / binHz)));
+        int bLowHi = std::min(bPassHi, static_cast<int>(std::floor(1200.0 / binHz)));
+        if (bLowHi - bLowLo + 1 < kMinBandBins) bLowHi = std::min(bPassHi, bLowLo + kMinBandBins - 1);
+        const int bHighLo = std::max(bLowHi + 1, static_cast<int>(std::ceil(2000.0 / binHz)));
         const int bHighHi = std::min(bPassHi, static_cast<int>(std::floor(std::min(14000.0, 0.40 * sr) / binHz)));
-
-        // Check band energies so a simple LPF or HPF isn't misclassified as frequency-dependent
         const float lowMean = bandMeanMag(bLowLo, bLowHi);
         const float highMean = bandMeanMag(bHighLo, bHighHi);
-        const float overallMean = static_cast<float>(sumMag / static_cast<double>(passBins));
 
-        int dispersion = 0;
-        bool bothBandsValid = false;
-        if (bLowHi - bLowLo >= 8 && bHighHi - bHighLo >= 16 &&
+        int dispersion = (validCount >= 2) ? (maxBandLag - minBandLag) : 0;
+        bool bothBandsValid = (validCount >= 2);
+        int lagL = -1, lagH = -1;
+        if (bLowHi - bLowLo + 1 >= kMinBandBins && bHighHi - bHighLo + 1 >= kMinBandBins &&
             lowMean > 0.05f * overallMean && highMean > 0.05f * overallMean) {
-            const int searchLo = std::max(0, lagFull - 128);
-            const int searchHi = std::min(maxSearchLag, lagFull + 128);
             float pkL = 0.0f, psrL = 0.0f;
             float pkH = 0.0f, psrH = 0.0f;
-            const int lagL = findBandLag(bLowLo, bLowHi, 0.02f * lowMean, searchLo, searchHi, pkL, psrL);
-            const int lagH = findBandLag(bHighLo, bHighHi, 0.02f * highMean, searchLo, searchHi, pkH, psrH);
-            if (lagL >= 0 && lagH >= 0 && psrL >= 4.0f && psrH >= 4.0f) {
+            lagL = findBandLag(bLowLo, bLowHi, 0.02f * lowMean, searchLo, searchHi, pkL, psrL);
+            lagH = findBandLag(bHighLo, bHighHi, 0.02f * highMean, searchLo, searchHi, pkH, psrH);
+            const float cL = pkL / std::max(1e-6f, static_cast<float>(2 * (bLowHi - bLowLo + 1)) / static_cast<float>(kFftN));
+            const float cH = pkH / std::max(1e-6f, static_cast<float>(2 * (bHighHi - bHighLo + 1)) / static_cast<float>(kFftN));
+            if (lagL >= 0 && lagH >= 0 && psrL >= 4.0f && psrH >= 4.0f && cL >= 0.14f && cH >= 0.14f) {
                 bothBandsValid = true;
-                dispersion = std::abs(lagL - lagH);
+                dispersion = std::max(dispersion, std::abs(lagL - lagH));
+                if (validCount < 2) {
+                    minBandLag = std::min(lagL, lagH);
+                    maxBandLag = std::max(lagL, lagH);
+                } else {
+                    minBandLag = std::min(minBandLag, std::min(lagL, lagH));
+                    maxBandLag = std::max(maxBandLag, std::max(lagL, lagH));
+                }
             }
         }
         res.dispersion = dispersion;
+
+        // When frequency dispersion is detected, align to the earliest passband arrival (minBandLag)
+        // so bulk unreported latency is still compensated without pushing any band early.
+        const int bulkLag = (bothBandsValid && dispersion >= 3 && lagFull > minBandLag + 1) ? minBandLag : lagFull;
+        res.lagSamples = winStart_ + bulkLag;
+
+        int varMask = 0;
+        int vLoHz = 0;
+        int vHiHz = 0;
+        auto addHzSpan = [&](int bLo, int bHi) {
+            const int lo = std::max(20, static_cast<int>(std::lround(static_cast<double>(bLo) * binHz)));
+            const int hi = std::min(20000, static_cast<int>(std::lround(static_cast<double>(bHi) * binHz)));
+            vLoHz = (vLoHz == 0) ? lo : std::min(vLoHz, lo);
+            vHiHz = std::max(vHiHz, hi);
+        };
+        if (dispersion >= 3) {
+            for (int b = 0; b < 4; ++b) {
+                if (bandLags[b] >= 0 && std::abs(bandLags[b] - bulkLag) >= 3) {
+                    varMask |= (1 << b);
+                    addHzSpan(bandLoBin[b], bandHiBin[b]);
+                }
+            }
+            if (varMask == 0 && lagL >= 0 && lagH >= 0) {
+                if (std::abs(lagL - bulkLag) >= 3) {
+                    varMask |= 0x3;
+                    addHzSpan(bLowLo, bLowHi);
+                }
+                if (std::abs(lagH - bulkLag) >= 3) {
+                    varMask |= 0xC;
+                    addHzSpan(bHighLo, bHighHi);
+                }
+            }
+        }
+        res.varBandMask = varMask;
+        res.varLoHz = vLoHz;
+        res.varHiHz = vHiHz;
 
         // 5. Confidence score (0..100)
         // Map psrFull: 6.5 -> 50, 20.0+ -> 100
@@ -217,7 +309,7 @@ public:
         if (bothBandsValid && dispersion > 1) {
             conf -= 18 * (dispersion - 1);
         }
-        // Fail closed when low and high bands clearly disagree on group delay (>= 3 samples spread)
+        // Mark as VAR when bands differ by >= 3 samples (bulk lag is still returned!)
         if (bothBandsValid && dispersion >= 3) {
             conf = std::min(conf, 40);
             res.uncertain = true;
@@ -272,12 +364,14 @@ private:
         }
         if (bestLag < 0 || !(bestAbs > 0.0f)) return -1;
 
-        // Sidelobe RMS across the entire 4096-point correlation excluding a ±8-sample guard around the peak
+        // Sidelobe RMS across the 4096-point correlation excluding the band's main-lobe width
+        const int bandBins = std::max(1, bHi - bLo + 1);
+        const int guard = std::clamp(kFftN / (2 * bandBins), 8, 96);
         double sumSq = 0.0;
         int cnt = 0;
         for (int i = 0; i < kFftN; ++i) {
             const int d = std::abs(i - bestLag);
-            if (d <= 8 || d >= kFftN - 8) continue;
+            if (d <= guard || d >= kFftN - guard) continue;
             const float v = workRe_[static_cast<size_t>(i)];
             sumSq += static_cast<double>(v) * v;
             ++cnt;

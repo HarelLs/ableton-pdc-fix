@@ -5,6 +5,8 @@
 #include "pluginterfaces/base/fstrdefs.h"
 #include "public.sdk/source/vst/vstparameters.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace PdcFixer {
@@ -14,11 +16,11 @@ Steinberg::tresult PLUGIN_API PdcMasterController::initialize(Steinberg::FUnknow
     if (res != Steinberg::kResultOk) return res;
 
     auto* modeParam = new Steinberg::Vst::StringListParameter(STR16("Delay Mode"), kMasterParamMode);
-    modeParam->appendString(STR16("Lock to Playhead"));
-    modeParam->appendString(STR16("Snap to Bar"));
+    modeParam->appendString(STR16("Min Latency"));
+    modeParam->appendString(STR16("Max Latency"));
     parameters.addParameter(modeParam);
 
-    parameters.addParameter(STR16("Add Pre-FX Listeners"), STR16(""), 1, 0.0,
+    parameters.addParameter(STR16("Add Pre-FX Listeners"), STR16(""), 1, 1.0,
                             Steinberg::Vst::ParameterInfo::kCanAutomate, kMasterParamIncludeStart);
     parameters.addParameter(STR16("Bypass"), STR16(""), 1, 0.0,
                             Steinberg::Vst::ParameterInfo::kCanAutomate, kMasterParamBypass);
@@ -30,6 +32,12 @@ Steinberg::tresult PLUGIN_API PdcMasterController::initialize(Steinberg::FUnknow
                             Steinberg::Vst::ParameterInfo::kCanAutomate, kMasterParamShowFixed);
     parameters.addParameter(STR16("Show Diff Trace"), STR16(""), 1, 1.0,
                             Steinberg::Vst::ParameterInfo::kCanAutomate, kMasterParamShowDiffTrace);
+
+    auto* meterParam = new Steinberg::Vst::StringListParameter(STR16("Meter Mode"), kMasterParamMeterMode);
+    meterParam->appendString(STR16("RMS"));
+    meterParam->appendString(STR16("True Peak"));
+    meterParam->appendString(STR16("LUFS"));
+    parameters.addParameter(meterParam);
 
     auto ring = MasterSpectrumRegistry::instance().getOrCreate(0);
     ui_ = std::make_shared<MasterUiController>(ring);
@@ -65,6 +73,7 @@ void PdcMasterController::applyToModel(Steinberg::Vst::ParamID tag, Steinberg::V
         case kMasterParamShowOrig: model_.showOrig = flag; break;
         case kMasterParamShowFixed: model_.showFixed = flag; break;
         case kMasterParamShowDiffTrace: model_.showDiffTrace = flag; break;
+        case kMasterParamMeterMode: model_.meterMode = std::clamp(static_cast<int>(std::llround(value * 2.0)), 0, 2); break;
         default: break;
     }
 }
@@ -106,6 +115,14 @@ Steinberg::tresult PLUGIN_API PdcMasterController::setComponentState(Steinberg::
     readBool(kMasterParamShowOrig, model_.showOrig);
     readBool(kMasterParamShowFixed, model_.showFixed);
     readBool(kMasterParamShowDiffTrace, model_.showDiffTrace);
+    if (ver < 2) {
+        model_.meterMode = 0;
+        EditControllerEx1::setParamNormalized(kMasterParamMeterMode, 0.0);
+    }
+    if (ver >= 2 && s.readInt32(v)) {
+        model_.meterMode = std::clamp<int>(v, 0, 2);
+        EditControllerEx1::setParamNormalized(kMasterParamMeterMode, static_cast<double>(model_.meterMode) / 2.0);
+    }
     syncUiFromModel();
     return Steinberg::kResultOk;
 }

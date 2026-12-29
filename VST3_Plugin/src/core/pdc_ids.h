@@ -19,7 +19,7 @@ static const Steinberg::FUID kMasterControllerUID(0x5B8F32C3, 0x1A2B4C3D, 0x9E8D
 enum ParamIds : Steinberg::Vst::ParamID {
     kParamRole = 100,             // 0 = End, 1 = Start, 2 = Master
     kParamChannel = 101,          // 1..128
-    kParamMode = 102,             // 0 = Playhead Sync, 1 = Snap to Bar
+    kParamMode = 102,             // 0 = Min Latency, 1 = Max Latency
     kParamGrid = 103,             // Legacy grid param
     kParamManualLatency = 104,    // 0..240000 samples (auto-filled by LOM or manual)
     kParamPing = 105,             // Momentary trigger (Ping this channel, or Ping All on Master)
@@ -37,13 +37,14 @@ enum ParamIds : Steinberg::Vst::ParamID {
 };
 
 enum MasterParamIds : Steinberg::Vst::ParamID {
-    kMasterParamMode = 200,          // 0 = Lock to Playhead, 1 = Snap to Bar
+    kMasterParamMode = 200,          // 0 = Min Latency, 1 = Max Latency
     kMasterParamIncludeStart = 201,  // 0 = End only, 1 = Start + End
     kMasterParamBypass = 202,        // 0 = Active, 1 = Bypass
     kMasterParamShowDiff = 203,      // 0 = Collapsed (528px), 1 = Expanded (736px)
     kMasterParamShowOrig = 204,      // 0/1 spectrum trace toggle
     kMasterParamShowFixed = 205,     // 0/1 spectrum trace toggle
-    kMasterParamShowDiffTrace = 206  // 0/1 spectrum trace toggle
+    kMasterParamShowDiffTrace = 206, // 0/1 spectrum trace toggle
+    kMasterParamMeterMode = 207      // 0 = RMS, 1 = True Peak, 2 = LUFS
 };
 
 constexpr int kMaxChannels = 128;
@@ -58,6 +59,6 @@ constexpr int kMaxListenerId = 65535;
 constexpr uint32_t kStateMagic = 0x50444346;       // 'PDCF'
 constexpr uint32_t kStateVersion = 5;              // v4: Position + Align Delay is an applied delay; v5: Listener ID + Probe Key
 constexpr uint32_t kMasterStateMagic = 0x50444D53; // 'PDMS'
-constexpr uint32_t kMasterStateVersion = 1;
+constexpr uint32_t kMasterStateVersion = 2;              // v2: Meter Mode (RMS / True Peak / LUFS)
 
 } // namespace PdcFixer

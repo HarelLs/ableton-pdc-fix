@@ -74,7 +74,7 @@ void advance() {
 std::string syncedLine() {
     if (!demo.added) return "Click AUTO ADD LISTENERS to insert PDCFixer Listener across tracks.";
     if (demo.bypass) return "BYPASS ON (0-latency passthrough)";
-    std::string line = demo.mode ? "Synced (Snap to Bar)." : "Synced to playhead (0 extra delay).";
+    std::string line = demo.mode ? "Synced (MAX LATENCY)." : "Synced (MIN LATENCY - 0 extra delay).";
     if (demo.measured == kPingable) line += " 6 sidechain key(s) sample-aligned.";
     return line;
 }

@@ -3,8 +3,10 @@ from __future__ import absolute_import, division, unicode_literals
 import math
 
 from .constants import MAX_NULL_DELAY
-from .lom import _obj_key, _safe_str
-from .sidechain import _routes_out_of_live
+from .layout import _is_time_based
+from .lom import _dev_name, _is_pdc_listener, _is_pdc_master, _obj_key, _rack_chains, _safe_str
+from .params import _get_param_norm
+from .sidechain import _output_bus
 
 
 def _track_linear_gain(track):
@@ -110,24 +112,26 @@ def _mat_mul(b, a):
 
 def _effective_mix_matrix(node, master_track=None):
     """Effective 2x2 stereo gain matrix (gLL, gLR, gRL, gRR) of a track's signal at the Master:
-    composes its own and every enclosing group's mute / solo / fader / pan / crossfader;
-    all zeros when the output never reaches the Master (Master, Ext. Out, Sends Only)."""
+    composes its own and every following group's / 'Audio To' bus track's mute / solo / fader / pan / crossfader;
+    all zeros when the output never reaches the Master (Master, Ext. Out, Sends Only, a sidechain input)."""
     if node.entry["isMaster"]:
         return (0.0, 0.0, 0.0, 0.0)
     m = (1.0, 0.0, 0.0, 1.0)
     cur = node.track
     seen = set()
-    while cur is not None and any(x > 0.0 for x in m):
-        k = _obj_key(cur)
-        if not k or k in seen:
-            break
-        seen.add(k)
-        out_name = _safe_str(getattr(getattr(cur, "output_routing_type", None), "display_name", "")).strip().lower()
-        if _routes_out_of_live(cur) or out_name == "sends only":
-            return (0.0, 0.0, 0.0, 0.0)
-        stage = _track_stereo_matrix(cur, master_track)
-        m = _mat_mul(stage, m)
-        cur = getattr(cur, "group_track", None)
+    try:
+        while cur is not None and any(x > 0.0 for x in m):
+            k = _obj_key(cur)
+            if not k or k in seen:
+                break
+            seen.add(k)
+            kind, nxt = _output_bus(cur, master_track)
+            if kind == "none":
+                return (0.0, 0.0, 0.0, 0.0)
+            m = _mat_mul(_track_stereo_matrix(cur, master_track), m)
+            cur = nxt
+    except Exception:
+        return (0.0, 0.0, 0.0, 0.0)  # a track that was just deleted
     return tuple(max(0.0, min(2.0, x)) for x in m)
 
 
@@ -148,3 +152,141 @@ def _null_delays(model):
             ends_in[node.key] = model.out(node) - model.p.get(node.key, 0)
     latest = max(ends_in.values()) if ends_in else 0
     return dict((k, max(0, min(MAX_NULL_DELAY, latest - v))) for k, v in ends_in.items())
+
+
+def _send_linear_gain(send_param):
+    """Best-effort linear gain for one Live mixer send knob (0.0 at -inf, 1.0 at 0 dB)."""
+    if send_param is None:
+        return 0.0
+    try:
+        val = float(getattr(send_param, "value", 0.0))
+        if val <= 0.0001:
+            return 0.0
+        if hasattr(send_param, "str_for_value"):
+            s = _safe_str(send_param.str_for_value(val)).lower().replace("db", "").strip()
+            if "inf" in s:
+                return 0.0
+            try:
+                db = float(s)
+                return max(0.0, min(2.0, 10.0 ** (db / 20.0)))
+            except Exception:
+                pass
+        return max(0.0, min(1.0, val ** 3.0))
+    except Exception:
+        return 0.0
+
+
+def _device_enabled(dev):
+    try:
+        for p in list(getattr(dev, "parameters", []) or []):
+            if _safe_str(getattr(p, "name", "")).strip().lower() == "device on":
+                return _get_param_norm(p) >= 0.5
+    except Exception:
+        pass
+    return True
+
+
+def _is_transparent_gain_device(dev):
+    """True when a device adds no non-linear/time-based/spectral processing (listeners, bypassed FX, Utility)."""
+    if _is_pdc_listener(dev) or _is_pdc_master(dev) or not _device_enabled(dev):
+        return True
+    cls = _safe_str(getattr(dev, "class_name", ""))
+    if cls == "StereoGain":
+        return True
+    if getattr(dev, "can_have_chains", False):
+        chains = _rack_chains(dev)
+        return all(_is_transparent_gain_device(d) for ch in chains for d in list(getattr(ch, "devices", []) or []))
+    return False
+
+
+def _is_linear_return_device(dev):
+    """True when a return device is linear/gain/EQ (not time-based delay/reverb and not dynamic/saturator)."""
+    if _is_transparent_gain_device(dev):
+        return True
+    if _is_time_based(dev):
+        return False
+    cls = _safe_str(getattr(dev, "class_name", ""))
+    if cls in ("Eq8", "FilterEQ3", "ChannelEq"):
+        return True
+    nm = (_dev_name(dev) + " " + _safe_str(getattr(dev, "class_display_name", ""))).lower()
+    if any(k in nm for k in ("eq", "gain", "trim", "utility")) and not any(
+            bad in nm for bad in ("dynamic", "comp", "limit", "sat", "dist", "drive", "crush")):
+        return True
+    if getattr(dev, "can_have_chains", False):
+        chains = _rack_chains(dev)
+        return all(_is_linear_return_device(d) for ch in chains for d in list(getattr(ch, "devices", []) or []))
+    return False
+
+
+def _is_linear_return(track):
+    try:
+        devs = list(getattr(track, "devices", []) or [])
+        return all(_is_linear_return_device(d) for d in devs)
+    except Exception:
+        return False
+
+
+def _group_has_nontransparent_devices(node):
+    """True if a group or bus track after this one holds enabled non-transparent audio FX (P0-3)."""
+    try:
+        cur = node.track if node.entry.get("isGroup") else _output_bus(node.track)[1]
+        seen = set()
+        while cur is not None:
+            k = _obj_key(cur)
+            if not k or k in seen:
+                break
+            seen.add(k)
+            for d in list(getattr(cur, "devices", []) or []):
+                if not _is_transparent_gain_device(d):
+                    return True
+            cur = _output_bus(cur)[1]
+    except Exception:
+        pass
+    return False
+
+
+def _send_null_routes(node, returns, null_delays, master_track=None):
+    """P0-2: computes linear return send contributions ([delay, gLQ, gRQ, gLRQ, gRLQ], max 4)
+    and whether any active send targets a non-linear / time-based return track."""
+    if node.entry.get("isMaster") or not returns:
+        return [], False
+    try:
+        sends = list(getattr(getattr(node.track, "mixer_device", None), "sends", []) or [])
+    except Exception:
+        sends = []
+    if not sends:
+        return [], False
+    track_own = _track_stereo_matrix(node.track, master_track)
+    if not any(x > 0.0 for x in track_own):
+        return [], False
+    routes = []
+    has_nonlinear = False
+    for idx, send_p in enumerate(sends):
+        if idx >= len(returns):
+            break
+        ret_node = returns[idx]
+        if ret_node.key == node.key:
+            continue
+        sg = _send_linear_gain(send_p)
+        if sg <= 0.0:
+            continue
+        ret_mat = _effective_mix_matrix(ret_node, master_track)
+        if not any(x > 0.0 for x in ret_mat):
+            continue
+        if not _is_linear_return(ret_node.track):
+            has_nonlinear = True
+            continue
+        if len(routes) >= 4:
+            has_nonlinear = True
+            continue
+        comb = _mat_mul(ret_mat, track_own)
+        scaled = tuple(max(0.0, min(2.0, sg * x)) for x in comb)
+        if any(x > 0.0 for x in scaled):
+            routes.append([
+                int(null_delays.get(node.key, 0)),  # sends are aligned: same total delay as the dry path
+                int(round(scaled[0] * 10000.0)),
+                int(round(scaled[3] * 10000.0)),
+                int(round(scaled[1] * 10000.0)),
+                int(round(scaled[2] * 10000.0)),
+            ])
+    return routes, has_nonlinear

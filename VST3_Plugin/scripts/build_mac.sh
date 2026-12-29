@@ -30,13 +30,18 @@ if [ -z "$VST3_BUNDLE" ] || [ ! -d "$VST3_BUNDLE" ]; then
     exit 1
 fi
 if [ "$TARGET" = "PDCFixerAU" ]; then
-    BUNDLE="$BUILD_DIR/AU/Release/PDCFixer.component"
+    # Makefile / Ninja builds don't have the Release/ level
+    BUNDLE="$(find "$BUILD_DIR/AU" -maxdepth 2 -name 'PDCFixer.component' -type d -print -quit 2>/dev/null || true)"
     DEST="$HOME/Library/Audio/Plug-Ins/Components/PDCFixer.component"
     OTHER="$HOME/Library/Audio/Plug-Ins/VST3/PDCFixer.vst3"
 else
     BUNDLE="$VST3_BUNDLE"
     DEST="$HOME/Library/Audio/Plug-Ins/VST3/PDCFixer.vst3"
     OTHER="$HOME/Library/Audio/Plug-Ins/Components/PDCFixer.component"
+fi
+if [ -z "$BUNDLE" ] || [ ! -d "$BUNDLE" ]; then  # keep what is installed
+    echo "ERROR: built plug-in not found under $BUILD_DIR (build failed?)" >&2
+    exit 1
 fi
 mkdir -p "$(dirname "$DEST")"
 rm -rf "$DEST"

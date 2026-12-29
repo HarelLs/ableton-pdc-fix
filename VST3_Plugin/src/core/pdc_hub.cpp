@@ -60,7 +60,8 @@ ChannelSlot& PdcHub::channel(int ch1Based) {
 
 void PdcHub::requestPing(int ch1Based) {
     auto& slot = channel(ch1Based);
-    if (slot.hasStart()) {
+    if (slot.hasStart() && slot.hasEnd()) {  // without an End nothing would ever finish the ping
+        slot.measOwner.store(0, std::memory_order_relaxed);
         slot.pingInFlight.store(false, std::memory_order_relaxed);
         slot.pingElapsed.store(0, std::memory_order_relaxed);
         slot.measuredLatency.store(-1, std::memory_order_relaxed);
@@ -68,6 +69,9 @@ void PdcHub::requestPing(int ch1Based) {
         slot.preAtPing.store(-1, std::memory_order_relaxed);
         slot.pingConfidence.store(-1, std::memory_order_relaxed);
         slot.pingDispersion.store(0, std::memory_order_relaxed);
+        slot.pingVarBands.store(0, std::memory_order_relaxed);
+        slot.pingVarLoHz.store(0, std::memory_order_relaxed);
+        slot.pingVarHiHz.store(0, std::memory_order_relaxed);
         slot.pingRequested.store(true, std::memory_order_release);
     }
 }
@@ -75,6 +79,13 @@ void PdcHub::requestPing(int ch1Based) {
 void PdcHub::requestPingAll() {
     for (int ch = 1; ch <= kNumChannels; ++ch) {
         requestPing(ch);
+    }
+}
+
+void PdcHub::cancelPings() {
+    for (auto& ch : channels_) {
+        ch.pingRequested.store(false, std::memory_order_relaxed);
+        ch.pingInFlight.store(false, std::memory_order_relaxed);
     }
 }
 
@@ -119,11 +130,16 @@ void PdcHub::resetAll() {
         ch.measuredLatency.store(-1, std::memory_order_relaxed);
         ch.manualAtPing.store(-1, std::memory_order_relaxed);
         ch.preAtPing.store(-1, std::memory_order_relaxed);
+        ch.measOwner.store(0, std::memory_order_relaxed);
         ch.activeLatency.store(0, std::memory_order_relaxed);
         ch.unreportedLat.store(0, std::memory_order_relaxed);
         ch.pingConfidence.store(-1, std::memory_order_relaxed);
         ch.pingDispersion.store(0, std::memory_order_relaxed);
+        ch.pingVarBands.store(0, std::memory_order_relaxed);
+        ch.pingVarLoHz.store(0, std::memory_order_relaxed);
+        ch.pingVarHiHz.store(0, std::memory_order_relaxed);
         ch.setMixGain(1.0f);
+        ch.clearSendRoutes();
         ch.nullDelay.store(0, std::memory_order_relaxed);
     }
 }

@@ -97,7 +97,7 @@ EXPORT void pdc_create() {
     PdcWeb::reset();
     ui = std::make_unique<MasterUiController>(PdcWeb::ring());
     ui->setResizeCallback([](int, int) { resized = true; });
-    // Open the way the README screenshot shows it: SNAP TO BAR with the spectrum panel.
+    // Open the way the README screenshot shows it: MAX LATENCY with the spectrum panel.
     MasterUiModel model = ui->model();
     model.mode = 1;
     model.showDiff = 1;

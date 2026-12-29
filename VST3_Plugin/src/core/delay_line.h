@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 
 namespace PdcFixer {
 
@@ -44,6 +45,8 @@ public:
 
     // NOT real-time safe (allocates). Idempotent.
     void allocate() {
+        // The background service and a host callback can both get here; the audio thread never does.
+        std::lock_guard<std::mutex> lock(allocMu_);
         if (isReady()) return;
         storage_.reset(new float[kCapacity * 2]());
         buf_.store(storage_.get(), std::memory_order_release);
@@ -59,7 +62,7 @@ public:
             outR = inR;
             return true;
         }
-        float* b = buf_.load(std::memory_order_relaxed);
+        float* b = buf_.load(std::memory_order_acquire);
         if (b == nullptr) {
             outL = 0.0f;
             outR = 0.0f;
@@ -85,6 +88,7 @@ public:
     }
 
 private:
+    std::mutex allocMu_;
     std::unique_ptr<float[]> storage_;
     std::atomic<float*> buf_{nullptr};
     std::atomic<bool> wantAlloc_{false};

@@ -29,24 +29,24 @@
       "Turns all compensation off for a quick before and after comparison."
     ],
     [
-      "LOCK TO PLAYHEAD",
+      "MIN LATENCY",
       "Aligns latency and sidechains to the exact sample, with no extra bar of delay."
     ],
     [
-      "SNAP TO BAR",
-      "Like Lock to Playhead, and also rounds the delay before tempo-synced duckers up to a whole bar so they land on the grid."
+      "MAX LATENCY",
+      "Like Min Latency, and also rounds the delay before tempo-synced duckers up to a whole bar so they land on the grid."
     ],
     [
       "AUTO ADD LISTENERS",
-      "Adds PDCFixer Listener devices to your tracks, groups, returns and Master, and updates old ones."
+      "Adds PDCFixer Listener devices to your tracks, groups, returns and Master, updates old ones, and automatically runs a latency ping and sidechain probe."
     ],
     [
       "ADD PRE-FX LISTENERS",
-      "Sets whether Auto Add also puts listeners before the effects, so Ping All can measure real latency."
+      "Defaults to ON so Auto Add also puts listeners before the effects, allowing automatic ping and sidechain probing."
     ],
     [
       "PING ALL LISTENERS",
-      "Measures the real latency of each track and finds hidden sidechain sources."
+      "Re-measures the real latency of each track and re-scans hidden sidechain sources."
     ],
     [
       "SCAN",
@@ -66,11 +66,11 @@
     ],
     [
       "Track list",
-      "Click a track to jump to it in Live. Click Latency to switch between samples and ms. PING: measured. LOM: reported by Live. VAR: changes with frequency, so Live’s value is kept. OLD: run Auto Add to update."
+      "Click a track to jump to it in Live. Click Latency to switch between samples and ms. PING: measured. LOM: reported by Live. VAR: frequency-dependent delay (compensates the bulk passband lag and warns on dispersion). ~: partial approximation (group FX or non-linear send). OLD: run Auto Add to update."
     ],
     [
-      "ORIG / FIXED / DIFF",
-      "Shows or hides each spectrum line: without the fix (white), with it (blue) and the difference (orange)."
+      "ORIG / FIXED / DIFF & METERING MODE",
+      "Shows or hides each spectrum line: without the fix (white), with it (blue) and the difference (orange), with RMS / TP / LUFS metering, +12 dB headroom, and a bottom-left live readout."
     ]
   ],
   "install": {
@@ -96,7 +96,7 @@
         "text": "In Live: Settings > Link, Tempo & MIDI > Control Surface, choose PDCFixer (Input and Output: None)."
       },
       {
-        "text": "Put PDCFixer Control on the Master track, then click AUTO ADD LISTENERS and PING ALL LISTENERS."
+        "text": "Put PDCFixer Control on the Master track, then click AUTO ADD LISTENERS (use a 256–512+ sample buffer at 44.1/48 kHz; higher sample rates need proportionally larger buffers)."
       }
     ],
     "windows": [
@@ -115,7 +115,7 @@
         "text": "In Live: Settings > Link, Tempo & MIDI > Control Surface, choose PDCFixer (Input and Output: None)."
       },
       {
-        "text": "Put PDCFixer Control on the Master track, then click AUTO ADD LISTENERS and PING ALL LISTENERS."
+        "text": "Put PDCFixer Control on the Master track, then click AUTO ADD LISTENERS (use a 256–512+ sample buffer at 44.1/48 kHz; higher sample rates need proportionally larger buffers)."
       }
     ]
   },

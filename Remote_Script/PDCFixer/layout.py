@@ -21,7 +21,8 @@ _TIME_BASED_CLASSES = ("Delay", "Echo", "FilterDelay", "GrainDelay", "PingPongDe
 
 _TIME_BASED_KEYWORDS = ("delay", "echo", "reverb", "verb", "convol", "looper", "beat repeat", "grain",
                         "spectral time", "shimmer", "pro-r", "blackhole", "supermassive", "raum", "replika",
-                        "timeless", "portal")
+                        "timeless", "portal", "valhalla", "lexicon", "emt 140", "emt140", "emt 250", "emt250",
+                        "seventh heaven", "crystalline", "space designer", " plate", "chamber", " spring")
 
 
 def _is_time_based(dev):
@@ -30,7 +31,7 @@ def _is_time_based(dev):
     cls = _safe_str(getattr(dev, "class_name", ""))
     if cls in _TIME_BASED_CLASSES:
         return True
-    names = (_dev_name(dev) + " " + _safe_str(getattr(dev, "class_display_name", ""))).lower()
+    names = (" " + _dev_name(dev) + " " + _safe_str(getattr(dev, "class_display_name", ""))).lower()
     if any(k in names for k in _TIME_BASED_KEYWORDS):
         return True
     for ch in _rack_chains(dev):

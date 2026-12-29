@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import PDCFixer  # noqa: E402
-from PDCFixer import constants, params, sidechain, timing  # noqa: E402
+from PDCFixer import constants, layout, null_monitor, params, sidechain, timing  # noqa: E402
 
 LISTENER = constants.LISTENER_NAME
 
@@ -417,7 +417,7 @@ class RemoteScriptTests(SurfaceCase):
         res_lock = self.scan(mode=0)
         sync = by_pos(bass, 1.0)[0]
         self.assertEqual(pval(sync, "Mode"), 0.0)
-        self.assertIn("SNAP TO BAR", res_lock["status"])
+        self.assertIn("MAX LATENCY", res_lock["status"])
 
         res = self.scan(mode=1)
         self.assertEqual(pval(sync, "Mode"), 1.0)            # plug-in wraps live with host tempo
@@ -437,7 +437,7 @@ class RemoteScriptTests(SurfaceCase):
         res = self.scan(mode=1)
         for d in listeners(song.master_track):
             self.assertEqual(pval(d, "Mode"), 0.0)
-        self.assertTrue(any("Master stays in Playhead Sync" in w for w in res["warnings"]))
+        self.assertTrue(any("Master stays in Min Latency" in w for w in res["warnings"]))
 
     def test_audio_to_device_sidechain_and_hidden_routing_warning(self):
         song, kick, bass = kick_bass_song(lambda k: [
@@ -742,11 +742,22 @@ class SidechainProbeTests(SurfaceCase):
         self.assertEqual(sim.rounds, [])
         self.assertTrue(any("AUTO ADD LISTENERS once" in w for w in res["warnings"]))
         self.insert()
-        self.assertEqual([d.name for d in lead.devices], [LISTENER, "Pro-C 3", LISTENER])
+        # Upgrading listeners auto-pings and probes hidden sidechains right away: Sync Point is already inserted & aligned
+        self.assertEqual([d.name for d in lead.devices], [LISTENER, LISTENER, "Pro-C 3", LISTENER])
         self.assertFalse(any(d in old for d in lead.devices))  # replaced, same layout
         self.assertEqual(pval(lead.devices[0], "Position"), 0.5)
+        self.assertEqual(pval(lead.devices[1], "Position"), 1.0)
         self.assertEqual(pval(lead.devices[-1], "Position"), 0.0)
-        self.ping_all()
+        self.assertEqual(psamples(by_pos(lead, 1.0)[0], "Align Delay"), 131)
+
+    def test_auto_insert_automatically_pings_and_probes_hidden_sidechain(self):
+        song, drums, lead = panel_song()
+        surf = self.surface(song)
+        sim = ProbeSim(surf, {lead: drums})
+        # Clicking AUTO ADD LISTENERS with ADD PRE-FX ON automatically pings & probes without pressing PING ALL
+        self.insert(with_start=True)
+        self.assertEqual(sim.rounds, [7])
+        self.assertEqual([d.name for d in lead.devices], [LISTENER, LISTENER, "Pro-C 3", LISTENER])
         self.assertEqual(psamples(by_pos(lead, 1.0)[0], "Align Delay"), 131)
 
     def test_listeners_saved_before_v032_are_upgraded_keeping_their_state(self):
@@ -1003,6 +1014,191 @@ class MixerStereoAndLiveListenerTests(SurfaceCase):
         param(end_k, "Measured Latency").value = 150.0 / constants.MAX_MANUAL_LAT
         self.scan()
         self.assertEqual(psamples(sync_b, "Align Delay"), 150)
+
+
+class RoadmapEdgeCaseTests(SurfaceCase):
+    """P0-2 (send/return nulling & Return->Audio uncompensated loop warning),
+    P0-3 (group device approximate null flag), and P1-3 (Delay Comp off & External devices)."""
+
+    def test_linear_and_nonlinear_returns_and_return_loop_warning(self):
+        ret_lin = MockTrack(30, "A-EQ", devices=[MockDevice("EQ Eight", class_name="Eq8", latency=100)])
+        ret_verb = MockTrack(31, "B-Verb", devices=[MockDevice("Reverb", class_name="Reverb", latency=200)])
+        tr1 = MockTrack(1, "Synth", devices=[MockDevice("Comp", latency=500)])
+        tr1.mixer_device.sends = [MockParam("Send A", 0.0, 1.0, 1.0), MockParam("Send B", 0.0, 1.0, 0.0)]
+        tr2 = MockTrack(2, "Pad", devices=[MockDevice("Comp", latency=100)])
+        tr2.mixer_device.sends = [MockParam("Send A", 0.0, 1.0, 0.0), MockParam("Send B", 0.0, 1.0, 1.0)]
+        tr2.current_monitoring_state = 0
+        tr2.input_routing_type = MockRoutingType("A-EQ", ret_lin)
+        tr2.input_routing_channel = MockRoutingChannel("Post Mixer")
+
+        song = MockSong([tr1, tr2])
+        song.return_tracks = [ret_lin, ret_verb]
+        self.surface(song)
+        self.insert(with_start=True)
+        param(listeners(tr1)[-1], "Measured Latency").value = 540.0 / constants.MAX_MANUAL_LAT
+        param(listeners(tr2)[-1], "Measured Latency").value = 140.0 / constants.MAX_MANUAL_LAT
+
+        res = self.scan()
+        rows = {r["name"].split("  [")[0]: r for r in res["rows"]}
+        # tr1 sends to linear EQ return -> sends route emitted at A-EQ's nullDelay (400 = 540 - 140... wait max=540, ret_lin=540+100=640 -> ret_lin nullDelay=0)
+        self.assertIn("sends", rows["Synth"])
+        self.assertFalse(rows["Synth"].get("approx", False))
+        # tr2 sends to Reverb return with unreported latency -> flagged approx + warning
+        self.assertTrue(rows["Pad"].get("approx", False))
+        self.assertTrue(any("send path not nulled" in w for w in res["warnings"]))
+        # Return A-EQ feeds Pad while sends are active -> Live PDC loop warning
+        self.assertTrue(any("disables PDC on this loop" in w for w in res["warnings"]))
+
+    def test_group_nontransparent_devices_flag_approx_null(self):
+        grp = MockTrack(20, "Bus", is_foldable=True, devices=[MockDevice("Saturator", class_name="Saturator")])
+        tr = MockTrack(21, "Lead", devices=[MockDevice("EQ", latency=100)])
+        tr.group_track = grp
+        song = MockSong([grp, tr])
+        self.surface(song)
+        self.insert(with_start=True)
+        param(listeners(tr)[-1], "Measured Latency").value = 150.0 / constants.MAX_MANUAL_LAT
+        res = self.scan()
+        rows = {r["name"].split("  [")[0]: r for r in res["rows"]}
+        self.assertTrue(rows["Lead"].get("approx", False))
+        self.assertTrue(rows["[GRP] Bus"].get("approx", False))
+        self.assertTrue(any("group track holds audio FX" in w for w in res["warnings"]))
+
+    def test_delay_comp_off_and_external_instrument_warnings(self):
+        tr = MockTrack(1, "HW Synth", devices=[MockDevice("External Instrument", class_name="ExternalInstrument", latency=0)])
+        song = MockSong([tr])
+        song.delay_compensation = False
+        self.surface(song)
+        self.insert(with_start=False)
+        res = self.scan()
+        self.assertTrue(any("Delay Compensation is OFF" in w for w in res["warnings"]))
+        self.assertTrue(any("External Instrument" in w for w in res["warnings"]))
+
+    def test_all_ableton_sample_rates_supported(self):
+        for sr in constants._STANDARD_RATES:
+            bar = int(round(2.0 * sr))  # 120 BPM, 4/4
+            wrap = timing.closest_bar_delay(1000, 120.0, sr, 4, 4)
+            need = bar - (1000 % bar)
+            # A wrap that doesn't fit the delay buffer is skipped: a partial bar lines up with nothing
+            self.assertEqual(wrap, need if need <= constants.MAX_DELAY_SAMPLES else 0)
+            tr = MockTrack(1, "Track", devices=[MockDevice("EQ", latency=100)])
+            tr.devices[0].latency_in_ms = 100.0 * 1000.0 / sr
+            song = MockSong([tr])
+            surf = self.surface(song)
+            res = self.rpc({"cmd": "scan", "mode": 0, "bypass": 0, "sr": sr})
+            self.assertTrue(res["ok"])
+            self.assertEqual(surf._sample_rate, sr)
+            self._surf.disconnect()
+            self._surf = None
+
+
+class ReviewFixTests(SurfaceCase):
+    def rows(self, res):
+        return {r["name"].split("  [")[0]: r for r in res["rows"]}
+
+    def test_audio_to_bus_track_feeds_it_and_carries_its_fader(self):
+        bus = MockTrack(2, "Bus", devices=[MockDevice("EQ", latency=0)])
+        src = MockTrack(1, "Src", devices=[MockDevice("Limiter", latency=2000)])
+        src.output_routing_type = MockRoutingType("Bus", bus)
+        src.output_routing_channel = MockRoutingChannel("Track In")
+        self.surface(MockSong([src, bus]))
+        self.scan()
+        nodes = self._surf._last_model.nodes
+        by_name = {n.track.name: n for n in nodes}
+        self.assertIn(by_name["Src"].key, by_name["Bus"].children)
+        self.assertEqual(self._surf._last_model.out(by_name["Bus"]), 2000)
+        bus.mute = True
+        self.assertEqual(null_monitor._effective_mix_matrix(by_name["Src"]), (0.0, 0.0, 0.0, 0.0))
+        src.output_routing_channel = MockRoutingChannel("EQ | Sidechain")
+        bus.mute = False
+        self.assertEqual(null_monitor._effective_mix_matrix(by_name["Src"]), (0.0, 0.0, 0.0, 0.0))
+
+    def test_send_residual_uses_the_sending_tracks_delay(self):
+        ret = MockTrack(30, "A-EQ", devices=[MockDevice("EQ Eight", class_name="Eq8", latency=100)])
+        tr1 = MockTrack(1, "Synth", devices=[MockDevice("Comp", latency=500)])
+        tr2 = MockTrack(2, "Late", devices=[MockDevice("Comp", latency=900)])
+        tr1.mixer_device.sends = [MockParam("Send A", 0.0, 1.0, 1.0)]
+        tr2.mixer_device.sends = [MockParam("Send A", 0.0, 1.0, 0.0)]
+        song = MockSong([tr1, tr2])
+        song.return_tracks = [ret]
+        self.surface(song)
+        self.insert()
+        rows = self.rows(self.scan())
+        self.assertEqual(rows["Synth"]["sends"][0][0], rows["Synth"]["nullDelay"])
+
+    def test_keyed_devices_called_sidechain_are_not_tempo_synced(self):
+        kick = MockTrack(9, "Kick")
+        keyed = MockDevice("Sidechain", class_name="CompressorDevice", sc_source=kick)
+        rack = MockDevice("Sidechain", class_name="AudioEffectGroupDevice", chains=[])
+        hidden = MockDevice("Pro-C 3 Sidechain")
+        for dev in (keyed, rack, hidden):
+            self.assertFalse(sidechain._is_synced_ducker(dev), dev.class_name)
+        self.assertTrue(sidechain._is_synced_ducker(MockDevice("Duck")))
+        self.assertTrue(sidechain._is_synced_ducker(MockDevice("ShaperBox 3")))
+        pan = MockDevice("Auto Pan", class_name="AutoPan", params={"LFO Type": 1.0, "Amount": 0.5})
+        self.assertTrue(sidechain._is_synced_ducker(pan))
+        midi = MockDevice("MidiShaper", dev_type=4)
+        self.assertFalse(sidechain._is_time_critical(midi, sidechain._tc_info(midi, {})))
+
+    def test_third_party_reverbs_keep_lives_timing(self):
+        for name in ("ValhallaRoom", "UAD Pure Plate", "UAD Capitol Chambers", "Lexicon 224", "EMT 140"):
+            self.assertTrue(layout._is_time_based(MockDevice(name)), name)
+        for name in ("Vocal Template", "Marshall Plexi", "LA-2A"):
+            self.assertFalse(layout._is_time_based(MockDevice(name)), name)
+
+    def test_tracks_sidechaining_each_other_settle_with_a_warning(self):
+        a = MockTrack(1, "A")
+        b = MockTrack(2, "B")
+        a.devices = [MockDevice("Compressor", class_name="CompressorDevice", sc_source=b),
+                     MockDevice("Limiter", latency=500)]
+        b.devices = [MockDevice("Compressor", class_name="CompressorDevice", sc_source=a),
+                     MockDevice("Limiter", latency=500)]
+        self.surface(MockSong([a, b]))
+        self.insert()
+        res = self.scan()
+        self.assertTrue(any("sidechain each other" in w for w in res["warnings"]))
+        self.assertLess(max(self._surf._last_model.p.values()), 1000)
+
+    def test_deleted_track_does_not_stop_the_mixer_push(self):
+        class Gone(MockTrack):
+            dead = False
+
+            def __getattribute__(self, name):
+                if name in ("output_routing_type", "group_track", "mixer_device") and Gone.dead:
+                    raise RuntimeError("deleted")
+                return MockTrack.__getattribute__(self, name)
+
+        song = MockSong([Gone(1, "Old", devices=[MockDevice("EQ")])])
+        self.surface(song)
+        self.scan()
+        Gone.dead = True
+        self._surf._mixer_dirty = True
+        self._surf._flush_mixer_gains()
+        self.assertFalse(self._surf._mixer_dirty)
+        Gone.dead = False
+
+    def test_second_ping_is_ignored_while_one_runs(self):
+        self.surface(MockSong([MockTrack(1, "T", devices=[MockDevice("EQ")])]))
+        self.scan()
+        self._surf._is_pinging = True
+        queued = getattr(self._surf, "_ping_devices", None)
+        res = self._surf._cmd_ping_all()
+        self.assertTrue(res["busy"])
+        self.assertIs(getattr(self._surf, "_ping_devices", None), queued)
+        self.assertTrue(self._surf._cmd_auto_insert()["busy"])
+        self._surf._is_pinging = False
+
+    def test_group_routed_to_ext_out_is_never_probed(self):
+        group = MockTrack(5, "Grp")
+        group.output_routing_type = MockRoutingType("Ext. Out")
+        child = MockTrack(6, "Child")
+        child.group_track = group
+        self.assertTrue(sidechain._reaches_ext_out(child, []))
+        ret = MockTrack(30, "Cue Ret")
+        ret.output_routing_type = MockRoutingType("Ext. Out")
+        sender = MockTrack(7, "Sender")
+        sender.mixer_device.sends = [MockParam("Send A", 0.0, 1.0, 1.0)]
+        self.assertTrue(sidechain._reaches_ext_out(sender, [ret]))
+        self.assertFalse(sidechain._reaches_ext_out(MockTrack(8, "Plain"), [ret]))
 
 
 if __name__ == "__main__":

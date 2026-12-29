@@ -464,4 +464,175 @@ void runNullOracleTests() {
 #endif
         std::remove((tmpDir + "/gains.json").c_str());
     }
+
+    // J. P0-5: Host-skipped callbacks (kContTimeValid jump) & setProcessing(false/true) reset unrepFilled_
+    //    so a resumed track never differences against stale pre-gap history.
+    {
+        auto& hub = PdcFixer::PdcHub::instance();
+        hub.resetAll();
+        constexpr int blk = 128;
+        constexpr int unrep = 40;
+        PdcFixer::PdcFixerProcessor tr1;
+        setupProc(tr1);
+        hub.channel(1).startCount.store(1);
+        hub.channel(1).measuredLatency.store(unrep);
+        hub.channel(1).setMixGain(1.0f);
+        SimpleParamChanges p1;
+        p1.add(PdcFixer::kParamRole, 0.0);
+        p1.add(PdcFixer::kParamPosition, 0.0);
+        p1.add(PdcFixer::kParamChannel, 0.0);
+
+        PdcFixer::PdcMasterProcessor mp;
+        CHECK(mp.initialize(nullptr) == Steinberg::kResultOk);
+        Steinberg::Vst::ProcessSetup ps{};
+        ps.processMode = Steinberg::Vst::kRealtime;
+        ps.symbolicSampleSize = Steinberg::Vst::kSample32;
+        ps.maxSamplesPerBlock = blk;
+        ps.sampleRate = 48000.0;
+        CHECK(mp.setupProcessing(ps) == Steinberg::kResultOk);
+        CHECK(mp.setActive(true) == Steinberg::kResultOk);
+        hub.setLiveNullEnabled(true);
+
+        std::vector<float> hotL(blk, 0.8f), hotR(blk, 0.8f), zL(blk, 0.0f), zR(blk, 0.0f);
+        std::vector<float> oL(blk), oR(blk), mOutL(blk), mOutR(blk);
+        auto runCont = [&](Steinberg::Vst::AudioEffect& fx, const float* iL, const float* iR,
+                           float* outL, float* outR, int64_t contPos, SimpleParamChanges* pc) {
+            Steinberg::Vst::AudioBusBuffers inBus{}, outBus{};
+            float* inCh[2] = {const_cast<float*>(iL), const_cast<float*>(iR)};
+            float* outCh[2] = {outL, outR};
+            inBus.numChannels = outBus.numChannels = 2;
+            inBus.channelBuffers32 = inCh;
+            outBus.channelBuffers32 = outCh;
+            Steinberg::Vst::ProcessContext ctx{};
+            ctx.state = Steinberg::Vst::ProcessContext::kPlaying | Steinberg::Vst::ProcessContext::kContTimeValid;
+            ctx.sampleRate = 48000.0;
+            ctx.continousTimeSamples = contPos;
+            Steinberg::Vst::ProcessData pd{};
+            pd.processMode = Steinberg::Vst::kRealtime;
+            pd.symbolicSampleSize = Steinberg::Vst::kSample32;
+            pd.numSamples = blk;
+            pd.numInputs = pd.numOutputs = 1;
+            pd.inputs = &inBus;
+            pd.outputs = &outBus;
+            pd.inputParameterChanges = pc;
+            pd.processContext = &ctx;
+            CHECK(fx.process(pd) == Steinberg::kResultOk);
+        };
+
+        // Block 0 & 1: warm Track 1's history with +0.8f DC while Master drains
+        runCont(tr1, hotL.data(), hotR.data(), oL.data(), oR.data(), 0, &p1);
+        runCont(mp, zL.data(), zR.data(), mOutL.data(), mOutR.data(), 0, nullptr);
+        runCont(tr1, hotL.data(), hotR.data(), oL.data(), oR.data(), blk, nullptr);
+        runCont(mp, zL.data(), zR.data(), mOutL.data(), mOutR.data(), blk, nullptr);
+
+        // Host SKIPS Track 1 for block 2 (contPos=256), Master still runs; then Track 1 resumes at contPos=384
+        // with 0.0f input -> MUST NOT emit (0.0 - 0.8) = -0.8f stale-history click!
+        runCont(mp, zL.data(), zR.data(), mOutL.data(), mOutR.data(), 2 * blk, nullptr);
+        runCont(tr1, zL.data(), zR.data(), oL.data(), oR.data(), 3 * blk, nullptr);
+        runCont(mp, zL.data(), zR.data(), mOutL.data(), mOutR.data(), 3 * blk, nullptr);
+        for (int i = 0; i < blk; ++i) {
+            CHECK(std::fabs(mOutL[static_cast<size_t>(i)]) < 1e-6f);
+        }
+
+        // Also check setProcessing(false -> true) resets history
+        runCont(tr1, hotL.data(), hotR.data(), oL.data(), oR.data(), 4 * blk, nullptr);
+        runCont(mp, zL.data(), zR.data(), mOutL.data(), mOutR.data(), 4 * blk, nullptr);
+        CHECK(tr1.setProcessing(false) == Steinberg::kResultOk);
+        CHECK(tr1.setProcessing(true) == Steinberg::kResultOk);
+        runCont(tr1, zL.data(), zR.data(), oL.data(), oR.data(), 5 * blk, nullptr);
+        runCont(mp, zL.data(), zR.data(), mOutL.data(), mOutR.data(), 5 * blk, nullptr);
+        for (int i = 0; i < blk; ++i) {
+            CHECK(std::fabs(mOutL[static_cast<size_t>(i)]) < 1e-6f);
+        }
+
+        CHECK(tr1.terminate() == Steinberg::kResultOk);
+        CHECK(mp.terminate() == Steinberg::kResultOk);
+    }
+
+    // K. P0-2: Linear return send route (including Sends Only track) contributes exact send residual at return's nullDelay
+    {
+        auto& hub = PdcFixer::PdcHub::instance();
+        hub.resetAll();
+        constexpr int blk = 256;
+        constexpr int unrep = 32;
+        constexpr int retNullDelay = 64;
+        PdcFixer::PdcFixerProcessor tr1;
+        setupProc(tr1);
+        hub.channel(1).startCount.store(1);
+        hub.channel(1).measuredLatency.store(unrep);
+        hub.channel(1).setMixGain(0.0f); // e.g. Sends Only track: direct path is 0
+        hub.channel(1).setSendRoute(0, retNullDelay, 0.5f, 0.0f, 0.0f, 0.5f);
+        SimpleParamChanges p1;
+        p1.add(PdcFixer::kParamRole, 0.0);
+        p1.add(PdcFixer::kParamPosition, 0.0);
+        p1.add(PdcFixer::kParamChannel, 0.0);
+
+        PdcFixer::PdcMasterProcessor mp;
+        CHECK(mp.initialize(nullptr) == Steinberg::kResultOk);
+        Steinberg::Vst::ProcessSetup ps{};
+        ps.processMode = Steinberg::Vst::kRealtime;
+        ps.symbolicSampleSize = Steinberg::Vst::kSample32;
+        ps.maxSamplesPerBlock = blk;
+        ps.sampleRate = 48000.0;
+        CHECK(mp.setupProcessing(ps) == Steinberg::kResultOk);
+        CHECK(mp.setActive(true) == Steinberg::kResultOk);
+        hub.setLiveNullEnabled(true);
+
+        std::vector<float> sL, sR;
+        fillTestAudio(sL, sR, blk * 3, 77);
+        std::vector<float> oL(blk), oR(blk), mOutL(blk * 3, 0.0f), mOutR(blk * 3, 0.0f);
+        std::vector<float> zL(blk, 0.0f), zR(blk, 0.0f);
+        auto runMp = [&](const float* iL, const float* iR, float* outL, float* outR) {
+            Steinberg::Vst::AudioBusBuffers inBus{}, outBus{};
+            float* inCh[2] = {const_cast<float*>(iL), const_cast<float*>(iR)};
+            float* outCh[2] = {outL, outR};
+            inBus.numChannels = outBus.numChannels = 2;
+            inBus.channelBuffers32 = inCh;
+            outBus.channelBuffers32 = outCh;
+            Steinberg::Vst::ProcessContext ctx{};
+            ctx.state = Steinberg::Vst::ProcessContext::kPlaying;
+            ctx.sampleRate = 48000.0;
+            Steinberg::Vst::ProcessData pd{};
+            pd.processMode = Steinberg::Vst::kRealtime;
+            pd.symbolicSampleSize = Steinberg::Vst::kSample32;
+            pd.numSamples = blk;
+            pd.numInputs = pd.numOutputs = 1;
+            pd.inputs = &inBus;
+            pd.outputs = &outBus;
+            pd.processContext = &ctx;
+            CHECK(mp.process(pd) == Steinberg::kResultOk);
+        };
+        for (int b = 0; b < 3; ++b) {
+            runBlock(tr1, sL.data() + b * blk, sR.data() + b * blk, oL.data(), oR.data(), blk, b == 0 ? &p1 : nullptr);
+            runMp(zL.data(), zR.data(), mOutL.data() + b * blk, mOutR.data() + b * blk);
+        }
+        // After warm-up + retNullDelay + 64-smp fade, Master outputs 0.5 * (s[t - retNullDelay] - s[t - retNullDelay - unrep])
+        for (int t = blk + retNullDelay + unrep + 64; t < blk * 3; ++t) {
+            const float expL = 0.5f * (sL[static_cast<size_t>(t - retNullDelay)] -
+                                       sL[static_cast<size_t>(t - retNullDelay - unrep)]);
+            CHECK(std::fabs(mOutL[static_cast<size_t>(t)] - expL) < 1e-5f);
+        }
+        CHECK(tr1.terminate() == Steinberg::kResultOk);
+        CHECK(mp.terminate() == Steinberg::kResultOk);
+    }
+
+    // L. P2-3: Randomized latency sets, stereo gains, and callback sizes across fixed seeds
+    for (uint32_t seed : {101u, 2026u, 9001u, 424242u}) {
+        Lcg rng{seed};
+        std::vector<TrackSpec> specs;
+        const int nTracks = 2 + static_cast<int>(rng.nextU(4));
+        for (int k = 0; k < nTracks; ++k) {
+            const int decl = static_cast<int>(rng.nextU(1500));
+            const int unrep = (k == 0) ? (10 + static_cast<int>(rng.nextU(800))) : static_cast<int>(rng.nextU(900));
+            const float gL = 0.2f + 0.8f * (static_cast<float>(rng.nextU(100)) / 100.0f);
+            const float gR = 0.2f + 0.8f * (static_cast<float>(rng.nextU(100)) / 100.0f);
+            specs.push_back({k + 1, decl, unrep, 1.0f, gL, 0.0f, 0.0f, gR});
+        }
+        std::vector<int> blocks;
+        for (int i = 0; i < 8; ++i) {
+            blocks.push_back(16 + static_cast<int>(rng.nextU(1024)));
+        }
+        const std::string lbl = "seed_" + std::to_string(seed);
+        runScenario(lbl.c_str(), specs, blocks, 24000, {{0, true, true}}, true);
+    }
 }

@@ -19,14 +19,16 @@ from .lom import (
     _obj_key, _rack_chains, _safe_str, _same, _sum_devices_latency,
 )
 from .model import LatencyModel, _Node
-from .null_monitor import _effective_mix_matrix, _null_delays
+from .null_monitor import (
+    _effective_mix_matrix, _group_has_nontransparent_devices, _null_delays, _send_null_routes,
+)
 from .params import (
     _CARRIED_PARAMS, _get_param_norm, _listener_position, _listener_version, _param_map,
     _param_samples, _set_param_norm, _set_samples,
 )
 from .sidechain import (
-    _collect_ext_keys, _probe_codes, _probe_decode, _probe_hidden_devices,
-    _probe_pick_device, _routes_out_of_live, _routing_source, _sidechain_sources,
+    _collect_ext_keys, _output_bus, _probe_codes, _probe_decode, _probe_hidden_devices,
+    _probe_pick_device, _reaches_ext_out, _routing_source, _tc_info,
 )
 
 try:
@@ -181,6 +183,8 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                     self._attach_listener(getattr(md, "right_split_stereo", None), "value", cb)
                     self._attach_listener(md, "panning_mode", cb)
                     self._attach_listener(md, "crossfade_assign", cb)
+                    for sp in list(getattr(md, "sends", []) or []):
+                        self._attach_listener(sp, "value", cb)
                 cur = getattr(cur, "group_track", None)
         if master is not None:
             mmd = getattr(master, "mixer_device", None)
@@ -205,7 +209,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         for node in model.nodes:
             if node.channel < 1 or node.entry["isMaster"]:
                 continue
-            g_ll, g_lr, g_rl, g_rr = _effective_mix_matrix(node, master)
+            g_ll, g_lr, g_rl, g_rr = _effective_mix_matrix(node, master)  # zeros for a deleted track
             q = (int(round(g_ll * 10000.0)), int(round(g_rr * 10000.0)),
                  int(round(g_lr * 10000.0)), int(round(g_rl * 10000.0)))
             entries.append([int(node.channel), q[0], q[1], q[2], q[3]])
@@ -375,6 +379,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 skip_groups=bool(req.get("skip_groups", False)),
                 mode=int(req.get("mode", 0)),
                 bypass=int(req.get("bypass", 0)),
+                auto_ping=bool(req.get("auto_ping", True)),
             )
         if cmd == "ping_all":
             return self._cmd_ping_all(
@@ -660,11 +665,17 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         by_key = dict((n.key, n) for n in nodes)
         returns = [n for n in nodes if n.entry["isReturn"]]
         master = [n for n in nodes if n.entry["isMaster"]]
+        master_track = getattr(song, "master_track", None) if song is not None else None
         for n in nodes:
             if n.entry["isMaster"] or n.entry["isReturn"]:
                 continue
             try:
                 grp = getattr(n.track, "group_track", None)
+                kind, bus = _output_bus(n.track, master_track)
+                if kind == "master":
+                    grp = None  # a grouped track routed straight to the Master skips its group
+                elif kind == "track":
+                    grp = bus
                 if grp is not None and _obj_key(grp) in by_key:
                     by_key[_obj_key(grp)].children.append(n.key)
                 elif master:
@@ -694,7 +705,8 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 master[0].children.append(r.key)
 
         tempo, num, den = self._song_timing()
-        model = LatencyModel(nodes, mode, tempo, self._sample_rate_guess(nodes), num, den)
+        delay_comp = getattr(song, "delay_compensation", True) if song is not None else True
+        model = LatencyModel(nodes, mode, tempo, self._sample_rate_guess(nodes), num, den, delay_comp=delay_comp)
         model.probe_ids = probe_ids
         model.solve()
         # Remember every listener's identity (also prunes deleted devices); _push_listener_params then
@@ -743,6 +755,8 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         miss_count = 0
         scan_max_lat = 0
         null_delays = _null_delays(model)
+        returns = [n for n in model.nodes if n.entry["isReturn"]]
+        extra_warnings = []
         song = self.song()
         master_track = getattr(song, "master_track", None) if song is not None else None
         for node in model.nodes:
@@ -778,16 +792,35 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             gain_lrq = int(round(g_lr * 10000.0))
             gain_rlq = int(round(g_rl * 10000.0))
             gain_q = int(round(0.5 * (gain_lq + gain_rq)))
+            send_routes, nonlinear_send = _send_null_routes(node, returns, null_delays, master_track)
+            group_nontransparent = _group_has_nontransparent_devices(node)
+            child_unrep = any(
+                model.by_key.get(ck) is not None and model.by_key[ck].unreported > 0
+                for ck in node.children
+            )
+            approx_null = bool(
+                (node.unreported > 0 and (group_nontransparent or nonlinear_send))
+                or (e["isGroup"] and group_nontransparent and child_unrep)
+            )
+            if node.unreported > 0 and nonlinear_send:
+                extra_warnings.append("'%s' sends to a non-linear/time-based return (send path not nulled)." % raw_name)
+            if node.unreported > 0 and group_nontransparent and not e["isGroup"]:
+                extra_warnings.append("NULL on '%s' is approximate (group track holds audio FX)." % raw_name)
             codes = [_listener_version(d) for d in cls["all"]]
-            rows.append({"trackId": node.key, "name": t_name, "type": status, "samples": own,
-                         "ch": int(node.channel), "gainQ": gain_q, "gainLQ": gain_lq, "gainRQ": gain_rq,
-                         "gainLRQ": gain_lrq, "gainRLQ": gain_rlq, "nullDelay": null_delays.get(node.key, 0),
-                         "lv": min(codes) if codes else -1})
+            row = {"trackId": node.key, "name": t_name, "type": status, "samples": own,
+                   "ch": int(node.channel), "gainQ": gain_q, "gainLQ": gain_lq, "gainRQ": gain_rq,
+                   "gainLRQ": gain_lrq, "gainRLQ": gain_rlq, "nullDelay": null_delays.get(node.key, 0),
+                   "lv": min(codes) if codes else -1}
+            if approx_null:
+                row["approx"] = True
+            if send_routes:
+                row["sends"] = send_routes
+            rows.append(row)
             if not e["isMaster"] and not e["isGroup"]:
                 scan_max_lat = max(scan_max_lat, model.out(node))
 
         ordered = [r for r in rows if r["type"] != "NONE"] + [r for r in rows if r["type"] == "NONE"]
-        warnings = self._version_warnings(model) + list(model.warnings) + list(self._probe_warnings)
+        warnings = self._version_warnings(model) + list(model.warnings) + extra_warnings + list(self._probe_warnings)
         for node in model.nodes:
             if node.ping_rejected:
                 warnings.append("Ping on '%s' measured %d smp more than Live reports - ignored (echo/reverb tail?)." % (
@@ -798,13 +831,13 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             if bypass:
                 self._status = "BYPASS ON (0-latency passthrough)"
             else:
-                base = "Synced (Snap to Bar)." if mode else "Synced to playhead (0 extra delay)."
+                base = "Synced (MAX LATENCY)." if mode else "Synced (MIN LATENCY - 0 extra delay)."
                 if model.aligned:
                     base = "%s %d sidechain key(s) sample-aligned." % (base, model.aligned)
                 if warnings:
                     base = "%s %s" % (base, warnings[0])
                 elif model.drifting:
-                    base = "%s %d tempo-synced ducker(s) drift in LOCK mode: use SNAP TO BAR." % (base, model.drifting)
+                    base = "%s %d tempo-synced ducker(s) drift in MIN LATENCY mode: use MAX LATENCY." % (base, model.drifting)
                 self._status = base
 
         return {
@@ -857,9 +890,12 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             self._pdc_browser_item = found
         return found
 
-    def _cmd_auto_insert(self, with_start=False, with_returns=True, with_master=True, skip_groups=False, mode=0, bypass=0):
+    def _cmd_auto_insert(self, with_start=False, with_returns=True, with_master=True, skip_groups=False,
+                         mode=0, bypass=0, auto_ping=True):
         if self._is_inserting:
             return self._cmd_stop()
+        if self._is_pinging:
+            return {"ok": False, "busy": True, "status": "Ping still running: wait for it or press STOP."}
 
         pdc_item = self._find_pdc_browser_item()
         if pdc_item is None:
@@ -925,6 +961,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         self._insert_upgrade_total = upgrade_total
         self._insert_mode = mode
         self._insert_bypass = bypass
+        self._insert_auto_ping = bool(auto_ping)
         self._is_inserting = True
         self._hold_playback()
         self._status = "Inserting %d PDCFixer Listener VST3(s) via Live Browser..." % len(steps)
@@ -998,16 +1035,27 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             getattr(self, "_insert_sync_total", 0))
         if getattr(self, "_insert_upgrade_total", 0):
             status += " Upgraded %d older listener(s)." % self._insert_upgrade_total
-        res = self._cmd_scan(mode=getattr(self, "_insert_mode", 0), bypass=getattr(self, "_insert_bypass", 0))
+        mode = getattr(self, "_insert_mode", 0)
+        bypass = getattr(self, "_insert_bypass", 0)
+        res = self._cmd_scan(mode=mode, bypass=bypass)
+        if getattr(self, "_insert_auto_ping", True) and not bypass:
+            ping_res = self._cmd_ping_all(
+                mode=mode, bypass=bypass, drain_min_ticks=6, prefix_status=status, quiet_if_empty=True)
+            if ping_res.get("busy"):
+                self._write_response(seq=max(0, self._last_seq), payload=ping_res)
+                return
         self._status = status
         res["status"] = status
         self._write_response(seq=max(0, self._last_seq), payload=res)
         self._resume_playback_if_held()
 
-    def _cmd_ping_all(self, with_returns=True, with_master=True, skip_groups=False, mode=0, bypass=0):
-        self._settled_unrep.clear()
+    def _cmd_ping_all(self, with_returns=True, with_master=True, skip_groups=False, mode=0, bypass=0,
+                      drain_min_ticks=0, prefix_status=None, quiet_if_empty=False):
         if self._is_inserting:
             return {"ok": False, "error": "busy inserting"}
+        if self._is_pinging:  # a second ping loop would race the first and corrupt both measurements
+            return {"ok": True, "busy": True, "status": self._status}
+        self._settled_unrep.clear()
         if bypass:
             self._status = "Turn BYPASS OFF before running Ping."
             return {"ok": False, "error": self._status, "status": self._status}
@@ -1026,10 +1074,24 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 continue
             if cls["start"] is not None and cls["end"] is not None:
                 seg_lom = _sum_devices_latency(devs)
-                wait_ticks = max(6, min(36, int(seg_lom / 2200) + 5))
+                sr = self._sample_rate if self._sample_rate > 8000.0 else 48000.0
+                ping_sec = float(seg_lom + MAX_PING_UNREPORTED + 512) / sr + 0.45
+                wait_ticks = max(6, min(45, int(math.ceil(ping_sec / TICK_S))))
                 ping_steps.append((cls["end"], wait_ticks))
 
         if not ping_steps:
+            # Nothing can be pinged (returns, reverb / delay chains), but their hidden sidechains can be probed
+            self._ping_devices = []
+            self._ping_mode = mode
+            self._ping_bypass = bypass
+            self._is_pinging = True
+            self._hold_playback()
+            if self._probe_begin():
+                return {"ok": True, "busy": True, "status": self._status}
+            self._is_pinging = False
+            self._resume_playback_if_held()
+            if quiet_if_empty:
+                return {"ok": False, "busy": False}
             self._status = "No Start+End pairs yet. Enable ADD PRE-FX LISTENERS + AUTO ADD."
             return {"ok": False, "error": self._status, "status": self._status}
 
@@ -1039,12 +1101,13 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         self._ping_stage = 0
         self._is_pinging = True
         self._hold_playback()
-        self._status = "Pinging %d channel(s)..." % len(ping_steps)
+        base_msg = "Pinging %d channel(s)..." % len(ping_steps)
+        self._status = ("%s %s" % (prefix_status, base_msg)) if prefix_status else base_msg
         if skipped:
             self._status += " (%d with delay/reverb or returns keep Live's timing)" % skipped
         # Wait ~1.2s when playback was just stopped so latent plug-ins (linear-phase EQ, limiters)
         # completely drain their internal buffers before the first ping impulse fires.
-        drain_ticks = 12 if self._resume_playback else 3
+        drain_ticks = max(int(drain_min_ticks), 12 if self._resume_playback else 3)
         self.schedule_message(drain_ticks, self._run_next_ping_step)
         return {"ok": True, "busy": True, "status": self._status}
 
@@ -1078,7 +1141,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             # A probed plug-in needs a Sync Point in front of it: add it right away
             model = self._build_model(mode, relayout=False)
             if any(_obj_key(d) in self._probed for n in model.nodes for d in n.plan["missing"]):
-                res = self._cmd_auto_insert(with_start=False, mode=mode, bypass=bypass)
+                res = self._cmd_auto_insert(with_start=False, mode=mode, bypass=bypass, auto_ping=False)
                 if res.get("busy"):
                     self._write_response(seq=max(0, self._last_seq), payload=res)
                     return
@@ -1095,7 +1158,9 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         listeners are too old to probe."""
         self._probe = None
         model = self._build_model(getattr(self, "_ping_mode", 0), relayout=False)
-        ext_keys = self._sidechain_keys(self._all_entries())[0]
+        # Only live 'Audio To' routes are certain: keys found by an earlier probe are tested again
+        ext_keys = _collect_ext_keys([e["track"] for e in self._all_entries()])
+        returns = [n.track for n in model.nodes if n.entry["isReturn"]]
         master_end = None
         keys = []    # (node, Chain End, Listener ID): every track that could key something
         ducked = []  # (node, devices with a hidden key)
@@ -1106,7 +1171,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
                 continue
             if cls["end"] is None:
                 continue
-            if not _routes_out_of_live(node.track):  # an Ext. Out track never bursts (it would be heard)
+            if not _reaches_ext_out(node.track, returns):  # anything heading to Ext. Out never bursts
                 keys.append((node, cls["end"],
                              _param_samples(_param_map(cls["end"]).get("listenerId"), MAX_LISTENER_ID)))
             if cls["start"] is not None:
@@ -1135,7 +1200,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             return False
         self._probe_warnings = []
         self._probe = {"model": model, "keys": keys, "ducked": ducked, "all_ducked": list(ducked),
-                       "phase": 1, "found": {}, "pending": {}, "warn": []}
+                       "phase": 1, "found": {}, "pending": {}, "unclear": set(), "warn": []}
         self._probe_run(list(range(len(keys))), rounds, weight, codes)
         return True
 
@@ -1201,12 +1266,17 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         for node, _hidden in pr["ducked"]:
             obs = results[node.key]
             if obs < 0:
+                pr["unclear"].add(node.key)
                 continue
             obs >>= 1  # drop the warm-up round
             own = [j for j, i in enumerate(pr["idx"]) if pr["keys"][i][0].key == node.key]
             found, problem = _probe_decode(obs, pr["rounds"], pr["weight"], pr["codes"], own)
             keys = [pr["idx"][j] for j in found]
             tname = _safe_str(getattr(node.track, "name", ""))
+            if problem:
+                pr["unclear"].add(node.key)
+            else:
+                pr["unclear"].discard(node.key)
             if problem == "unstable":
                 pr["warn"].append("Sidechain probe: '%s' changes level by itself (LFO / modulation?) - not tested."
                                   % tname)
@@ -1232,7 +1302,11 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
         if pr is None:
             return
         notes = []
-        for _node, hidden in pr["all_ducked"]:
+        for node, hidden in pr["all_ducked"]:
+            # Only a clean, positive answer replaces what an earlier probe found: an unclear or silent re-test
+            # keeps it (a raised threshold must not throw away a real key). REMOVE ALL forgets everything.
+            if node.key in pr["unclear"] or not pr["found"].get(node.key):
+                continue
             for d in hidden:
                 self._probe_done.add(_obj_key(d))
                 self._probed.pop(_obj_key(d), None)
@@ -1245,7 +1319,7 @@ class PDCFixerControlSurface(ControlSurface):  # pyright: ignore[reportGeneralTy
             # A dip from a key this track already uses (Live's Compressor, Audio To) is that device's doing
             known = set()
             for d in node.devs:
-                for src, _tap in _sidechain_sources(d) + list(ext_keys.get(_obj_key(d), [])):
+                for src, _tap, _prefix in _tc_info(d, ext_keys)["sc"]:  # racks included
                     known.add(_obj_key(src))
             keys = [k for k in keys if pr["keys"][k][0].key not in known]
             if not keys:

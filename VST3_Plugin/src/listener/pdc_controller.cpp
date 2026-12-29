@@ -28,8 +28,8 @@ Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown
         kMaxChannels - 1));
 
     auto* modeParam = new Steinberg::Vst::StringListParameter(STR16("Mode"), kParamMode);
-    modeParam->appendString(STR16("Playhead Sync"));
-    modeParam->appendString(STR16("Grid (Auto Bar)"));
+    modeParam->appendString(STR16("Min Latency"));
+    modeParam->appendString(STR16("Max Latency"));
     parameters.addParameter(modeParam);
 
     auto* gridParam = new Steinberg::Vst::StringListParameter(STR16("Grid"), kParamGrid);

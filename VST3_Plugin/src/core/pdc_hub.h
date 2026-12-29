@@ -40,10 +40,15 @@ struct ChannelSlot {
     std::atomic<int> measuredLatency{-1};  // -1 = not pinged yet
     std::atomic<int> manualAtPing{-1};     // manualLatency snapshot at last completed ping
     std::atomic<int> preAtPing{-1};        // preLatency snapshot at last completed ping
+    std::atomic<uint32_t> measOwner{0};    // Chain End instance that stored the ping result (channels move
+                                           // when tracks are added or deleted, so each End keeps its own)
     std::atomic<int> activeLatency{0};     // current effective latency (samples)
     std::atomic<int> unreportedLat{0};     // live unreported latency reported to host (samples)
-    std::atomic<int> pingConfidence{-1};   // -1 = not pinged, 0..100 = GCC-PHAT confidence (<50 = uncertain/var)
-    std::atomic<int> pingDispersion{0};    // |lagLow - lagHigh| samples across frequency bands (0 = constant)
+    std::atomic<int> pingConfidence{-1};   // -1 = not pinged, 0..100 = GCC-PHAT confidence (<50 = VAR dispersion)
+    std::atomic<int> pingDispersion{0};    // max - min lag across frequency bands (0 = constant)
+    std::atomic<int> pingVarBands{0};      // bitmask of bands lagging >= 3 smp
+    std::atomic<int> pingVarLoHz{0};       // lowest Hz of dispersed band(s)
+    std::atomic<int> pingVarHiHz{0};       // highest Hz of dispersed band(s)
     // Effective 2x2 stereo mixer matrix (outL = gLL*inL + gLR*inR, outR = gRL*inL + gRR*inR), updated by Remote Script
     std::atomic<float> mixGainL{1.0f};     // L->L linear gain (0 if muted/Master/hard-right)
     std::atomic<float> mixGainR{1.0f};     // R->R linear gain (0 if muted/Master/hard-left)
@@ -51,6 +56,16 @@ struct ChannelSlot {
     std::atomic<float> mixCrossRL{0.0f};   // L->R linear gain (non-zero in Split Stereo Pan)
     std::atomic<int> nullDelay{0};         // samples Live delays this End's input before the Master, relative to the
                                            // latest track (Remote Script); lines residuals up on the null timeline
+
+    static constexpr int kMaxSendRoutes = 4;
+    struct SendRoute {
+        std::atomic<int> nullDelay{0};
+        std::atomic<float> gainL{0.0f};
+        std::atomic<float> gainR{0.0f};
+        std::atomic<float> crossLR{0.0f};
+        std::atomic<float> crossRL{0.0f};
+    };
+    std::array<SendRoute, kMaxSendRoutes> sendRoutes_{};
 
     void setMixGain(float g) {
         mixGainL.store(g, std::memory_order_relaxed);
@@ -64,11 +79,41 @@ struct ChannelSlot {
         mixCrossRL.store(gRL, std::memory_order_relaxed);
         mixGainR.store(gRR, std::memory_order_relaxed);
     }
+    void setSendRoute(int idx, int delay, float gLL, float gLR, float gRL, float gRR) {
+        if (idx < 0 || idx >= kMaxSendRoutes) return;
+        auto& s = sendRoutes_[static_cast<size_t>(idx)];
+        s.nullDelay.store(delay, std::memory_order_relaxed);
+        s.gainL.store(gLL, std::memory_order_relaxed);
+        s.crossLR.store(gLR, std::memory_order_relaxed);
+        s.crossRL.store(gRL, std::memory_order_relaxed);
+        s.gainR.store(gRR, std::memory_order_relaxed);
+    }
+    void clearSendRoutes(int from = 0) {
+        for (int i = from < 0 ? 0 : from; i < kMaxSendRoutes; ++i) {
+            auto& s = sendRoutes_[static_cast<size_t>(i)];
+            s.nullDelay.store(0, std::memory_order_relaxed);
+            s.gainL.store(0.0f, std::memory_order_relaxed);
+            s.crossLR.store(0.0f, std::memory_order_relaxed);
+            s.crossRL.store(0.0f, std::memory_order_relaxed);
+            s.gainR.store(0.0f, std::memory_order_relaxed);
+        }
+    }
     bool hasMixGain() const {
-        return mixGainL.load(std::memory_order_relaxed) > 0.0f ||
-               mixGainR.load(std::memory_order_relaxed) > 0.0f ||
-               mixCrossLR.load(std::memory_order_relaxed) > 0.0f ||
-               mixCrossRL.load(std::memory_order_relaxed) > 0.0f;
+        if (mixGainL.load(std::memory_order_relaxed) > 0.0f ||
+            mixGainR.load(std::memory_order_relaxed) > 0.0f ||
+            mixCrossLR.load(std::memory_order_relaxed) > 0.0f ||
+            mixCrossRL.load(std::memory_order_relaxed) > 0.0f) {
+            return true;
+        }
+        for (const auto& s : sendRoutes_) {
+            if (s.gainL.load(std::memory_order_relaxed) > 0.0f ||
+                s.gainR.load(std::memory_order_relaxed) > 0.0f ||
+                s.crossLR.load(std::memory_order_relaxed) > 0.0f ||
+                s.crossRL.load(std::memory_order_relaxed) > 0.0f) {
+                return true;
+            }
+        }
+        return false;
     }
 
     bool hasEnd() const { return endCount.load(std::memory_order_relaxed) > 0; }
@@ -100,6 +145,7 @@ public:
     ChannelSlot& channel(int ch1Based);
     void requestPing(int ch1Based);
     void requestPingAll();
+    void cancelPings();  // give up on pings whose Start or End stopped running
     bool isAnyPingInFlight() const;
     int computeGlobalMaxLatency() const;
     void resetAll();
@@ -188,7 +234,8 @@ private:
 
 // Computes closest-bar Grid Sync delay: smallest non-negative delay making
 // (chainLatency + delay) an exact whole multiple of 1 musical bar
-// using the host's BPM and time signature (defaults to 4/4).
+// using the host's BPM and time signature (defaults to 4/4). 0 when the wrap doesn't fit maxDelay: a partial
+// bar lines up with nothing. Keep bit-identical with closest_bar_delay() in timing.py.
 inline int computeClosestBarDelay(int chainLatency, double bpm, double sampleRate,
                                   int timeSigNum, int timeSigDen, int maxDelay) {
     if (chainLatency <= 0 || bpm <= 0.0 || sampleRate <= 0.0) return 0;
@@ -196,12 +243,12 @@ inline int computeClosestBarDelay(int chainLatency, double bpm, double sampleRat
     const double den = (timeSigDen > 0) ? static_cast<double>(timeSigDen) : 4.0;
     const double beatsPerBar = num * (4.0 / den);
     const double barExact = (60.0 / bpm) * beatsPerBar * sampleRate;
+    if (!(barExact >= 1.0 && barExact < 2147483647.0)) return 0;
     const int barSamples = static_cast<int>(barExact + 0.5);
-    if (barSamples <= 0) return 0;
     const int rem = chainLatency % barSamples;
     if (rem == 0) return 0;
     const int delay = barSamples - rem;
-    return (delay > maxDelay) ? maxDelay : delay;
+    return (delay > maxDelay) ? 0 : delay;
 }
 
 // Legacy helper kept for backward compatibility in tests

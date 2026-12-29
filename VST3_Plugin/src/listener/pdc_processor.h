@@ -27,6 +27,7 @@ public:
     Steinberg::tresult PLUGIN_API terminate() override;
     Steinberg::tresult PLUGIN_API setupProcessing(Steinberg::Vst::ProcessSetup& newSetup) override;
     Steinberg::tresult PLUGIN_API setActive(Steinberg::TBool state) override;
+    Steinberg::tresult PLUGIN_API setProcessing(Steinberg::TBool state) override;
     Steinberg::tresult PLUGIN_API process(Steinberg::Vst::ProcessData& data) override;
     Steinberg::tresult PLUGIN_API setState(Steinberg::IBStream* state) override;
     Steinberg::tresult PLUGIN_API getState(Steinberg::IBStream* state) override;
@@ -57,6 +58,16 @@ private:
     std::atomic<int> listenerId_{0};    // stable ID assigned by the Remote Script (persisted)
     std::atomic<int> probeKey_{0};      // Sync Point: Listener ID of its key track's Chain End (persisted)
 
+    // This Chain End's own copy of its last ping (see ChannelSlot::measOwner)
+    const uint32_t serial_;
+    std::atomic<int> ownMeasured_{-1};
+    std::atomic<int> ownManualAtPing_{-1};
+    std::atomic<int> ownPreAtPing_{-1};
+    void readMeasurement(const ChannelSlot& slot, int& measured, int& manualAt, int& preAt) const;
+    int64_t pingWaitSamples_ = 0;       // how long some ping has been pending
+
+    std::atomic_flag regBusy_ = ATOMIC_FLAG_INIT;  // setState (UI thread) vs process (audio thread)
+    void unregisterRoleLocked();
     int registeredRole_ = -1;
     int registeredChannel_ = -1;
     int lastReportedMeasured_ = -1;
@@ -74,8 +85,11 @@ private:
     uint32_t unrepFilled_ = 0;          // contiguous history samples (a gap would read stale audio)
     uint64_t procBlock_ = 0;            // audio blocks processed (detects history gaps from any early return)
     uint64_t lastHistBlock_ = 0;        // procBlock_ of the last block that wrote the history
+    bool hasLastContTime_ = false;      // P0-5: detects host-skipped blocks via continousTimeSamples
+    int64_t expectedNextContTime_ = 0;
     uint64_t lastMasterPos_ = 0;        // Master's masterFreePos at this track's previous block
     int lastNullDelay_ = -1;            // nullDelay used for the residuals already on the null timeline
+    std::array<int, ChannelSlot::kMaxSendRoutes> lastSendDelays_{{-1, -1, -1, -1}};
     bool versionPublished_ = false;     // audio thread: Listener Version sent to the host
     PingPick pingPick_;                 // audio thread only: fallback impulse picker (ping_pick.h)
     PingCorrelator::ProbeEmitter probeEmitter_; // audio thread only: O(1) MLS burst transmitter for Chain Start

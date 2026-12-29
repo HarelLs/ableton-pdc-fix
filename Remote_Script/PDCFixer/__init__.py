@@ -17,7 +17,7 @@
 #   - a "Sync Point" PDCFixer Listener right before D delays the main input when the key is later, and
 #   - the key track's "Chain End" listener delays the Post FX / Post Mixer key when the main is later.
 # Every pad is applied by the listener and reported to Live as plug-in latency, so the overall mix stays
-# compensated. In SNAP TO BAR the Sync Point before a tempo-synced ducker also rounds its accumulated
+# compensated. In MAX LATENCY the Sync Point before a tempo-synced ducker also rounds its accumulated
 # latency up to a whole bar, so the ducker's song-position offset is an exact number of bars.
 #
 # Package layout (every module is imported by Ableton Live as part of the `PDCFixer` Control Surface package):

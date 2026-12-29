@@ -389,6 +389,53 @@ bool parseRowObject(const std::string& s, size_t& i, TrackLatencyRow& row) {
         } else if (key == "gainRLQ") {
             int64_t v = 0;
             if (parseIntOrSkip(s, i, v)) row.mixCrossRL = std::clamp(static_cast<float>(v) * 0.0001f, 0.0f, 2.0f);
+        } else if (key == "approx") {
+            bool b = false;
+            if (parseBoolOrSkip(s, i, b)) row.approxNull = b;
+        } else if (key == "sends") {
+            skipWs(s, i);
+            if (i < s.size() && s[i] == '[') {
+                ++i;
+                while (i < s.size()) {
+                    skipWs(s, i);
+                    if (i < s.size() && s[i] == ']') {
+                        ++i;
+                        break;
+                    }
+                    if (i < s.size() && s[i] == '[') {
+                        ++i;
+                        int64_t vals[5] = {0, 0, 0, 0, 0};
+                        int count = 0;
+                        while (i < s.size()) {
+                            skipWs(s, i);
+                            if (i < s.size() && s[i] == ']') {
+                                ++i;
+                                break;
+                            }
+                            int64_t v = 0;
+                            if (!parseIntOrSkip(s, i, v)) break;
+                            if (count < 5) vals[count++] = v;
+                            skipWs(s, i);
+                            if (i < s.size() && s[i] == ',') ++i;
+                        }
+                        if (count >= 3) {
+                            TrackLatencyRow::SendRoute sr;
+                            sr.nullDelay = static_cast<int>(std::clamp<int64_t>(vals[0], 0, PdcHub::kMaxNullDelay));
+                            sr.gainL = std::clamp(static_cast<float>(vals[1]) * 0.0001f, 0.0f, 2.0f);
+                            sr.gainR = std::clamp(static_cast<float>(vals[2]) * 0.0001f, 0.0f, 2.0f);
+                            sr.crossLR = (count >= 4) ? std::clamp(static_cast<float>(vals[3]) * 0.0001f, 0.0f, 2.0f) : 0.0f;
+                            sr.crossRL = (count >= 5) ? std::clamp(static_cast<float>(vals[4]) * 0.0001f, 0.0f, 2.0f) : 0.0f;
+                            row.sendRoutes.push_back(sr);
+                        }
+                    } else {
+                        skipJsonValue(s, i);
+                    }
+                    skipWs(s, i);
+                    if (i < s.size() && s[i] == ',') ++i;
+                }
+            } else {
+                skipJsonValue(s, i);
+            }
         } else {
             skipJsonValue(s, i);
         }
@@ -621,7 +668,7 @@ bool RemoteBridgeClient::sendAndReceive(const std::string& requestJson, std::str
     if (requestJson.size() < 2 || requestJson.front() != '{') return false;
 
     const uint64_t seq = nextSeq_++;
-    // The host sample rate lets the Remote Script compute exact bar lengths for SNAP TO BAR
+    // The host sample rate lets the Remote Script compute exact bar lengths for MAX LATENCY
     // (LOM exposes no sample rate). Omitted until the host reported one.
     const int sr = sampleRate_.load(std::memory_order_relaxed);
     std::string taggedReq = "{\"seq\":" + std::to_string(seq) + ",";
@@ -762,8 +809,19 @@ void RemoteBridgeClient::applyJsonResponse(const std::string& line, bool fromFre
         auto& hub = PdcHub::instance();
         for (const auto& r : rows) {
             if (r.channel >= 1 && r.channel <= PdcHub::kNumChannels) {
-                hub.channel(r.channel).setMixMatrix(r.mixGainL, r.mixCrossLR, r.mixCrossRL, r.mixGainR);
-                hub.channel(r.channel).nullDelay.store(r.nullDelay, std::memory_order_relaxed);
+                auto& ch = hub.channel(r.channel);
+                // resp.json is older than a fader move already applied from gains.json: keep the newer gains
+                if (tsMs <= 0 || tsMs >= lastGainsTs_) {
+                    ch.setMixMatrix(r.mixGainL, r.mixCrossLR, r.mixCrossRL, r.mixGainR);
+                }
+                ch.nullDelay.store(r.nullDelay, std::memory_order_relaxed);
+                // Overwrite, then clear the rest: the audio thread must never see the routes empty in between
+                const int nSends = std::min(static_cast<int>(r.sendRoutes.size()), ChannelSlot::kMaxSendRoutes);
+                for (int si = 0; si < nSends; ++si) {
+                    const auto& sr = r.sendRoutes[static_cast<size_t>(si)];
+                    ch.setSendRoute(si, sr.nullDelay, sr.gainL, sr.crossLR, sr.crossRL, sr.gainR);
+                }
+                ch.clearSendRoutes(nSends);
             }
         }
         snap_.rows = std::move(rows);

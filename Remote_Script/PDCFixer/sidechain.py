@@ -14,18 +14,23 @@ from .params import _get_param_norm
 # -----------------------------------------------------------------------------
 
 # Plug-ins that follow Live's song position (LFO/shape duckers, gates, stutters). Live hands them a
-# position that ignores the latency before them -> they run early. Fixed exactly by SNAP TO BAR.
+# position that ignores the latency before them -> they run early. Fixed exactly by MAX LATENCY.
 _SYNCED_DUCKER_KEYWORDS = (
     "lfotool", "lfo tool", "shaperbox", "volumeshaper", "filtershaper", "kickstart", "pancake",
     "midishaper", "timestop", "halftime", "gross beat", "grossbeat", "trancegate", "trance gate",
-    "duck", "sidechain", "tremolator",
+    "tremolator", "timeshaper", "panshaper", "widthshaper", "gatekeeper", "effectrix",
 )
+
+# Words that only mean "tempo-synced ducker" on a third-party / Max device with no audio key: people also name
+# keyed compressors, racks and Utilities "Sidechain", and those must never get a bar of delay.
+_GENERIC_DUCKER_KEYWORDS = ("duck", "sidechain")
 
 
 # Plug-ins whose audio sidechain is configured inside Live's plug-in sidechain panel, which the
 # LOM does not expose. They are aligned exactly when the key track's Audio To targets the plug-in.
 _HIDDEN_KEY_SC_KEYWORDS = (
-    "trackspacer", "pro-c", "pro-mb", "compactor", "smart:comp", "smartcomp", "pro-g", "dynamic eq",
+    "trackspacer", "pro-c", "pro-mb", "pro-q 4", "compactor", "smart:comp", "smartcomp",
+    "pro-g", "dynamic eq", "soothe", "smooth operator", "sculpt", "dynone", "ducker",
 )
 
 
@@ -100,12 +105,17 @@ def _is_synced_ducker(dev):
             if kw in names:
                 return True
         cls = _safe_str(getattr(dev, "class_name", "")).lower()
+        if (("plugin" in cls or cls.startswith("mx")) and any(kw in names for kw in _GENERIC_DUCKER_KEYWORDS)
+                and not _is_hidden_key_sidechain(dev) and not _sidechain_sources(dev)):
+            return True
         if cls.startswith("autopan") or cls.startswith("autofilter"):
             synced = False
             amount = False
             for p in list(getattr(dev, "parameters", []) or []):
                 pn = _safe_str(getattr(p, "name", "")).strip().lower()
-                if "sync" in pn and "rate" not in pn and _get_param_norm(p) >= 0.5:
+                # Auto Pan calls its Frequency / Beats switch "LFO Type"
+                is_switch = ("sync" in pn and "rate" not in pn) or (pn == "lfo type" and cls.startswith("autopan"))
+                if is_switch and _get_param_norm(p) >= 0.5:
                     synced = True
                 elif "amount" in pn and _get_param_norm(p) > 0.0:
                     amount = True
@@ -153,9 +163,16 @@ def _tc_info(dev, ext_keys):
     return info
 
 
+def _is_midi_effect(dev):
+    try:
+        return int(getattr(dev, "type", 2)) == 4
+    except Exception:
+        return False
+
+
 def _is_time_critical(dev, info):
-    if _is_instrument_device(dev):
-        return False  # a listener can never sit in front of an instrument
+    if _is_instrument_device(dev) or _is_midi_effect(dev):
+        return False  # an audio listener can never sit in front of an instrument (or a MIDI effect)
     return bool(info["sc"]) or info["synced"] is not None
 
 
@@ -224,6 +241,57 @@ def _routes_out_of_live(track):
         return True
 
 
+def _output_bus(track, master_track=None):
+    """Where a track's audio goes next: ('track', t) for its group or an 'Audio To' bus track, ('master', None),
+    or ('none', None) when it never reaches the mix (Ext. Out, Sends Only, a device's sidechain input)."""
+    group = getattr(track, "group_track", None)
+    ort = getattr(track, "output_routing_type", None)
+    name = _safe_str(getattr(ort, "display_name", "")).strip().lower()
+    if _routes_out_of_live(track) or name == "sends only":
+        return "none", None
+    if name in ("master", "main"):
+        return "master", None
+    dst = getattr(ort, "attached_object", None) if ort is not None else None
+    if dst is not None and not _same(dst, track):
+        if master_track is not None and _same(dst, master_track):
+            return "master", None
+        if group is not None and _same(dst, group):
+            return "track", group
+        channel = _safe_str(getattr(getattr(track, "output_routing_channel", None), "display_name", ""))
+        if channel.strip().lower() in ("", "track in"):
+            return "track", dst
+        return "none", None
+    if group is not None:
+        return "track", group
+    return "master", None
+
+
+def _reaches_ext_out(track, returns, master_track=None):
+    """True when any path from this track (its group, an 'Audio To' bus, an open send) leaves Live around the
+    Master, where a probe burst would be heard."""
+    todo = [track]
+    seen = set()
+    while todo:
+        cur = todo.pop()
+        key = _obj_key(cur)
+        if key in seen:
+            continue
+        seen.add(key)
+        if _routes_out_of_live(cur):
+            return True
+        try:
+            kind, nxt = _output_bus(cur, master_track)
+            if kind == "track":
+                todo.append(nxt)
+            sends = list(getattr(getattr(cur, "mixer_device", None), "sends", []) or [])
+            for i, s in enumerate(sends):
+                if i < len(returns) and _get_param_norm(s) > 0.0:
+                    todo.append(returns[i])
+        except Exception:
+            return True
+    return False
+
+
 def _is_instrument_like(dev):
     try:
         return int(getattr(dev, "type", 2)) == 1
@@ -271,11 +339,19 @@ def _collect_ext_keys(tracks):
             och = _safe_str(getattr(getattr(t, "output_routing_channel", None), "display_name", "")).strip().lower()
             if not och or och in ("track in", "master"):
                 continue
-            for d in list(getattr(dst, "devices", []) or []):
+            # The longest device name in the channel's name wins ("Dynamic EQ" over "EQ"), racks included
+            todo = list(getattr(dst, "devices", []) or [])
+            best = None
+            while todo:
+                d = todo.pop(0)
+                if getattr(d, "can_have_chains", False):
+                    for ch in _rack_chains(d):
+                        todo.extend(list(getattr(ch, "devices", []) or []))
                 nm = _dev_name(d).lower()
-                if nm and (not _is_pdc_listener(d)) and nm in och:
-                    res.setdefault(_obj_key(d), []).append((t, "Post Mixer"))
-                    break
+                if nm and (not _is_pdc_listener(d)) and nm in och and (best is None or len(nm) > len(best[0])):
+                    best = (nm, d)
+            if best is not None:
+                res.setdefault(_obj_key(best[1]), []).append((t, "Post Mixer"))
         except Exception:
             pass
     return res

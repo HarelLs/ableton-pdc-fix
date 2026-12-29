@@ -59,6 +59,85 @@ float freqToPlotX(double freq, float plotX, float plotW) {
     return plotX + static_cast<float>((std::log(freq / fMin) / std::log(fMax / fMin)) * (plotW - 1.0f));
 }
 
+std::string formatHzShort(int hz) {
+    if (hz >= 1000) {
+        char b[24];
+        if ((hz % 1000) < 50) std::snprintf(b, sizeof(b), "%dk", hz / 1000);
+        else std::snprintf(b, sizeof(b), "%.1fk", static_cast<double>(hz) / 1000.0);
+        return b;
+    }
+    return std::to_string(hz) + "Hz";
+}
+
+std::string formatVarBandRange(int loHz, int hiHz, int mask) {
+    if (loHz > 0 && hiHz > loHz) {
+        return formatHzShort(loHz) + "-" + formatHzShort(hiHz) + (hiHz >= 1000 ? "Hz" : "");
+    }
+    static constexpr const char* kLo[4] = {"120Hz", "600Hz", "2kHz", "6kHz"};
+    static constexpr const char* kHi[4] = {"600Hz", "2kHz", "6kHz", "14kHz"};
+    std::string out;
+    int i = 0;
+    while (i < 4) {
+        if (((mask >> i) & 1) == 0) {
+            ++i;
+            continue;
+        }
+        int j = i;
+        while (j + 1 < 4 && (((mask >> (j + 1)) & 1) != 0)) ++j;
+        if (!out.empty()) out += ", ";
+        out += std::string(kLo[i]) + "-" + kHi[j];
+        i = j + 1;
+    }
+    return out.empty() ? std::string("freq-dep") : out;
+}
+
+std::vector<std::string> wrapLogText(IDrawContext& ctx, const std::string& text,
+                                     float maxW, float fontSize) {
+    std::vector<std::string> lines;
+    if (text.empty()) return lines;
+    std::string cur;
+    size_t i = 0;
+    while (i < text.size()) {
+        if (text[i] == '\n') {
+            lines.push_back(cur);
+            cur.clear();
+            ++i;
+            continue;
+        }
+        while (i < text.size() && text[i] == ' ') ++i;
+        if (i >= text.size()) break;
+        size_t j = i;
+        while (j < text.size() && text[j] != ' ' && text[j] != '\n') ++j;
+        const std::string word = text.substr(i, j - i);
+        i = j;
+
+        const std::string cand = cur.empty() ? word : (cur + " " + word);
+        if (ctx.measureTextWidth(cand, fontSize, false) <= maxW) {
+            cur = cand;
+        } else {
+            if (!cur.empty()) {
+                lines.push_back(cur);
+                cur.clear();
+            }
+            if (ctx.measureTextWidth(word, fontSize, false) <= maxW) {
+                cur = word;
+            } else {
+                for (char ch : word) {
+                    const std::string next = cur + ch;
+                    if (!cur.empty() && ctx.measureTextWidth(next, fontSize, false) > maxW) {
+                        lines.push_back(cur);
+                        cur.assign(1, ch);
+                    } else {
+                        cur = next;
+                    }
+                }
+            }
+        }
+    }
+    if (!cur.empty()) lines.push_back(cur);
+    return lines;
+}
+
 } // namespace
 
 MasterUiController::MasterUiController(std::shared_ptr<MasterSpectrumRing> ring)
@@ -79,6 +158,7 @@ void MasterUiController::syncNullAnalysis() {
 void MasterUiController::start() {
     ++activeViews_;
     syncNullAnalysis();
+    syncMeterTarget();
     remote_.setDesiredState(model_.mode, model_.bypass);
     remote_.start();
     remote_.requestScan(model_.mode, model_.bypass);
@@ -175,8 +255,13 @@ void MasterUiController::setModel(const MasterUiModel& m) {
     const bool diffChanged = (m.showDiff != model_.showDiff);
     const bool tracksChanged = (m.showTracks != model_.showTracks);
     const bool logChanged = (m.showLog != model_.showLog);
+    const bool meterChanged = (m.meterMode != model_.meterMode);
     const float prevScale = uiScale();
     model_ = m;
+    if (meterChanged) {
+        lastRingWp_ = MasterSpectrumRing::kForceRefresh;
+        lastMeterWp_ = MasterSpectrumRing::kForceRefresh;
+    }
     if (model_.bypass && liveNull_) {
         // BYPASS from automation / a preset (not the button): the null monitor needs PDCFixer active
         liveNull_ = false;
@@ -194,6 +279,7 @@ void MasterUiController::setModel(const MasterUiModel& m) {
     viewW_ = std::max(minWidth(), viewW_);
     viewH_ = std::max(minHeight(), viewH_);
     syncNullAnalysis();
+    syncMeterTarget();
     remote_.setDesiredState(model_.mode, model_.bypass);
     dirty_ = true;
     if ((diffChanged || tracksChanged || logChanged) && onResize_) {
@@ -217,6 +303,40 @@ MasterUiController::Layout MasterUiController::computeLayout() const {
         lay.statusBox = {0.f, 0.f, 0.f, 0.f};
     }
 
+    auto layoutDiffPanel = [&](float panel2X, float panel2W) {
+        const float specX = panel2X + 10.f;
+        const float specW = std::max(150.f, panel2W - 20.f);
+        const float chkY = lay.h - 43.f;
+        lay.diffPanel = {panel2X, 0.f, panel2W, lay.h};
+        lay.specBox = {specX, 20.f, specW, std::max(60.f, chkY - 23.f)};
+
+        // Align all DIFF controls to the inner FFT plot frame (excluding the 24 px dB-label gutter).
+        const float plotX = specX + 24.f;
+        const float plotY = lay.specBox.y + 5.f;
+        const float plotW = std::max(32.f, specW - 28.f);
+        const float plotH = std::max(24.f, lay.specBox.h - 19.f);
+        lay.fftPlot = {plotX, plotY, plotW, plotH};
+        lay.meterLabel = {plotX + 2.f, plotY + plotH - 12.5f, std::max(40.f, plotW - 4.f), 10.5f};
+
+        const float chkW = std::floor((plotW - 6.f) / 3.f);
+        constexpr float kBtnRmsW = 32.f;
+        constexpr float kBtnTpW = 28.f;
+        constexpr float kBtnLufsW = 36.f;
+        constexpr float kBtnGap = 3.f;
+        constexpr float kSelTotalW = kBtnRmsW + kBtnTpW + kBtnLufsW + kBtnGap * 2.f;
+        const float selX = plotX + (plotW - kSelTotalW) * 0.5f;
+        const float titleY = chkY + 16.f;
+        const float selY = chkY + 25.f;
+
+        lay.chkOrig = {plotX, chkY, chkW, 14.f};
+        lay.chkFixed = {plotX + chkW + 3.f, chkY, chkW, 14.f};
+        lay.chkDiff = {plotX + (chkW + 3.f) * 2.f, chkY, plotW - (chkW + 3.f) * 2.f, 14.f};
+        lay.meterTitle = {plotX, titleY, plotW, 9.f};
+        lay.btnMeterRms = {selX, selY, kBtnRmsW, 13.f};
+        lay.btnMeterTp = {selX + kBtnRmsW + kBtnGap, selY, kBtnTpW, 13.f};
+        lay.btnMeterLufs = {selX + kBtnRmsW + kBtnTpW + kBtnGap * 2.f, selY, kBtnLufsW, 13.f};
+    };
+
     constexpr float kTableX = 286.f;
     if (model_.showTracks && !model_.showDiff) {
         const float tableW = std::max(202.f, lay.w - kTableX - 12.f);
@@ -229,32 +349,16 @@ MasterUiController::Layout MasterUiController::computeLayout() const {
         const float tableW = std::max(192.f, baseTableW + extraW * 0.32f);
         const float panel2X = kTableX + tableW + 10.f;
         const float panel2W = std::max(170.f, lay.w - panel2X);
-        const float specX = panel2X + 10.f;
-        const float specW = std::max(150.f, panel2W - 20.f);
-        const float chkY = lay.h - 23.f;
-        const float chkW = std::floor((specW - 6.f) / 3.f);
 
         lay.mainPanel = {0.f, 0.f, panel2X + 2.f, lay.h};
-        lay.diffPanel = {panel2X, 0.f, panel2W, lay.h};
         lay.table = {kTableX, 10.f, tableW, std::max(128.f, lay.h - 20.f)};
-        lay.specBox = {specX, 20.f, specW, std::max(80.f, lay.h - 46.f)};
-        lay.chkOrig = {specX, chkY, chkW, 15.f};
-        lay.chkFixed = {specX + chkW + 3.f, chkY, chkW, 15.f};
-        lay.chkDiff = {specX + (chkW + 3.f) * 2.f, chkY, specW - (chkW + 3.f) * 2.f, 15.f};
+        layoutDiffPanel(panel2X, panel2W);
     } else if (!model_.showTracks && model_.showDiff) {
         const float panel2X = static_cast<float>(kControlsWidth);
         const float panel2W = std::max(170.f, lay.w - panel2X);
-        const float specX = panel2X + 10.f;
-        const float specW = std::max(150.f, panel2W - 20.f);
-        const float chkY = lay.h - 23.f;
-        const float chkW = std::floor((specW - 6.f) / 3.f);
 
         lay.mainPanel = {0.f, 0.f, panel2X + 2.f, lay.h};
-        lay.diffPanel = {panel2X, 0.f, panel2W, lay.h};
-        lay.specBox = {specX, 20.f, specW, std::max(80.f, lay.h - 46.f)};
-        lay.chkOrig = {specX, chkY, chkW, 15.f};
-        lay.chkFixed = {specX + chkW + 3.f, chkY, chkW, 15.f};
-        lay.chkDiff = {specX + (chkW + 3.f) * 2.f, chkY, specW - (chkW + 3.f) * 2.f, 15.f};
+        layoutDiffPanel(panel2X, panel2W);
     } else {
         lay.mainPanel = {0.f, 0.f, lay.w, lay.h};
     }
@@ -330,13 +434,17 @@ bool MasterUiController::tick() {
         snap.pingCount != cachedSnap_.pingCount ||
         snap.missCount != cachedSnap_.missCount ||
         snap.status != cachedSnap_.status ||
+        snap.scriptVersion != cachedSnap_.scriptVersion ||
         snap.rows.size() != cachedSnap_.rows.size()) {
         needsRepaint = true;
     } else {
         for (size_t i = 0; i < snap.rows.size(); ++i) {
             if (snap.rows[i].name != cachedSnap_.rows[i].name ||
                 snap.rows[i].type != cachedSnap_.rows[i].type ||
-                snap.rows[i].samples != cachedSnap_.rows[i].samples) {
+                snap.rows[i].samples != cachedSnap_.rows[i].samples ||
+                snap.rows[i].channel != cachedSnap_.rows[i].channel ||
+                snap.rows[i].listenerVersion != cachedSnap_.rows[i].listenerVersion ||
+                snap.rows[i].approxNull != cachedSnap_.rows[i].approxNull) {
                 needsRepaint = true;
                 break;
             }
@@ -357,6 +465,11 @@ bool MasterUiController::tick() {
             sampleRate_ = hostSr;
             remote_.setSampleRate(hostSr);
         }
+        const int hostBuf = ring_->bufferSize();
+        if (hostBuf != bufferSize_) {
+            bufferSize_ = hostBuf;
+            needsRepaint = true;
+        }
     }
 
     if (liveNull_) {
@@ -373,19 +486,71 @@ bool MasterUiController::tick() {
 
     if (model_.showDiff && ring_) {
         const int plotW = std::max(32, static_cast<int>(lay.specBox.w) - 28);
-        if (plotW != lastPlotW_) {
+        if (plotW != lastPlotW_ || model_.meterMode != lastMeterMode_) {
             lastPlotW_ = plotW;
-            lastRingWp_ = MasterSpectrumRing::kForceRefresh; // re-analyse at the new width even while paused
+            lastMeterMode_ = model_.meterMode;
+            lastRingWp_ = MasterSpectrumRing::kForceRefresh; // re-analyse at the new width/mode even while paused
         }
         double sr = sampleRate_;
         if (ring_->copyWindow(tmpFixed_.data(), tmpOrig_.data(), SpectrumDiffAnalyzer::kFftN, sr, lastRingWp_)) {
             sampleRate_ = sr;
-            fft_.analyze(tmpOrig_.data(), tmpFixed_.data(), sampleRate_, plotW);
+            fft_.analyze(tmpOrig_.data(), tmpFixed_.data(), sampleRate_, plotW,
+                         static_cast<SpectrumDiffAnalyzer::MeterMode>(model_.meterMode));
             needsRepaint = true;
+        }
+        const uint32_t ctxKey =
+            (model_.bypass ? 1u : 0u) | (liveNull_ ? 2u : 0u) | (preferDiffMeter_ ? 4u : 0u) |
+            (model_.showOrig ? 8u : 0u) | (model_.showFixed ? 16u : 0u) | (model_.showDiffTrace ? 32u : 0u) |
+            (static_cast<uint32_t>(model_.meterMode) << 6);
+        const bool ctxChanged = (ctxKey != lastMeterCtxKey_);
+        if (ctxChanged) {
+            lastMeterCtxKey_ = ctxKey;
+            lastMeterWp_ = MasterSpectrumRing::kForceRefresh;
+        }
+        const int meterWin = std::clamp(static_cast<int>(std::lround(0.4 * sampleRate_)), 2048, 192000);
+        if (static_cast<int>(tmpDiffL_.size()) < meterWin) {
+            tmpDiffL_.assign(static_cast<size_t>(meterWin), 0.0f);
+            tmpDiffR_.assign(static_cast<size_t>(meterWin), 0.0f);
+        }
+        const auto prevTarget = meterTarget_;
+        const auto wantTarget = desiredMeterTarget();
+        bool eqOrig = false;
+        if (ring_->copyMeterWindow(wantTarget, tmpDiffL_.data(), tmpDiffR_.data(), meterWin, sr, lastMeterWp_, eqOrig)) {
+            sampleRate_ = sr;
+            meterFixedEqOrig_ = eqOrig;
+            syncMeterTarget();
+            const auto nextM = fft_.computeMeters(tmpDiffL_.data(), tmpDiffR_.data(), meterWin, sampleRate_);
+            // Smooth True Peak release gently so inter-sample spikes remain readable at 30 fps
+            if (!ctxChanged && nextM.truePeakDb < diffMeters_.truePeakDb && diffMeters_.truePeakDb > -115.0f) {
+                diffMeters_.truePeakDb = std::max(nextM.truePeakDb, diffMeters_.truePeakDb - 0.8f);
+            } else {
+                diffMeters_.truePeakDb = nextM.truePeakDb;
+            }
+            diffMeters_.rmsDb = nextM.rmsDb;
+            diffMeters_.lufs = nextM.lufs;
+            needsRepaint = true;
+        } else {
+            syncMeterTarget();
+            if (meterTarget_ != prevTarget) needsRepaint = true;
         }
     }
 
     return needsRepaint;
+}
+
+MasterSpectrumRing::MeterTarget MasterUiController::desiredMeterTarget() const {
+    using MT = MasterSpectrumRing::MeterTarget;
+    if (model_.bypass) return MT::Orig;
+    if (liveNull_ || preferDiffMeter_ || (model_.showDiffTrace && !model_.showFixed)) return MT::Diff;
+    if (!model_.showFixed && model_.showOrig) return MT::Orig;
+    return MT::Fixed;
+}
+
+void MasterUiController::syncMeterTarget() {
+    const auto want = desiredMeterTarget();
+    meterTarget_ = (want == MasterSpectrumRing::MeterTarget::Fixed && meterFixedEqOrig_)
+                 ? MasterSpectrumRing::MeterTarget::Orig
+                 : want;
 }
 
 MasterUiController::WidgetId MasterUiController::hitTest(float x, float y, const Layout& lay) const {
@@ -407,6 +572,10 @@ MasterUiController::WidgetId MasterUiController::hitTest(float x, float y, const
         if (lay.table.contains(x, y)) return kTableArea;
     }
     if (model_.showDiff) {
+        if (lay.meterLabel.contains(x, y)) return kBtnMeterTarget;
+        if (lay.btnMeterRms.contains(x, y)) return kBtnMeterRms;
+        if (lay.btnMeterTp.contains(x, y)) return kBtnMeterTp;
+        if (lay.btnMeterLufs.contains(x, y)) return kBtnMeterLufs;
         if (lay.chkOrig.contains(x, y)) return kChkOrig;
         if (lay.chkFixed.contains(x, y)) return kChkFixed;
         if (lay.chkDiff.contains(x, y)) return kChkDiff;
@@ -524,6 +693,28 @@ bool MasterUiController::onMouseDown(float x, float y) {
             model_.showDiffTrace = model_.showDiffTrace ? 0 : 1;
             if (onParam_) onParam_(kMasterParamShowDiffTrace, model_.showDiffTrace ? 1.0 : 0.0);
             break;
+        case kBtnMeterTarget:
+            preferDiffMeter_ = !preferDiffMeter_;
+            lastMeterWp_ = MasterSpectrumRing::kForceRefresh;
+            break;
+        case kBtnMeterRms:
+            model_.meterMode = 0;
+            lastRingWp_ = MasterSpectrumRing::kForceRefresh;
+            lastMeterWp_ = MasterSpectrumRing::kForceRefresh;
+            if (onParam_) onParam_(kMasterParamMeterMode, 0.0);
+            break;
+        case kBtnMeterTp:
+            model_.meterMode = 1;
+            lastRingWp_ = MasterSpectrumRing::kForceRefresh;
+            lastMeterWp_ = MasterSpectrumRing::kForceRefresh;
+            if (onParam_) onParam_(kMasterParamMeterMode, 0.5);
+            break;
+        case kBtnMeterLufs:
+            model_.meterMode = 2;
+            lastRingWp_ = MasterSpectrumRing::kForceRefresh;
+            lastMeterWp_ = MasterSpectrumRing::kForceRefresh;
+            if (onParam_) onParam_(kMasterParamMeterMode, 1.0);
+            break;
         case kScrollbar: {
             float thumbY = 0.f, thumbH = 0.f;
             if (scrollbarThumb(lay, thumbY, thumbH)) {
@@ -561,6 +752,7 @@ bool MasterUiController::onMouseDown(float x, float y) {
         default: break;
     }
 
+    syncMeterTarget();
     dirty_ = true;
     return true;
 }
@@ -568,10 +760,22 @@ bool MasterUiController::onMouseDown(float x, float y) {
 bool MasterUiController::onMouseMove(float x, float y) {
     if (draggingScrollbar_) return onMouseDrag(x, y);
     const float s = uiScale();
+    const float lx = x / s;
+    const float ly = y / s;
     const Layout lay = computeLayout();
-    const WidgetId w = hitTest(x / s, y / s, lay);
-    if (w != hoveredWidget_) {
+    const WidgetId w = hitTest(lx, ly, lay);
+    int nextRow = -1;
+    if (w == kTableArea && model_.showTracks) {
+        const float relY = ly - (lay.table.y + 16.0f);
+        const float relX = lx - lay.table.x;
+        if (relY >= 0.0f && relX >= 0.0f && relX < (lay.table.w - kScrollbarW)) {
+            const int idx = scrollOffset_ + static_cast<int>(relY / 16.0f);
+            if (idx >= 0 && idx < static_cast<int>(cachedSnap_.rows.size())) nextRow = idx;
+        }
+    }
+    if (w != hoveredWidget_ || nextRow != hoveredRow_) {
         hoveredWidget_ = w;
+        hoveredRow_ = nextRow;
         dirty_ = true;
         return true;
     }
@@ -593,14 +797,16 @@ bool MasterUiController::onMouseUp(float x, float y) {
     const float s = uiScale();
     const Layout lay = computeLayout();
     hoveredWidget_ = hitTest(x / s, y / s, lay);
+    syncMeterTarget();
     dirty_ = true;
     return true;
 }
 
 bool MasterUiController::onMouseLeave() {
     if (draggingScrollbar_) return false;
-    if (hoveredWidget_ != kNone) {
+    if (hoveredWidget_ != kNone || hoveredRow_ != -1) {
         hoveredWidget_ = kNone;
+        hoveredRow_ = -1;
         dirty_ = true;
         return true;
     }
@@ -721,12 +927,15 @@ void MasterUiController::drawSpectrum(IDrawContext& ctx, const Layout& lay) cons
 
     ctx.fillRect(bx, by, bw, bh, kColBgInset);
 
-    constexpr int dbs[] = {0, -20, -40, -60, -80};
+    constexpr int dbs[] = {12, 0, -20, -40, -60, -80};
     constexpr float span = SpectrumDiffAnalyzer::kDbCeil - SpectrumDiffAnalyzer::kDbFloor;
     for (int db : dbs) {
         const float gy = std::round(plotY + ((SpectrumDiffAnalyzer::kDbCeil - static_cast<float>(db)) / span) * plotH) + 0.5f;
-        ctx.drawLine(plotX, gy, plotX + plotW, gy, kColGridLine, 1.0f);
-        ctx.drawText(std::to_string(db), bx, gy - 5.0f, 21.0f, 10.0f, 6.8f, false, kColTextDim, TextAlign::Right);
+        const UiColor lineCol = (db == 0) ? UiColor{0.22f, 0.24f, 0.30f, 1.0f} : kColGridLine;
+        ctx.drawLine(plotX, gy, plotX + plotW, gy, lineCol, 1.0f);
+        const std::string lbl = (db > 0) ? ("+" + std::to_string(db)) : std::to_string(db);
+        ctx.drawText(lbl, bx, gy - 5.0f, 21.0f, 10.0f, 6.5f, false,
+                     (db == 0) ? kColTextWhite : kColTextDim, TextAlign::Right);
     }
 
     struct FTick { double f; const char* lbl; };
@@ -774,6 +983,33 @@ void MasterUiController::drawSpectrum(IDrawContext& ctx, const Layout& lay) cons
     if (model_.showDiffTrace) drawTrace(fft_.dispDiff(), {0.922f, 0.478f, 0.141f, 0.98f}, 0.22f);
 
     ctx.strokeRect(plotX + 0.5f, plotY + 0.5f, plotW - 1.0f, plotH - 1.0f, kColNavyBorder, 1.0f);
+
+    // Live calibrated level readout (FIXED / DIFF / ORIG) in bottom-left inside the FFT frame
+    char meterBuf[48];
+    const float valDb = (model_.meterMode == 1) ? diffMeters_.truePeakDb
+                      : (model_.meterMode == 2) ? diffMeters_.lufs
+                                                : diffMeters_.rmsDb;
+    const char* unit = (model_.meterMode == 1) ? "dBTP"
+                     : (model_.meterMode == 2) ? "LUFS"
+                                               : "dB";
+    const char* srcLbl = (meterTarget_ == MasterSpectrumRing::MeterTarget::Diff) ? "DIFF"
+                       : (meterTarget_ == MasterSpectrumRing::MeterTarget::Orig) ? "ORIG"
+                                                                                 : "FIXED";
+    const UiColor srcCol = (meterTarget_ == MasterSpectrumRing::MeterTarget::Diff) ? kColOrange
+                         : (meterTarget_ == MasterSpectrumRing::MeterTarget::Orig) ? kColTextWhite
+                                                                                   : kColBlue;
+    if (valDb <= -115.0f) {
+        std::snprintf(meterBuf, sizeof(meterBuf), "%s -inf %s", srcLbl, unit);
+    } else {
+        std::snprintf(meterBuf, sizeof(meterBuf), "%s %+.1f %s", srcLbl, valDb, unit);
+    }
+    const float pillW = std::min(plotW - 4.0f, ctx.measureTextWidth(meterBuf, 6.5f, false) + 6.0f);
+    const float pillX = plotX + 2.0f;
+    const float pillY = plotY + plotH - 12.5f;
+    ctx.fillRect(pillX, pillY, pillW, 10.5f, {kColBgInset.r, kColBgInset.g, kColBgInset.b, 0.86f});
+    ctx.strokeRect(pillX + 0.5f, pillY + 0.5f, pillW - 1.0f, 9.5f, {srcCol.r, srcCol.g, srcCol.b, 0.60f}, 1.0f);
+    ctx.drawText(meterBuf, pillX + 3.0f, pillY, std::max(10.0f, pillW - 4.0f), 10.5f,
+                 6.5f, false, srcCol, TextAlign::Left);
 }
 
 void MasterUiController::paint(IDrawContext& ctx) {
@@ -795,8 +1031,8 @@ void MasterUiController::paint(IDrawContext& ctx) {
 
     ctx.drawText("DELAY MODES", 12.f, 23.f, 264.f, 9.f, 6.8f, false, kColTextDim, TextAlign::Center);
 
-    drawButton(ctx, kRcPlayhead, "LOCK TO PLAYHEAD", model_.mode == 0, false, hoveredWidget_ == kBtnPlayhead, false, false, 8.0f);
-    drawButton(ctx, kRcSnapBar, "SNAP TO BAR", model_.mode == 1, false, hoveredWidget_ == kBtnSnapBar, false, false, 8.0f);
+    drawButton(ctx, kRcPlayhead, "MIN LATENCY", model_.mode == 0, false, hoveredWidget_ == kBtnPlayhead, false, false, 8.0f);
+    drawButton(ctx, kRcSnapBar, "MAX LATENCY", model_.mode == 1, false, hoveredWidget_ == kBtnSnapBar, false, false, 8.0f);
     drawButton(ctx, kRcAutoAdd, "AUTO ADD LISTENERS", false, false, hoveredWidget_ == kBtnAutoAdd, false, flashWidget_ == kBtnAutoAdd, 7.4f);
     drawButton(ctx, kRcPreFx, "ADD PRE-FX LISTENERS", model_.includeStart != 0, false, hoveredWidget_ == kBtnAddPreFx, false, false, 7.2f);
     drawButton(ctx, kRcPingAll, "PING ALL LISTENERS", false, false, hoveredWidget_ == kBtnPingAll, false, flashWidget_ == kBtnPingAll, 7.4f);
@@ -807,6 +1043,19 @@ void MasterUiController::paint(IDrawContext& ctx) {
     // Collapsible Log / Status section
     drawCollapseToggle(ctx, lay.logHeader, "LOG", model_.showLog, hoveredWidget_ == kBtnToggleLog, true, 6.9f);
     char statsBuf[128];
+    char bufNotice[64];
+    int minBuf = kMinBufferSize;
+    int recBuf = kRecBufferSize;
+    recommendedBufferSizes(sampleRate_, minBuf, recBuf);
+    const bool lowBuffer = (bufferSize_ > 0 && bufferSize_ < minBuf);
+    if (lowBuffer) {
+        std::snprintf(bufNotice, sizeof(bufNotice), "LOW BUF %d smp! Use %d-%d+", bufferSize_, minBuf, recBuf);
+    } else if (bufferSize_ >= minBuf) {
+        std::snprintf(bufNotice, sizeof(bufNotice), "Buf: %d smp (%d+ OK)", bufferSize_, minBuf);
+    } else {
+        std::snprintf(bufNotice, sizeof(bufNotice), "Use %d-%d+ smp buffer", minBuf, recBuf);
+    }
+
     std::string statusLine = cachedSnap_.status;
     UiColor statusCol = cachedSnap_.connected ? kColTextDim : kColOrange;
     UiColor statsCol = cachedSnap_.connected ? kColBlue : kColOrange;
@@ -830,21 +1079,101 @@ void MasterUiController::paint(IDrawContext& ctx) {
         statusCol = kColTextDim;
         statsCol = kColBlue;
     } else {
+        if (lowBuffer && cachedSnap_.connected && !cachedSnap_.busy) {
+            char lowMsg[128];
+            std::snprintf(lowMsg, sizeof(lowMsg),
+                          "Low buffer (%d smp): use >= %d smp (%d rec.)", bufferSize_, minBuf, recBuf);
+            statusLine = lowMsg;
+            statusCol = kColOrange;
+        } else if (!cachedSnap_.busy) {
+            auto rowVarInfo = [&](const TrackLatencyRow& r, int& outDisp, int& outMask, int& outLo, int& outHi) {
+                if (r.type != "PING" || r.channel < 1 || r.channel > PdcHub::kNumChannels) return false;
+                const auto& sl = PdcHub::instance().channel(r.channel);
+                const int conf = sl.pingConfidence.load(std::memory_order_relaxed);
+                if (conf < 0 || conf >= 50) return false;
+                outDisp = sl.pingDispersion.load(std::memory_order_relaxed);
+                outMask = sl.pingVarBands.load(std::memory_order_relaxed);
+                outLo = sl.pingVarLoHz.load(std::memory_order_relaxed);
+                outHi = sl.pingVarHiHz.load(std::memory_order_relaxed);
+                return true;
+            };
+            int varCount = 0, firstIdx = -1, disp = 0, mask = 0, loHz = 0, hiHz = 0;
+            for (int idx = 0; idx < static_cast<int>(cachedSnap_.rows.size()); ++idx) {
+                int d = 0, m = 0, l = 0, h = 0;
+                if (rowVarInfo(cachedSnap_.rows[static_cast<size_t>(idx)], d, m, l, h)) {
+                    ++varCount;
+                    if (firstIdx < 0 || idx == hoveredRow_) {
+                        firstIdx = idx;
+                        disp = d;
+                        mask = m;
+                        loHz = l;
+                        hiHz = h;
+                    }
+                }
+            }
+            if (varCount > 0 && (cachedSnap_.connected || hoveredRow_ == firstIdx)) {
+                if (varCount == 1 || hoveredRow_ == firstIdx) {
+                    statusLine = cachedSnap_.rows[static_cast<size_t>(firstIdx)].name + ": bulk fixed; " +
+                                 formatVarBandRange(loHz, hiHz, mask) + " +" + std::to_string(disp) + " smp";
+                } else {
+                    statusLine = std::to_string(varCount) + " VAR tracks: freq-dep phase (hover row)";
+                }
+                statusCol = kColOrange;
+            }
+        }
         std::snprintf(statsBuf, sizeof(statsBuf), "On: %d (%dP)  Miss: %d  Max: %s",
                       cachedSnap_.onCount, cachedSnap_.pingCount, cachedSnap_.missCount,
                       formatLat(cachedSnap_.maxLat, sampleRate_).c_str());
     }
 
+    if (hoveredWidget_ == kBtnPlayhead) {
+        statusLine = "MIN LATENCY: Aligns PDC & sidechains with 0 extra bar delay. Synced duckers may drift after latency.";
+        statusCol = kColBlue;
+    } else if (hoveredWidget_ == kBtnSnapBar) {
+        statusLine = "MAX LATENCY: Aligns PDC & sidechains + rounds synced duckers to 1 whole bar so LFOs snap to grid.";
+        statusCol = kColBlue;
+    }
+
     if (!model_.showLog) {
-        ctx.drawText(statsBuf, lay.logHeader.x + 56.f, lay.logHeader.y, lay.logHeader.w - 62.f, lay.logHeader.h,
-                     6.8f, false, statsCol, TextAlign::Right);
+        ctx.drawText(lowBuffer ? bufNotice : statsBuf,
+                     lay.logHeader.x + 52.f, lay.logHeader.y, lay.logHeader.w - 58.f, lay.logHeader.h,
+                     lowBuffer ? 6.4f : 6.8f, lowBuffer, lowBuffer ? kColOrange : statsCol, TextAlign::Right);
     } else {
+        ctx.drawText(bufNotice, lay.logHeader.x + 52.f, lay.logHeader.y, lay.logHeader.w - 58.f, lay.logHeader.h,
+                     6.4f, lowBuffer, lowBuffer ? kColOrange : kColTextDim, TextAlign::Right);
         ctx.fillRect(lay.statusBox.x, lay.statusBox.y, lay.statusBox.w, lay.statusBox.h, kColBgInset);
         ctx.strokeRect(lay.statusBox.x + 0.5f, lay.statusBox.y + 0.5f, lay.statusBox.w - 1.0f, lay.statusBox.h - 1.0f, kColNavyBorder, 1.0f);
-        ctx.drawText(statusLine, lay.statusBox.x + 5.f, lay.statusBox.y + 1.f, lay.statusBox.w - 10.f, 12.f,
-                     7.0f, false, statusCol, TextAlign::Left);
-        ctx.drawText(statsBuf, lay.statusBox.x + 5.f, lay.statusBox.y + 13.f, lay.statusBox.w - 10.f, 12.f,
-                     7.0f, false, statsCol, TextAlign::Left);
+
+        const float textX = lay.statusBox.x + 5.f;
+        const float textW = std::max(40.f, lay.statusBox.w - 10.f);
+        const float wrapW = std::max(36.f, textW - 2.f);
+        const float boxH = lay.statusBox.h;
+
+        float fontSize = 7.0f;
+        float lineH = 12.0f;
+        auto statusLines = wrapLogText(ctx, statusLine, wrapW, fontSize);
+        if (statusLines.size() > 1 || (static_cast<float>(statusLines.size() + 1) * lineH + 2.0f > boxH)) {
+            fontSize = 6.2f;
+            lineH = 8.1f;
+            statusLines = wrapLogText(ctx, statusLine, wrapW, fontSize);
+            const int availLines = std::max(2, static_cast<int>((boxH - 1.5f) / lineH));
+            if (static_cast<int>(statusLines.size()) > availLines) {
+                fontSize = 5.5f;
+                lineH = 7.4f;
+                statusLines = wrapLogText(ctx, statusLine, wrapW, fontSize);
+            }
+        }
+        const int maxLines = std::max(1, static_cast<int>((boxH - 1.5f) / lineH));
+        const int drawStatus = std::min(static_cast<int>(statusLines.size()), maxLines);
+        float cy = lay.statusBox.y + 1.0f;
+        for (int li = 0; li < drawStatus; ++li) {
+            ctx.drawText(statusLines[static_cast<size_t>(li)], textX, cy, textW, lineH,
+                         fontSize, false, statusCol, TextAlign::Left);
+            cy += lineH;
+        }
+        if (drawStatus < maxLines) {
+            ctx.drawText(statsBuf, textX, cy, textW, lineH, fontSize, false, statsCol, TextAlign::Left);
+        }
     }
 
     // Bottom attribution, version (orange when the Remote Script or any listener is on another version)
@@ -895,10 +1224,12 @@ void MasterUiController::paint(IDrawContext& ctx) {
                 const int conf = PdcHub::instance().channel(row.channel).pingConfidence.load(std::memory_order_relaxed);
                 varLatency = (conf >= 0 && conf < 50);
             }
+            const bool approx = !oldListener && !varLatency && row.approxNull;
             const std::string typeText = oldListener ? std::string("OLD")
-                                       : (varLatency ? std::string("VAR") : row.type);
+                                       : (varLatency ? std::string("VAR")
+                                                     : (approx ? (row.type + "~") : row.type));
             ctx.drawText(typeText, lay.table.x + lay.colTrackW, ry, lay.colTypeW, 16.f, 7.3f,
-                         false, (oldListener || varLatency) ? kColOrange : rFg, TextAlign::Left);
+                         false, (oldListener || varLatency || approx) ? kColOrange : rFg, TextAlign::Left);
             ctx.drawText(formatLat(row.samples, sampleRate_), lay.table.x + lay.colTrackW + lay.colTypeW, ry, lay.colLatW - 2.f,   16.f, 7.3f, false, rFg, TextAlign::Left);
         }
 
@@ -918,11 +1249,16 @@ void MasterUiController::paint(IDrawContext& ctx) {
     if (model_.showDiff) {
         ctx.fillRect(lay.diffPanel.x, lay.diffPanel.y, lay.diffPanel.w, lay.diffPanel.h, kColBgPanel);
         ctx.strokeRect(lay.diffPanel.x + 0.5f, 0.5f, lay.diffPanel.w - 1.0f, lay.diffPanel.h - 1.0f, kColNavyBorder, 1.0f);
-        ctx.drawText("SPECTRUM  [ORIG / FIXED / DIFF]", lay.specBox.x, 4.f, lay.specBox.w, 14.f, 7.3f, false, kColTextDim, TextAlign::Center);
+        ctx.drawText("SPECTRUM  [ORIG / FIXED / DIFF]", lay.fftPlot.x, 4.f, lay.fftPlot.w, 14.f, 7.3f, false, kColTextDim, TextAlign::Center);
         drawSpectrum(ctx, lay);
         drawCheckbox(ctx, lay.chkOrig,  "ORIG",  model_.showOrig != 0,      kColTextWhite, kColWhiteFill);
         drawCheckbox(ctx, lay.chkFixed, "FIXED", model_.showFixed != 0,     kColBlue,      kColBlueFill);
         drawCheckbox(ctx, lay.chkDiff,  "DIFF",  model_.showDiffTrace != 0, kColOrange,    kColOrangeFill);
+        ctx.drawText("METERING MODE", lay.meterTitle.x, lay.meterTitle.y, lay.meterTitle.w, lay.meterTitle.h,
+                     6.2f, false, kColTextDim, TextAlign::Center);
+        drawButton(ctx, lay.btnMeterRms,  "RMS",  model_.meterMode == 0, false, hoveredWidget_ == kBtnMeterRms,  false, false, 6.5f);
+        drawButton(ctx, lay.btnMeterTp,   "TP",   model_.meterMode == 1, false, hoveredWidget_ == kBtnMeterTp,   false, false, 6.5f);
+        drawButton(ctx, lay.btnMeterLufs, "LUFS", model_.meterMode == 2, false, hoveredWidget_ == kBtnMeterLufs, false, false, 6.5f);
     }
 
     // Subtle corner resize grip lines

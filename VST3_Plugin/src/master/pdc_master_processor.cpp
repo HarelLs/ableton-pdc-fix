@@ -27,6 +27,9 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::initialize(Steinberg::FUnknown
 
 Steinberg::tresult PLUGIN_API PdcMasterProcessor::setupProcessing(Steinberg::Vst::ProcessSetup& newSetup) {
     if (newSetup.sampleRate > 8000.0) sampleRate_ = newSetup.sampleRate;
+    recentBlocks_.fill(0);
+    recentBlockPos_ = 0;
+    recentBlockCount_ = 0;
     nullFade_ = 0.0f;
     lastNullL_ = lastNullR_ = 0.0f;
     if (ring_) ring_->reset();
@@ -51,12 +54,20 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::process(Steinberg::Vst::Proces
                 case kMasterParamShowOrig: showOrig_.store(flag, std::memory_order_relaxed); break;
                 case kMasterParamShowFixed: showFixed_.store(flag, std::memory_order_relaxed); break;
                 case kMasterParamShowDiffTrace: showDiffTrace_.store(flag, std::memory_order_relaxed); break;
+                case kMasterParamMeterMode: {
+                    const int mm = std::clamp(static_cast<int>(std::llround(val * 2.0)), 0, 2);
+                    meterMode_.store(mm, std::memory_order_relaxed);
+                    break;
+                }
                 default: break;
             }
         }
     }
 
-    if (data.numInputs == 0 || data.numOutputs == 0 || data.numSamples <= 0) {
+    if (data.numInputs == 0 || data.numOutputs == 0 || data.numSamples <= 0 ||
+        data.inputs[0].numChannels <= 0 || data.outputs[0].numChannels <= 0 ||
+        !data.inputs[0].channelBuffers32 || !data.outputs[0].channelBuffers32 ||
+        !data.inputs[0].channelBuffers32[0] || !data.outputs[0].channelBuffers32[0]) {
         return Steinberg::kResultOk;
     }
 
@@ -98,7 +109,17 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::process(Steinberg::Vst::Proces
             lastNullR_ = dR;
         }
     }
-    if (ring_) ring_->endBlock(ringPos + static_cast<uint64_t>(n), sr);
+    if (ring_) {
+        ring_->endBlock(ringPos + static_cast<uint64_t>(n), sr);
+        recentBlocks_[static_cast<size_t>(recentBlockPos_)] = n;
+        recentBlockPos_ = (recentBlockPos_ + 1) % kBlockHistLen;
+        if (recentBlockCount_ < kBlockHistLen) ++recentBlockCount_;
+        int maxRecent = 0;
+        for (int b = 0; b < recentBlockCount_; ++b) {
+            if (recentBlocks_[static_cast<size_t>(b)] > maxRecent) maxRecent = recentBlocks_[static_cast<size_t>(b)];
+        }
+        ring_->setBufferSize(maxRecent);
+    }
     hub.advanceMasterFreePos(n);  // tracks write only while Master keeps consuming
     if (n > PdcHub::kMaxNullBlock) hub.markNullStale();  // frames past kMaxNullBlock were not drained
 
@@ -114,7 +135,7 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::process(Steinberg::Vst::Proces
         } else if (blockDb <= -115.0f && prevDb > -115.0f) {
             smoothDb = 0.15f * blockDb + 0.85f * prevDb;
         }
-        hub.setLiveNullRmsDb(std::clamp(smoothDb, -120.0f, 12.0f));
+        hub.setLiveNullRmsDb(std::clamp(smoothDb, -120.0f, 24.0f));
         return Steinberg::kResultOk;
     }
 
@@ -124,8 +145,9 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::process(Steinberg::Vst::Proces
         for (int i = 0; i < n; ++i) {
             nullFade_ = std::max(0.0f, nullFade_ - kFadeStep);
             const float g = 1.0f - nullFade_;
-            outL[i] = inL[i] * g + lastNullL_ * nullFade_;
-            if (outR != outL) outR[i] = inR[i] * g + lastNullR_ * nullFade_;
+            const float xL = inL[i], xR = inR[i];  // mono in, stereo out: inR may be the buffer outL writes
+            outL[i] = xL * g + lastNullL_ * nullFade_;
+            if (outR != outL) outR[i] = xR * g + lastNullR_ * nullFade_;
         }
         return Steinberg::kResultOk;
     }
@@ -135,6 +157,7 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::process(Steinberg::Vst::Proces
 }
 
 Steinberg::tresult PLUGIN_API PdcMasterProcessor::getState(Steinberg::IBStream* state) {
+    if (!state) return Steinberg::kResultFalse;
     Steinberg::IBStreamer s(state, kLittleEndian);
     s.writeInt32u(kMasterStateMagic);
     s.writeInt32u(kMasterStateVersion);
@@ -145,6 +168,7 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::getState(Steinberg::IBStream* 
     s.writeInt32(showOrig_.load(std::memory_order_relaxed));
     s.writeInt32(showFixed_.load(std::memory_order_relaxed));
     s.writeInt32(showDiffTrace_.load(std::memory_order_relaxed));
+    s.writeInt32(meterMode_.load(std::memory_order_relaxed));
     return Steinberg::kResultOk;
 }
 
@@ -163,6 +187,8 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::setState(Steinberg::IBStream* 
     if (s.readInt32(v)) showOrig_.store(v ? 1 : 0, std::memory_order_relaxed);
     if (s.readInt32(v)) showFixed_.store(v ? 1 : 0, std::memory_order_relaxed);
     if (s.readInt32(v)) showDiffTrace_.store(v ? 1 : 0, std::memory_order_relaxed);
+    if (ver < 2) meterMode_.store(0, std::memory_order_relaxed);
+    if (ver >= 2 && s.readInt32(v)) meterMode_.store(std::clamp<int>(v, 0, 2), std::memory_order_relaxed);
     return Steinberg::kResultOk;
 }
 
