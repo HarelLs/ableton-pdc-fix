@@ -411,11 +411,20 @@ class BestSpotTests(SurfaceCase):
         d.parameters = [AutoParam("Device On", lambda: self.song, curve)]
         return d
 
-    def _measure(self, surf, hidden, fails=lambda name, t: False):
-        """PING ALL with Chain Ends that measure hidden(track name, playhead). Returns [(track, playhead)]."""
-        pinged, state = [], {}
+    def _measure(self, surf, hidden, fails=lambda name, t: False, late=0):
+        """PING ALL with Chain Ends that measure hidden(track name, playhead) and publish it 'late' ticks after the
+        ping began. Returns [(track, playhead)]."""
+        pinged, state, due = [], {}, []
+
+        def publish(name, end, now):
+            param(end, "Measured Latency").value = float(hidden(name, now)) / constants.MAX_MANUAL_LAT
+            param(end, "Match Count").value += 1.0 / constants.MAX_MATCH_COUNT
 
         def listen():
+            for job in due:
+                job[0] -= 1
+            while due and due[0][0] < 0:
+                publish(*due.pop(0)[1:])
             for t in self.song.tracks:
                 end = listeners(t)[-1]
                 on = pval(end, "Ping / Ping All") > 0.5
@@ -423,8 +432,10 @@ class BestSpotTests(SurfaceCase):
                 if on and not state.get(t.name):
                     pinged.append((t.name, now))
                     if not fails(t.name, now):
-                        param(end, "Measured Latency").value = float(hidden(t.name, now)) / constants.MAX_MANUAL_LAT
-                        param(end, "Match Count").value += 1.0 / constants.MAX_MATCH_COUNT
+                        if late:
+                            due.append([late, t.name, end, now])
+                        else:
+                            publish(t.name, end, now)
                 state[t.name] = on
         self._run(surf, listen)
         return pinged
@@ -453,7 +464,7 @@ class BestSpotTests(SurfaceCase):
         self._song_data()
         hidden = lambda name, t: 532 if name == "Lead" and on(t) else 0  # noqa: E731
         pinged = self._measure(surf, hidden)
-        self.assertEqual(sorted(n for n, _t in pinged), ["Lead", "Lead", "Plain"])  # both states, once each
+        self.assertEqual(sorted(n for n, _t in pinged), ["Lead"] * 4 + ["Plain"])  # both states, twice each
         self.assertEqual(self.song.current_song_time, 10.0)
         self.assertEqual(self._switch_delay(), 532)  # the playhead is where the effect is off
         self._playhead(surf, 150.0)
@@ -484,7 +495,7 @@ class BestSpotTests(SurfaceCase):
         surf = self._setup(("Lead", self._switched(lambda t: 1.0 if t < 100 else 0.0)))
         self._song_data()
         pinged = self._measure(surf, lambda name, t: 300 if t < 100 else 0)
-        self.assertEqual([t < 100 for _n, t in pinged], [True, False, True])  # once more to end on the longest
+        self.assertEqual([t < 100 for _n, t in pinged], [True] * 2 + [False] * 2 + [True] * 2)  # ends on the longest
         self.assertEqual(psamples(listeners(self.song.tracks[0])[-1], "Measured Latency"), 300)
         self.assertEqual(self._switch_delay(), 0)
         self._playhead(surf, 200.0)
@@ -503,6 +514,32 @@ class BestSpotTests(SurfaceCase):
             self._playhead(surf, t)
             self.assertEqual(self._switch_delay(), 0)
         self.assertEqual(self.song.data, {})
+
+    def test_result_that_arrives_late_belongs_to_its_own_ping(self):
+        for late, ahead in ((3, 0), (7, 0), (14, 48000)):  # 1 s of latency on a track: the Main hears of it that late
+            surf = self._setup(("Lead", self._switched(lambda t: 1.0 if t > 100 else 0.0)),
+                               ("Slow", MockDevice("Linear EQ", latency=ahead)))
+            self._song_data()
+            pinged = self._measure(surf, lambda name, t: 446 if t > 100 else 0, late=late)
+            self.assertEqual([t > 100 for n, t in pinged if n == "Lead"], [False] * 2 + [True] * 2, late)
+            self.assertEqual(self._switch_delay(), 446, late)
+            surf.disconnect()
+
+    def test_missed_and_unsteady_pings_are_repeated(self):
+        for values, want in (([None, 0, 0], 446), ([7, 0, 0], 446), ([None] * 3, 0), ([0, 9, 0, 9, 0], 0)):
+            surf = self._setup(("Lead", self._switched(lambda t: 1.0 if t > 100 else 0.0)))
+            self._song_data()
+            off = list(values)
+
+            def fails(name, t):
+                if t > 100 or off[0] is not None:
+                    return False
+                off.pop(0)
+                return True
+            pinged = self._measure(surf, lambda name, t: 446 if t > 100 else off.pop(0), fails=fails)
+            self.assertEqual(len([t for _n, t in pinged if t < 100]), len(values))
+            self.assertEqual(self._switch_delay(), want, values)
+            surf.disconnect()
 
     def test_two_switched_effects_and_no_set_data(self):
         a, b = self._switched(lambda t: 1.0 if t > 60 else 0.0), self._switched(lambda t: 1.0 if t > 180 else 0.0)
@@ -845,6 +882,31 @@ class RemoteScriptTests(SurfaceCase):
         self.assertEqual(res["maxLat"], 96000)                # 512 + 95488 = exactly 1 bar @ 120 BPM
         self.assertEqual(pval(listeners(kick)[-1], "Mode"), 0.0)
         self.assertEqual(timing.closest_bar_delay(512, 120.0, 48000.0, 4, 4), 95488)
+
+    def test_nothing_waits_for_a_bar_while_measuring(self):
+        song, _kick, bass = kick_bass_song(lambda k: [
+            MockDevice("Serum", dev_type=1), MockDevice("Pro-Q 3", latency=512), MockDevice("LFOTool")])
+        surf = self.surface(song)
+        self.insert(with_start=True)
+        self.scan(mode=1)
+        sync = by_pos(bass, 1.0)[0]
+        self.assertEqual(pval(sync, "Mode"), 1.0)
+        steps = 0
+        self.rpc({"cmd": "ping_all", "mode": 1, "bypass": 0})
+        while surf._scheduled and surf._is_pinging:
+            self.assertEqual(pval(sync, "Mode"), 0.0)
+            if steps == 5:
+                self.scan(mode=1)  # the Control asks for the list now and then
+            surf._scheduled.pop(0)()
+            steps += 1
+        self.assertGreater(steps, 10)
+        self.assertEqual(pval(sync, "Mode"), 1.0)
+
+        self.rpc({"cmd": "ping_all", "mode": 1, "bypass": 0})
+        self.assertEqual(pval(sync, "Mode"), 0.0)
+        self.rpc({"cmd": "stop"})
+        surf.update_display()
+        self.assertEqual(pval(sync, "Mode"), 1.0)
 
     def synced_pan(self, shown):
         pan = MockDevice("Auto Pan", class_name="AutoPan", params={"Amount": 1.0, "LFO Type": 1.0, "Sync Rate": 0.5})

@@ -230,4 +230,4 @@ class SpotSearch(object):
         self._status = "Pinging %d channel(s)..." % len(self._ping_devices)
         # Back to where the playhead was: the tracks that need no other spot come first
         moved = self._spot_restore()
-        self.schedule_message(SPOT_SETTLE_TICKS if moved else 1, self._run_next_ping_step)
+        self.schedule_message(self._settle_ticks() if moved else 1, self._run_next_ping_step)

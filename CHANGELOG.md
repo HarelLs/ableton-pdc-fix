@@ -9,6 +9,11 @@
 - Not covered: effects you switch by hand (run `PING ALL` again) and tracks with `Phase Fix` on.
 - Listeners from older sets don't have the new parameter: `AUTO ADD LISTENERS` upgrades them.
 
+### `PING ALL` measures at the right moment
+- Live hands a plug-in its parameters later by all the latency in front of it. With `MAX LATENCY` on, a ping behind a `Sync Point` that waits for whole bars (and every ping on the Main) started seconds late, when the next track was already being measured or the playhead was elsewhere. Nothing waits for a bar any more while `PING ALL` and the sidechain probe measure; the wait is set again right after.
+- `PING ALL` now waits for each result to arrive instead of a fixed time: usually shorter, and longer where a chain needs it.
+- Each on/off combination of a switched effect is measured until two pings in a row agree.
+
 ## v0.4.2 (2026-12-29)
 
 ### Phase Fix: align every frequency of a `VAR` track (P1-4)

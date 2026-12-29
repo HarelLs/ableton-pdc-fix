@@ -64,7 +64,11 @@ class SidechainProbe(object):
         self._probe_warnings = []
         self._probe = {"model": model, "keys": keys, "ducked": ducked, "all_ducked": list(ducked),
                        "phase": 1, "found": {}, "pending": {}, "unclear": set(), "warn": []}
-        self._probe_run(list(range(len(keys))), rounds, weight, codes)
+        wait = self._unwrap_sync_points()
+        if wait:
+            self.schedule_message(wait, lambda: self._probe_run(list(range(len(keys))), rounds, weight, codes))
+        else:
+            self._probe_run(list(range(len(keys))), rounds, weight, codes)
         return True
 
     def _probe_listeners(self):

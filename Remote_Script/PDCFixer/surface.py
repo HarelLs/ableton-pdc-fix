@@ -97,6 +97,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         self._ping_devices = []
         self._is_pinging = False
         self._ping_stage = 0
+        self._ping_ahead = None  # see _measure_ahead
         self._ping_probe_after = True  # False while only one track is measured for Phase Fix
         self._resume_playback = False
         # PING ALL looks for the spot in the song where automation lets a ping through (see spots.py).
@@ -182,6 +183,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         self._insert_steps = []
         self._ping_devices = []
         self._resume_playback = False
+        self._last_solve_ts = 0.0  # what the measurement changed is put back with the next look
         self._status = "Stopped."
         return {"ok": True, "status": self._status, "busy": False}
 
@@ -491,7 +493,8 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                     role = ROLE_END
                 _set_param_norm(pm.get("position"), _POS_NORM[lp["pos"]])
                 _set_param_norm(pm.get("channel"), ch_norm)
-                _set_param_norm(pm.get("mode"), 1.0 if lp["mode"] else 0.0)
+                # (while measuring, nothing waits for a bar: see _unwrap_sync_points)
+                _set_param_norm(pm.get("mode"), 1.0 if lp["mode"] and not self._is_pinging else 0.0)
                 _set_param_norm(pm.get("grid"), lp.get("grid", 0.5))
                 if lp["pos"] != POS_START:
                     _set_samples(pm.get("manualLat"), lp["manual"], MAX_MANUAL_LAT)

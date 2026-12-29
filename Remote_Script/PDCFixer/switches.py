@@ -11,12 +11,14 @@ from __future__ import absolute_import, division, unicode_literals
 
 import json
 
-from .constants import MAX_LISTENER_ID, MAX_MANUAL_LAT, MAX_MATCH_COUNT, MAX_PING_UNREPORTED
+from .constants import MAX_LISTENER_ID, MAX_MANUAL_LAT, MAX_PING_UNREPORTED
 from .lom import _obj_key, _same
 from .params import _get_param_norm, _param_map, _param_samples, _phase_fix_on, _set_samples
 from .spots import TrackSpots
 
 _DATA_KEY = "PDCFixerSwitches"
+_MAX_TRIES = 5     # pings of one combination until two in a row agree
+_MAX_MISSED = 3    # ... of which this many may find nothing
 _JITTER = 2  # two pings of the same thing can differ by a sample or so
 
 
@@ -74,24 +76,28 @@ class SwitchTable(object):
 
     def expect(self, end, name, ts, moving):
         self._running[_obj_key(end)] = {"end": end, "name": name, "devs": [ts.switch(i)[1] for i in moving],
-                                        "found": {}, "steps": {}, "again": False, "count": -1}
+                                        "found": {}, "steps": {}, "tries": {}, "again": False}
 
-    def before(self, end):
-        r = self._running.get(_obj_key(end))
-        if r is not None:
-            r["count"] = _param_samples(_param_map(end).get("matchCount"), MAX_MATCH_COUNT)
-
-    def record(self, step):
-        """A ping of one combination is over. One that found nothing doesn't count (it isn't 'no latency')."""
+    def record(self, step, arrived):
+        """A ping of one combination is over. True if this combination is settled, False to ping it again: an effect
+        that was only just switched on may still glide to its place, so two pings in a row have to agree. One that
+        found nothing doesn't count (it isn't 'no latency')."""
         end, _wait, _beat, combo = step
         r = self._running.get(_obj_key(end))
         if r is None:
-            return
+            return True
         r["steps"][combo] = step
-        count = _param_samples(_param_map(end).get("matchCount"), MAX_MATCH_COUNT)
-        got = _hidden(end)
-        if got is not None and count >= 0 and count != r["count"]:
-            r["found"][combo] = got
+        tries = r["tries"].setdefault(combo, [])
+        tries.append(_hidden(end) if arrived else None)
+        if len(tries) > 1 and None not in tries[-2:] and abs(tries[-1][0] - tries[-2][0]) <= _JITTER:
+            r["found"][combo] = tries[-1]
+            return True
+        if len(tries) >= _MAX_TRIES or tries.count(None) >= _MAX_MISSED:
+            r["found"].pop(combo, None)
+            self._surface._log("ping: '%s' gives no steady result with its effects switched like this (%s)" % (
+                r["name"], ", ".join("-" if t is None else str(t[0]) for t in tries)))
+            return True
+        return False
 
     def finish(self):
         """After the last ping: stores what was found. Returns pings still needed: the Chain End has to end up with
@@ -108,6 +114,7 @@ class SwitchTable(object):
             now = _hidden(r["end"])
             if longest - shortest > _JITTER and (now is None or abs(now[0] - longest) > _JITTER) and not r["again"]:
                 r["again"] = True
+                r["tries"] = {}
                 again.append(r["steps"][next(c for c, v in found.items() if v[0] == longest)])
                 continue
             del self._running[key]

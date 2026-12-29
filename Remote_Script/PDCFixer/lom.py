@@ -110,6 +110,20 @@ def _device_latency(dev):
         return 0
 
 
+def _live_latency(devices):
+    """What Live delays the end of this chain by: like _sum_devices_latency, with our own listeners."""
+    total = 0
+    for dev in devices:
+        if _is_pdc_listener(dev):
+            try:
+                total += max(0, int(getattr(dev, "latency_in_samples", 0) or 0))
+            except Exception:
+                pass
+        else:
+            total += _device_latency(dev)
+    return total
+
+
 def _sum_devices_latency(devices):
     total = 0
     for dev in devices:

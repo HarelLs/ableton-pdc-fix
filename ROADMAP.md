@@ -56,7 +56,7 @@ triplet / dotted / 16th modes are assumed.
 **V-2 Control window closed — Fixed.** The Control's controller posts `Bypass` / `Delay Mode` itself once the host
 plays audio (`PdcMasterController::pollPendingState`). Checked in Live 12.4.17: an automated `Bypass` reaches every listener. Still to try: the same with the window closed.
 
-**V-4 Automated effects — Built, not yet tried in Live.** Reported latency stays when a device is switched off (Live
+**V-4 Automated effects — Built; the first try in Live found results arriving too late (fixed), to be tried again.** Reported latency stays when a device is switched off (Live
 12.4.17, Limiter in a rack: `latency_in_samples` and the ping both stay at 131 smp), so it moves nothing in time. Latency
 a plug-in *hides* goes away with it: Shifter with a 10 ms delay read 758 smp while on, and nothing of it was left on
 another track where it was off. `PING ALL` therefore measures each on/off combination, and the Chain End's `Switch Delay`
