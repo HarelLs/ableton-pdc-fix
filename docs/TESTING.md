@@ -32,7 +32,7 @@ What isn't covered: a track without a `Chain End`, in a set without one on the M
 ```bash
 cmake -S VST3_Plugin -B VST3_Plugin/build-mac -DCMAKE_BUILD_TYPE=Release
 cmake --build VST3_Plugin/build-mac --target PDCFixer pdc_core_test pdc_null_test
-ctest --test-dir VST3_Plugin/build-mac --output-on-failure     # 1, 2, 4 and 5
+ctest --test-dir VST3_Plugin/build-mac -j4 --output-on-failure     # 1, 2, 4 and 5
 ```
 
 (Without Xcode the first command stops at the SDK: run `VST3_Plugin/scripts/build_mac.sh` once, it works around that.)
@@ -85,18 +85,23 @@ Steinberg's own test program: 94 checks of the VST3 rules (busses, parameters, s
 
 ## 4. Remote Script tests
 
-`Remote_Script/tests/test_remote_script.py`. A stand-in for Live's Python objects (tracks, racks, sends, routings, the
-browser) lets the real script run without Live, also with odd behaviour seen in Live, such as resetting a new plug-in.
+`Remote_Script/tests/`, one file per topic. `live_mock.py`, a stand-in for Live's Python objects (tracks, racks, sends,
+routings, the browser), lets the real script run without Live, also with odd behaviour seen in Live, such as resetting a new plug-in.
 
-| Topic | What it checks |
-|---|---|
-| Listeners | They go to the right places, survive edits, are upgraded without losing their state, and are removed completely |
-| Delays | Worked-out examples for keys, groups, racks, `Audio To`, feedback and tracks that sidechain each other |
-| `MAX LATENCY` | Tempo-synced effects land on a bar line, LFO cycles of several bars too. Nothing waits for a bar while measuring |
-| `PING ALL` | Order, waiting for each result, repeated and missed pings, automated effects, restoring the playhead, and starting playback again only after the effects have rung out |
-| Sidechain probe | Finds the key behind a hidden sidechain with every number of tracks, repeats unclear answers, never uses a track that reaches `Ext. Out` |
-| Saved set | Reads automation, sidechains, Track Delays and sends from an `.als`, and ignores a file that doesn't match the open set |
-| `NULL` data | Volume, pan, mute, solo, crossfader and sends as sent to the listeners |
+```bash
+python3 -B -m unittest discover -s Remote_Script/tests     # all
+python3 -B Remote_Script/tests/test_solver.py              # one topic
+```
+
+| Topic | What it checks | File |
+|---|---|---|
+| Listeners | They go to the right places, survive edits, are upgraded without losing their state, and are removed completely | `test_solver.py`, `test_probe.py` |
+| Delays | Worked-out examples for keys, groups, racks, `Audio To`, feedback and tracks that sidechain each other | `test_solver.py` |
+| `MAX LATENCY` | Tempo-synced effects land on a bar line, LFO cycles of several bars too. Nothing waits for a bar while measuring | `test_solver.py` |
+| `PING ALL` | Order, waiting for each result, repeated and missed pings, automated effects, restoring the playhead, and starting playback again only after the effects have rung out | `test_automation.py`, `test_solver.py` |
+| Sidechain probe | Finds the key behind a hidden sidechain with every number of tracks, repeats unclear answers, never uses a track that reaches `Ext. Out` | `test_probe.py` |
+| Saved set | Reads automation, sidechains, Track Delays and sends from an `.als`, and ignores a file that doesn't match the open set | `test_automation.py`, `test_routes.py` |
+| `NULL` data | Volume, pan, mute, solo, crossfader and sends as sent to the listeners | `test_null.py` |
 
 ## 5. Wiring tests
 

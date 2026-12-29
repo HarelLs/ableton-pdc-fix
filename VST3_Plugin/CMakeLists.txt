@@ -160,9 +160,11 @@ if(PDCFIXER_BUILD_TESTS)
 
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
-        add_test(NAME remote_script
-                 COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/../Remote_Script/tests/test_remote_script.py)
-        add_test(NAME remote_script_wiring
-                 COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/../Remote_Script/tests/test_wiring.py)
+        file(GLOB PDCFIXER_SCRIPT_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../Remote_Script/tests/test_*.py)
+        foreach(script_test ${PDCFIXER_SCRIPT_TESTS})
+            get_filename_component(topic ${script_test} NAME_WE)
+            string(REPLACE "test_" "remote_script_" topic ${topic})
+            add_test(NAME ${topic} COMMAND ${Python3_EXECUTABLE} -B ${script_test})
+        endforeach()
     endif()
 endif()

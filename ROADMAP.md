@@ -1,6 +1,6 @@
 # PDCFixer roadmap: where it stands and what is still open
 
-State at v0.4.3. Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
+State at v0.4.4 (in development). Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
 planned fix and, where it applies, the test that will prove it. "Oracle test" means the simulated-host test in
 `VST3_Plugin/tests/vst3/test_null_oracle.cpp`, which compares the plug-in sample by sample against an independent model
 of Live's compensation.
@@ -20,7 +20,6 @@ In the order they should be done. Details are under the same name below.
 | **P1-3** | Track Delay is read from the saved set for `NULL`: does it also move what a sidechain hears? Do groups wait only for their own tracks? | Live |
 | **P0-2**, **P0-3** | Exact `NULL` through reverb / compressor returns and effects on groups (marked `~` today; timing itself is fixed) | A second copy of those effects: hard |
 | **P2-2** | Hidden latency of plug-ins inside instrument and drum racks; `Pre FX` keys of a track that nothing plays into | Code, then Live |
-| **P2-3** | Split the Remote Script tests into one file per topic; Audio Unit build under Xcode | Code (good first issues) |
 | **R-3** | Notarize for macOS | Apple Developer Program (paid) |
 
 ## Coverage matrix
@@ -134,13 +133,11 @@ a silent extra chain at the end of the key's track whose listener delays without
 switched to that chain; it changes the user's routing, so only on request. Still open: hidden latency of plug-ins inside
 instrument and drum racks isn't measured, as no ping can go through an instrument (a `Chain Start` in the chain could).
 
-**P2-3 Engineering.**
-- `surface.py` is split by topic (server, mixer_watch, auto_insert, pinging, spot_search, probe). Still open: the tests
-  are one file of about 1800 lines.
+**P2-3 Engineering — Done.**
+- `surface.py` is split by topic (server, mixer_watch, auto_insert, pinging, spot_search, probe), and so are its tests.
 - ASan/UBSan and TSan builds of `pdc_core_test` and `pdc_null_test` added to CI (`sanitizer-tests` in `.github/workflows/build.yml`).
 - Randomized latency sets and stereo gains with a fixed seed list added to `test_null_oracle.cpp`.
-- The Audio Unit target only builds with the Makefile or Ninja generators: under Xcode it looks for the VST3 as
-  `PDCFixer.bundle`.
+- The Audio Unit also builds with the Xcode generator; CI builds it that way and checks the finished component.
 
 ## Sources
 

@@ -13,7 +13,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
-from test_remote_script import (  # noqa: E402
+from live_mock import (  # noqa: E402
     LISTENER, MockChain, MockDevice, MockParam, MockRoutingChannel, MockSong, MockTrack, SurfaceCase, by_pos,
     listeners, param, psamples)
 from PDCFixer import constants  # noqa: E402

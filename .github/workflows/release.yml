@@ -18,8 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and test
         run: |
-          python3 Remote_Script/tests/test_remote_script.py
-          python3 Remote_Script/tests/test_wiring.py
+          python3 -B -m unittest discover -s Remote_Script/tests
           cmake -S VST3_Plugin -B VST3_Plugin/build-mac -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
           cmake --build VST3_Plugin/build-mac -j4 --target PDCFixer PDCFixerAU pdc_core_test pdc_null_test
           ./VST3_Plugin/build-mac/pdc_core_test

@@ -1,4 +1,4 @@
-# <img src="VST3_Plugin/resource/icon.png" width="36" align="absmiddle" alt="PDCFixer icon"> PDCFIX (`v0.4.3`) — HL-Plugins
+# <img src="VST3_Plugin/resource/icon.png" width="36" align="absmiddle" alt="PDCFixer icon"> PDCFIX (`v0.4.4`) — HL-Plugins
 
 Precision Plugin Delay Compensation (PDC) fixer for **Ableton Live 11 & 12** (Intro, Standard & Suite, **macOS & Windows**) — a zero-JUCE C++17 VST3 bundle (`HL-Plugins`: **`PDCFixer Listener`** + **`PDCFixer Control`**) paired with an in-process **Python MIDI Remote Script** (`Remote_Script/PDCFixer`). Zero Max for Live dependency, zero admin privileges, zero open ports, zero Accessibility prompts.
 
@@ -113,7 +113,7 @@ Run Layers 1, 2, and 4 together via CTest:
 ```bash
 cmake -S VST3_Plugin -B VST3_Plugin/build-mac -DCMAKE_BUILD_TYPE=Release
 cmake --build VST3_Plugin/build-mac --target PDCFixer pdc_core_test pdc_null_test
-ctest --test-dir VST3_Plugin/build-mac --output-on-failure
+ctest --test-dir VST3_Plugin/build-mac -j4 --output-on-failure
 ```
 
 1. **Core DSP, Hub & Probe Unit Tests (`pdc_core_test` — `VST3_Plugin/tests/core/test_core.cpp`)**
@@ -125,10 +125,10 @@ ctest --test-dir VST3_Plugin/build-mac --output-on-failure
    ./VST3_Plugin/build-mac/bin/Release/validator VST3_Plugin/build-mac/VST3/Release/PDCFixer.vst3
    ```
    - Validates bus arrangements, parameter normalization/string round-trips, thread safety, silence flags, state persistence, and view lifecycle for both plugins.
-4. **Remote Script Solver, Probe, Mixer & Null-Delay Suite (`Remote_Script/tests/test_remote_script.py`)**
+4. **Remote Script Solver, Probe, Mixer & Null-Delay Suite (`Remote_Script/tests/`, one file per topic)**
    ```bash
-   python3 -B Remote_Script/tests/test_remote_script.py
-   python3 -B Remote_Script/tests/test_wiring.py
+   python3 -B -m unittest discover -s Remote_Script/tests
+   python3 -B Remote_Script/tests/test_solver.py    # or a single topic
    ```
    - Tests the integer pad solver across groups, racks, returns/sends, monitored inputs, `Audio To` routes, feedback rejection, `MAX LATENCY` scoping, constant-weight probe coding/decoding/re-testing/Cue-solo/Ext-Out safety, `nullDelay` calculation, listener version upgrades, portless IPC, and where `PING ALL` measures automated tracks (reading the saved `.als`, and the fallback when it is out of date), and hidden latency of effects that automation switches.
    - `test_wiring.py` checks 400 random sets (groups, returns, racks in racks, every kind of tap) against an independent stand-in for Live's delay compensation: every sidechain is sample-exact or warned about with the right number.

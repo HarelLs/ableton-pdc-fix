@@ -32,13 +32,12 @@ One topic per branch. Delete the branch once it is merged.
 3. Add a test that fails without your change and describe it in [`docs/TESTING.md`](docs/TESTING.md), then run the checks:
    ```bash
    # Remote Script only: no build needed
-   python3 -B Remote_Script/tests/test_remote_script.py
-   python3 -B Remote_Script/tests/test_wiring.py
+   python3 -B -m unittest discover -s Remote_Script/tests
 
    # Everything (macOS; on Windows: VST3_Plugin/scripts/build_win.ps1)
    cmake -S VST3_Plugin -B VST3_Plugin/build-mac -DCMAKE_BUILD_TYPE=Release
    cmake --build VST3_Plugin/build-mac --target PDCFixer pdc_core_test pdc_null_test
-   ctest --test-dir VST3_Plugin/build-mac --output-on-failure
+   ctest --test-dir VST3_Plugin/build-mac -j4 --output-on-failure
    ```
 4. Describe the change in `CHANGELOG.md` under the top version. Don't change the version number.
 5. Open the pull request and choose **`develop`** as the base branch (GitHub suggests `main`).
