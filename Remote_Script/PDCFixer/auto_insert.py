@@ -3,7 +3,7 @@ from __future__ import absolute_import, division, unicode_literals
 
 from .constants import LISTENER_NAME, POS_END, POS_START, POS_SYNC, ROLE_END, ROLE_START, _POS_NORM
 from .layout import _layout_track, _plan_track
-from .lom import _is_midi_track_without_instrument, _is_pdc_listener, _obj_key, _safe_str, _same
+from .lom import _find_instrument_index, _is_midi_track_without_instrument, _is_pdc_listener, _obj_key, _safe_str, _same
 from .params import _CARRIED_PARAMS, _get_param_norm, _listener_position, _needs_upgrade, _param_map, _set_param_norm
 
 
@@ -107,13 +107,35 @@ class AutoInsert(object):
                 steps.append({"track": tr, "role": "sync"})
                 sync_total += 1
             for c in plan["chains"]:
-                # In front of a ducker inside a rack, and behind everything in a chain that a sidechain listens at
-                for d in c["missing"] + ([None] if c["tapped"] and not c["spares"] else []):
+                c_cls = c["cls"]
+                end_there = c_cls["end"] is not None
+                if with_start and c["want_ping"]:
+                    if not end_there and c["spares"]:
+                        # A tapped chain's trailing Sync Point becomes its Chain End
+                        spare = c["spares"].pop()
+                        c_cls["end"] = spare
+                        c_cls["syncs"] = [x for x in c_cls["syncs"] if not _same(x, spare)]
+                        self._intended[_obj_key(spare)] = POS_END
+                        _set_param_norm(_param_map(spare).get("position"), _POS_NORM[POS_END], force=True)
+                        end_there = True
+                    if not end_there:
+                        steps.append({"track": tr, "role": "end", "chain": c["chain"], "before": None})
+                        end_total += 1
+                        end_there = True
+                    if c_cls["start"] is None:
+                        inst_idx = _find_instrument_index(c["non"])
+                        first_fx = c["non"][inst_idx + 1] if 0 <= inst_idx + 1 < len(c["non"]) else None
+                        steps.append({"track": tr, "role": "start", "chain": c["chain"], "before": first_fx})
+                        start_total += 1
+                # In front of a ducker inside a rack, and behind everything in a tapped chain that has no Chain End
+                for d in c["missing"] + ([None] if c["tapped"] and not c["spares"] and not end_there else []):
                     steps.append({"track": tr, "role": "sync", "chain": c["chain"], "before": d})
                     sync_total += 1
                 for d in c["all"]:
                     if _needs_upgrade(d):
-                        steps.append({"track": tr, "role": "sync", "chain": c["chain"], "before": d, "replace": d})
+                        pos = self._intended.get(_obj_key(d), _listener_position(d))
+                        role = {POS_START: "start", POS_SYNC: "sync"}.get(pos, "end")
+                        steps.append({"track": tr, "role": role, "chain": c["chain"], "before": d, "replace": d})
                         upgrade_total += 1
             # Live restores a saved plug-in with the parameters it had when the set was saved, so older listeners
             # miss the ones added since (see _needs_upgrade): replace them (same role; the layout re-places them;

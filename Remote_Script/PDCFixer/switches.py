@@ -13,6 +13,7 @@ from __future__ import absolute_import, division, unicode_literals
 import json
 
 from .constants import MAX_LISTENER_ID, MAX_LONG_UNREPORTED, MAX_MANUAL_LAT, MAX_PING_UNREPORTED
+from .layout import _chain_path
 from .lom import _obj_key, _same
 from .params import (
     _get_param_norm, _match_count, _most_hidden, _param_map, _param_samples, _phase_fix_on, _set_samples,
@@ -196,33 +197,42 @@ class SwitchTable(object):
     def sync(self, model):
         """Follows the switches of the tracks in the model (called with every solve)."""
         saved = self._load()
-        sig = tuple((n.key, tuple(_obj_key(d) for d in n.devs)) for n in model.nodes)
+        sig = tuple((n.key, tuple(_obj_key(d) for d in n.devs),
+                     tuple((c["steps"], tuple(_obj_key(d) for d in c["devs"])) for c in n.plan["chains"]))
+                    for n in model.nodes)
         if sig != self._sig:
             self.detach()
             self._sig = sig
             for n in model.nodes if saved else ():
                 cls = n.plan["cls"]
-                entry = saved.get(str(_listener_id(cls["end"]))) if cls["end"] is not None else None
-                if entry is None or cls["start"] is None or not n.pingable:
-                    continue
-                first, last = [next(i for i, d in enumerate(n.devs) if _same(d, x)) for x in (cls["start"], cls["end"])]
-                ts = TrackSpots(n.devs, first + 1, last)
-                params = [ts.find_switch(k) for k in entry["devs"]]
-                if None in params:
-                    continue  # the chain was changed: until the next PING ALL there's nothing to go by
-                if any(len(h) != len(ts.syncs) + 1 for _s, h in entry["table"]):
-                    continue
-                self._watched.append((cls["end"], entry, params, ts.syncs))
-                for p in params:
-                    try:
-                        p.add_value_listener(self._on_switch)
-                        self._listening.append((p, self._on_switch))
-                    except Exception:
-                        pass
+                segments = [(cls["end"], cls["start"], n.devs, (), (), n.pingable)]
+                for c in n.plan["chains"]:
+                    c_cls = c["cls"]
+                    path, racks = _chain_path(n.devs, c["steps"]) if c_cls["end"] is not None else ((), ())
+                    segments.append((c_cls["end"], c_cls["start"], c["devs"], path, racks,
+                                     c["pingable"] and c["channel"] > 0))
+                for end, start, devs, path, racks, pingable in segments:
+                    entry = saved.get(str(_listener_id(end))) if end is not None else None
+                    if entry is None or start is None or not pingable:
+                        continue
+                    first, last = [next(i for i, d in enumerate(devs) if _same(d, x)) for x in (start, end)]
+                    ts = TrackSpots(devs, first + 1, last, path, racks)
+                    params = [ts.find_switch(k) for k in entry["devs"]]
+                    if None in params:
+                        continue  # the chain was changed: until the next PING ALL there's nothing to go by
+                    if any(len(h) != len(ts.syncs) + 1 for _s, h in entry["table"]):
+                        continue
+                    self._watched.append((end, entry, params, ts.syncs))
+                    for p in params:
+                        try:
+                            p.add_value_listener(self._on_switch)
+                            self._listening.append((p, self._on_switch))
+                        except Exception:
+                            pass
         self.apply()
         busy = [d for w in self._watched for d in [w[0]] + w[3]]
         for n in model.nodes:  # nothing (any more) to make up for
-            for d in n.plan["cls"]["all"]:
+            for d in n.listeners():
                 if not any(_same(d, b) for b in busy):
                     self._hold(d, 0)
 

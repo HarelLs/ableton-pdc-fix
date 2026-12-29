@@ -1,6 +1,11 @@
 # Changelog
 
-## v0.4.4 (in development)
+## v0.4.4 (2026-12-29)
+
+### Hidden latency inside instrument and drum racks (P2-2)
+- Chains inside an Instrument Rack or Drum Rack that have effects after their instrument could hide latency that no track-level ping reaches. With `ADD PRE-FX LISTENERS` on, `AUTO ADD LISTENERS` now puts a `Chain Start` right after the chain's instrument and a `Chain End` at the end of the chain, on its own channel. Bare pads, reverb / delay chains and rack return chains are left alone.
+- The chain's `Chain End` reports what it measured to Live, so Live lines the chains of the rack up with each other as well as with the rest of the set. Tapped-chain sidechains, `Sync Points`, automated filters, effects switched by automation, `LONG` and the hidden-sidechain probe all work inside those chains too.
+- Rack-chain `Chain Ends` never write to the `NULL` / `DIFF` timeline; tracks with hidden latency inside a rack are marked approximate (`~`).
 
 ### Hidden latency above 2048 samples (P2-1)
 - A track that arrives more than 2048 samples later than Live knows was ignored. Now `PING ALL` keeps listening, up to 32768 samples, and the track shows an orange `LONG` with the length. Click it if it is real latency (a linear-phase EQ, for example) and not an echo: the track is measured again and fixed. Click the blue `LONG` to undo. Nothing this long is ever applied without that click.
@@ -17,6 +22,7 @@
 ### Engineering (P2-3)
 - The Remote Script tests are one file per topic (`Remote_Script/tests/test_*.py`) on a shared stand-in for Live (`live_mock.py`). `ctest` runs every file as its own test, so `ctest -j4` runs them side by side.
 - The Audio Unit also builds with the Xcode generator (it looked for the VST3 under the wrong name). CI builds it that way and checks the finished component.
+- `scripts/verify_ab_export.py --pair` compares recorded playback with an exported or frozen file sample by sample (P1-1).
 
 ## v0.4.3 (2026-12-29)
 

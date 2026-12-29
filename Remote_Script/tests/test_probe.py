@@ -8,8 +8,8 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 from live_mock import (  # noqa: E402
-    LISTENER, MockRoutingType, MockDevice, param, pval, psamples, listeners, by_pos, MockTrack, MockSong, SurfaceCase,
-    pint)
+    LISTENER, MockChain, MockRoutingType, MockDevice, param, pval, psamples, listeners, by_pos, MockTrack, MockSong,
+    SurfaceCase, pint)
 from PDCFixer import constants, layout, sidechain  # noqa: E402
 
 
@@ -247,6 +247,34 @@ class SidechainProbeTests(SurfaceCase):
         res = self.ping_all()
         self.assertEqual(sim.rounds, [])
         self.assertTrue(any("soloed in Cue mode" in w for w in res["warnings"]))
+
+    def test_probe_finds_hidden_sidechain_inside_an_instrument_rack_chain(self):
+        drums = MockTrack(11, "Drums", has_midi=True, has_audio=False,
+                          devices=[MockDevice("Drum Rack", dev_type=1, class_name="DrumGroupDevice", latency=131)])
+        chain = MockChain("Bass", [MockDevice("Wavetable", dev_type=1), MockDevice("Pro-C 3")])
+        inst = MockDevice("Rack", dev_type=1, class_name="InstrumentGroupDevice", chains=[chain])
+        lead = MockTrack(12, "Lead", has_midi=True, has_audio=False, devices=[inst])
+        song = MockSong([drums, lead])
+        surf = self.surface(song)
+        self.insert(with_start=True)
+        c_end = chain.devices[-1]
+        orig = surf._probe_collect
+
+        def collect():
+            code = pint(listeners(drums)[-1], "Probe Code", constants.MAX_PROBE_MASK)
+            param(c_end, "Probe Result").value = float(code | 1) / constants.MAX_PROBE_MASK
+            orig()
+        surf._probe_collect = collect
+        res = self.ping_all()
+        self.assertEqual(res["scAligned"], 1)
+        self.assertEqual([d.name for d in chain.devices], ["Wavetable", LISTENER, LISTENER, "Pro-C 3", LISTENER])
+        sync = chain.devices[2]
+        self.assertEqual((pval(sync, "Position"), psamples(sync, "Align Delay")), (1.0, 131))
+        # Reload restores the probed key on the Sync Point inside the rack chain
+        self._surf.disconnect()
+        self.surface(song)
+        self.assertEqual(self.scan()["scAligned"], 1)
+        self.assertEqual(psamples(chain.devices[2], "Align Delay"), 131)
 
     def test_no_probe_without_hidden_keys(self):
         surf = self.surface(MockSong([MockTrack(1, "Audio", devices=[MockDevice("Utility", class_name="StereoGain")])]))

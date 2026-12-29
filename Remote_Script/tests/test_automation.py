@@ -540,6 +540,42 @@ class BestSpotTests(SurfaceCase):
         self.assertEqual(spots.choose([[1.9, 2, 1]], [True] * 3), [0])
         self.assertEqual(spots.positions(0), [])
 
+    def test_automated_filter_and_switched_effect_inside_an_instrument_rack(self):
+        def on(t):
+            return 1.0 if t > 100 else 0.0
+        filt = self._filter(lambda t: 0.95 if t > 60 else 0.05)
+        filt.parameters[-1].automation_state = 0
+        sw = self._switched(on)
+        inst = MockDevice("Synth", dev_type=1, class_name="InstrumentGroupDevice", chains=[
+            MockChain("Layer", [MockDevice("Wavetable", dev_type=1), sw, filt])])
+        inst.parameters.append(AutoParam("Macro 1", lambda: self.song, lambda t: 0.5))
+        surf = self._setup(("Keys", inst))
+        self._song_data()
+        chain_devs = inst.chains[0].devices
+        c_end = chain_devs[-1]
+        pinged, state = [], {}
+
+        def listen():
+            now = self.song.current_song_time
+            for label, end in (("Track", listeners(self.song.tracks[0])[-1]), ("Layer", c_end)):
+                active = pval(end, "Ping / Ping All") > 0.5
+                if active and not state.get(label):
+                    pinged.append((label, now))
+                    h = (410 if on(now) else 0) if label == "Layer" else 0
+                    param(end, "Measured Latency").value = float(h) / constants.MAX_MANUAL_LAT
+                    param(end, "Match Count").value += 1.0 / constants.MAX_MATCH_COUNT
+                state[label] = active
+        self._run(surf, listen)
+        layer_times = [t for lbl, t in pinged if lbl == "Layer"]
+        self.assertEqual(len(layer_times), 4)
+        self.assertTrue(all(t > 60 for t in layer_times))  # filter is open (>60) in both on (>100) and off (60..100)
+        self.assertEqual(int(round(pval(c_end, "Switch Delay") * constants.MAX_LONG_UNREPORTED)), 410)
+        self.song._time = 150.0
+        for cb in list(sw.parameters[0].listeners):
+            cb()
+        surf.pump()
+        self.assertEqual(int(round(pval(c_end, "Switch Delay") * constants.MAX_LONG_UNREPORTED)), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -439,4 +439,95 @@ void runLiveNullTests() {
         for (const auto& t : trk) hub.channel(t.ch).startCount.store(0);
         CHECK(mp.terminate() == Steinberg::kResultOk);
     }
+
+    // 21. Rack-chain Chain End (Grid = 0.25 / kGridRackEnd): reports measured hidden latency + Align Delay to the host
+    //     so Live aligns parallel chains inside Instrument / Drum Racks, but never writes to the NULL timeline or
+    //     liveNullStats (even with mixGain = 1.0 and across state save/restore).
+    {
+        hub.resetAll();
+        const int blk = 256;
+        PdcFixer::PdcFixerProcessor rackEnd;
+        setupProc(rackEnd);
+        auto& sl = hub.channel(4);
+        sl.startCount.store(1);
+        sl.measuredLatency.store(120);
+        sl.manualAtPing.store(20);
+        sl.preAtPing.store(20);
+        sl.setMixGain(1.0f);
+        sl.nullDelay.store(0);
+
+        SimpleParamChanges init;
+        init.add(PdcFixer::kParamRole, 0.0);
+        init.add(PdcFixer::kParamPosition, 0.0);
+        init.add(PdcFixer::kParamChannel, 3.0 / (PdcFixer::kMaxChannels - 1));  // ch 4
+        init.add(PdcFixer::kParamGrid, 0.25);                                    // kGridRackEnd = 1
+        init.add(PdcFixer::kParamManualLatency, 20.0 / PdcFixer::kMaxManualLatency);
+        init.add(PdcFixer::kParamPreLatency, 20.0 / PdcFixer::kMaxManualLatency);
+
+        PdcFixer::PdcMasterProcessor mp;
+        CHECK(mp.initialize(nullptr) == Steinberg::kResultOk);
+        Steinberg::Vst::ProcessSetup ps{};
+        ps.processMode = Steinberg::Vst::kRealtime;
+        ps.symbolicSampleSize = Steinberg::Vst::kSample32;
+        ps.maxSamplesPerBlock = blk;
+        ps.sampleRate = 48000.0;
+        CHECK(mp.setupProcessing(ps) == Steinberg::kResultOk);
+        CHECK(mp.setActive(true) == Steinberg::kResultOk);
+
+        std::vector<float> sL(blk * 6), sR(blk * 6), oL(blk), oR(blk), zL(blk, 0.0f), zR(blk, 0.0f), mL(blk), mR(blk);
+        fillTestAudio(sL, sR, blk * 6, 4242);
+        auto master = [&]() {
+            Steinberg::Vst::AudioBusBuffers inBus{}, outBus{};
+            float* inCh[2] = {zL.data(), zR.data()};
+            float* outCh[2] = {mL.data(), mR.data()};
+            inBus.numChannels = outBus.numChannels = 2;
+            inBus.channelBuffers32 = inCh;
+            outBus.channelBuffers32 = outCh;
+            Steinberg::Vst::ProcessData pd{};
+            pd.processMode = Steinberg::Vst::kRealtime;
+            pd.symbolicSampleSize = Steinberg::Vst::kSample32;
+            pd.numSamples = blk;
+            pd.numInputs = pd.numOutputs = 1;
+            pd.inputs = &inBus;
+            pd.outputs = &outBus;
+            CHECK(mp.process(pd) == Steinberg::kResultOk);
+        };
+
+        runBlock(rackEnd, sL.data(), sR.data(), oL.data(), oR.data(), blk, &init);
+        master();
+        CHECK(rackEnd.getLatencySamples() == 120u);  // 120 measured + 20 pre - 20 manual = 120 unreported
+        CHECK(sl.inRack.load());
+        int maxU = -1;
+        CHECK(hub.liveNullStats(maxU) == 0 && maxU == 0);
+
+        hub.setLiveNullEnabled(true);
+        for (int b = 1; b < 4; ++b) {
+            runBlock(rackEnd, sL.data() + b * blk, sR.data() + b * blk, oL.data(), oR.data(), blk, nullptr);
+            master();
+            for (int i = 0; i < blk; ++i) CHECK(mL[i] == 0.0f && mR[i] == 0.0f);
+        }
+
+        VecStream saved;
+        CHECK(rackEnd.getState(&saved) == Steinberg::kResultOk);
+        CHECK(rackEnd.terminate() == Steinberg::kResultOk);
+
+        // Reloaded from state (window closed, mixGain still 1.0): Grid = kGridRackEnd stays restored and silent on NULL
+        PdcFixer::PdcFixerProcessor restored;
+        setupProc(restored);
+        saved.rewind();
+        CHECK(restored.setState(&saved) == Steinberg::kResultOk);
+        sl.startCount.store(1);
+        for (int b = 4; b < 6; ++b) {
+            runBlock(restored, sL.data() + b * blk, sR.data() + b * blk, oL.data(), oR.data(), blk, nullptr);
+            master();
+            for (int i = 0; i < blk; ++i) CHECK(mL[i] == 0.0f && mR[i] == 0.0f);
+        }
+        CHECK(restored.getLatencySamples() == 120u);
+        CHECK(sl.inRack.load());
+
+        hub.setLiveNullEnabled(false);
+        sl.startCount.store(0);
+        CHECK(restored.terminate() == Steinberg::kResultOk);
+        CHECK(mp.terminate() == Steinberg::kResultOk);
+    }
 }

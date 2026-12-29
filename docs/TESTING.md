@@ -68,7 +68,7 @@ Proves the maths. Says nothing about how a host calls it.
 | `test_listener_audio.cpp` | Audio passes bit-exact in every role. Sines from 20 Hz to 19 kHz keep level and phase. Delays are exactly what the script asked for and what is reported to Live. Switching BYPASS and back leaves nothing behind |
 | `test_ping_probe.cpp` | A whole ping from Start to End, also quiet ones, with pre-ringing, or without an answer. Results stay with their track. A lost ping doesn't mute a set for good. **Silence until the chain has rung out** (7a): feeds a 40 Hz tail after a ping and after the probe, and nothing above -60 dBFS may come out. Also covers a synth played while the set is stopped, an effect that never gets quiet, and pressing play. **Long hidden latency** (7d): arrivals at the edges of the search windows with several block sizes, a quiet chain, a Sync Point, what counts before and after `LONG` is confirmed, saving and loading, a linear-phase EQ with ringing, and a long effect that is switched off |
 | `test_state_latency.cpp` | Settings from every older version still load. Many quick latency changes reach Live as one |
-| `test_live_null.cpp` | `NULL` is the exact difference between corrected and uncorrected mix, and stays safe with broken input (not-a-number, huge values) or a missing Control |
+| `test_live_null.cpp` | `NULL` is the exact difference between corrected and uncorrected mix, stays safe with broken input (not-a-number, huge values) or a missing Control, and ignores rack-chain `Chain Ends` (also after reloading saved state) |
 | `test_null_oracle.cpp` | A small host written only for this test mixes random tracks with random latencies, pans and block sizes (1 to 20000 samples), once with and once without the fix, also with 6000, 20000 and 32768 samples of confirmed hidden latency. The plug-in's `NULL` and `DIFF` have to match its result within 5e-7 |
 | `test_master_ui.cpp` | The Control window: layout at every size, the analyzer, meters, version check, saved settings, the `LONG` badge, and `READ .ALS`: its explanations, and a click that goes to a stand-in for the script and back |
 
@@ -110,7 +110,7 @@ python3 -B Remote_Script/tests/test_solver.py              # one topic
 `Remote_Script/tests/test_wiring.py`. Holds a second, separate description of Live's delay compensation (`LiveTiming`),
 which shares no code with the solver and looks only at the devices, the wiring and the delays that were set.
 
-- **Named cases**: a kick in a Drum Rack as the key, compressors in parallel chains, ducked returns, keys from returns, sends between returns, `Pre FX` of groups and instruments, chains of the same name, and Live refusing to move a listener.
+- **Named cases**: a kick in a Drum Rack as the key, hidden latency inside Drum Rack and Instrument Rack chains (including `Sync Points` and `LONG`), compressors in parallel chains, ducked returns, keys from returns, sends between returns, `Pre FX` of groups and instruments, chains of the same name, and Live refusing to move a listener.
 - **400 random sets** with groups, returns, racks in racks and every kind of tap. Each compressor has to be sample-exact, or have a warning with exactly the number of samples that remain.
 - **Brute force**: in small random sets where the solver leaves something over, every combination of small delays is tried. If one of them lines everything up, the solver has failed.
 

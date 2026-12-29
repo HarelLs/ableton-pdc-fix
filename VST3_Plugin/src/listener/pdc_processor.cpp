@@ -165,6 +165,7 @@ void PdcFixerProcessor::unregisterRoleLocked() {
             sl.unreportedLat.store(0, std::memory_order_relaxed);
             sl.phaseState.store(0, std::memory_order_relaxed);
             sl.phaseDelay.store(0, std::memory_order_relaxed);
+            sl.inRack.store(false, std::memory_order_relaxed);
         }
     } else if (registeredRole_ == static_cast<int>(Role::Start) && registeredChannel_ >= 1) {
         auto& sl = hub.channel(registeredChannel_);
@@ -885,10 +886,14 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         // Same-pass live Null bus: keep the small input history warm whenever unreportedLat > 0, and
         // while Master's NULL button or its DIFF panel is engaged emit (out(t) - in(t - nullLag)) * mixGain into the
         // current callback's block accumulator — zero bypass, zero loop capture, LFO/synth safe.
+        // A Chain End inside a rack chain only tells Live that chain's latency; it never writes to the NULL timeline.
+        const bool insideRack = grid_.load(std::memory_order_relaxed) == kGridRackEnd;
+        slot.inRack.store(insideRack, std::memory_order_relaxed);
+        if (insideRack) unrepFilled_ = 0;
         const bool longHist = nullWarmup >= static_cast<int>(kUnrepHistSize);
         float* hist = longHist ? longHist_.data() : (unrepHist_.empty() ? nullptr : unrepHist_.data());
         const uint32_t histSize = longHist ? static_cast<uint32_t>(StereoDelayLine::kCapacity) : kUnrepHistSize;
-        if ((unreportedLat > 0 || phaseOn) && hist != nullptr && probeRoundsSeen_ == 0 && !ringing) {
+        if (!insideRack && (unreportedLat > 0 || phaseOn) && hist != nullptr && probeRoundsSeen_ == 0 && !ringing) {
             if (lastHistBlock_ + 1 != procBlock_ || hist != histInUse_) unrepFilled_ = 0;  // a block skipped the history
             histInUse_ = hist;
             lastHistBlock_ = procBlock_;

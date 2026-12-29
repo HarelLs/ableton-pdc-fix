@@ -73,12 +73,15 @@ class SpotSearch(object):
         return True
 
     def _spot_begin(self, targets):
-        """targets: [(track name, Chain End, (kind, index, count) of the track, its devices, first and last index
-        between Start and End)]. True if there's something to search for."""
+        """targets: [(name, Chain End, (kind, index, count) of the track, chain devices, first and last index
+        between Start and End[, path, enclosing racks])]. True if there's something to search for."""
         song = self.song()
         found = []
-        for name, end, where, devs, first, last in targets:
-            ts = TrackSpots(devs, first, last)
+        for item in targets:
+            name, end, where, devs, first, last = item[:6]
+            path = item[6] if len(item) > 6 else ()
+            racks = item[7] if len(item) > 7 else ()
+            ts = TrackSpots(devs, first, last, path, racks)
             if ts.searchable:
                 found.append((name, end, ts, where))
         try:

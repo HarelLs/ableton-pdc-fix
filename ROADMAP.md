@@ -1,6 +1,6 @@
 # PDCFixer roadmap: where it stands and what is still open
 
-State at v0.4.4 (in development). Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
+State at v0.4.4. Finished work is recorded in [`CHANGELOG.md`](CHANGELOG.md). Every open item says what is wrong, the
 planned fix and, where it applies, the test that will prove it. "Oracle test" means the simulated-host test in
 `VST3_Plugin/tests/vst3/test_null_oracle.cpp`, which compares the plug-in sample by sample against an independent model
 of Live's compensation.
@@ -19,14 +19,14 @@ In the order they should be done. Details are under the same name below.
 | **P1-1** | Do freeze, flatten and export use the same timing as playback? | Live, then maybe code |
 | **P1-3** | Track Delay is read from the saved set for `NULL`: does it also move what a sidechain hears? Do groups wait only for their own tracks? | Live |
 | **P0-2**, **P0-3** | Exact `NULL` through reverb / compressor returns and effects on groups (marked `~` today; timing itself is fixed) | A second copy of those effects: hard |
-| **P2-2** | Hidden latency of plug-ins inside instrument and drum racks; `Pre FX` keys of a track that nothing plays into | Code, then Live |
+| **P2-2** | Try hidden-latency measurement inside instrument and drum racks in Live; `Pre FX` keys of a track that nothing plays into | Live |
 | **R-3** | Notarize for macOS | Apple Developer Program (paid) |
 
 ## Coverage matrix
 
 | PDC case | Status | Notes |
 |---|---|---|
-| Unreported plug-in latency on audio / MIDI / group / return tracks | Fixed (PING ALL + reported to Live) | Up to 2048 smp of *hidden* latency by itself, up to 32768 after a click on `LONG` |
+| Unreported plug-in latency on audio / MIDI / group / return tracks and inside Instrument / Drum Racks | Fixed (PING ALL + reported to Live) | Up to 2048 smp of *hidden* latency by itself, up to 32768 after a click on `LONG` |
 | Sidechain key later or earlier than main input | Fixed (Sync Point + Chain End pads) | Hidden-key plug-ins found by the parallel probe |
 | Tempo-synced devices after latent devices | Fixed (Sync Point, MAX LATENCY) | Live's own FAQ lists this as uncompensated |
 | NULL monitor: direct track to Master path | Exact (oracle test, error < 5e-7) | |
@@ -41,7 +41,7 @@ In the order they should be done. Details are under the same name below.
 | Freeze / offline export latency | Unverified | P1-1 |
 | Track Delay, negative delay, External Instrument/Effect, Delay Compensation off | External & Delay Comp off warned; Track Delay read from the saved set | P1-3 |
 | Hidden latency above 32768 smp, `NULL` delays above 114688 smp | Limitation | P2-1 |
-| `Pre FX` keys, keys from inside racks | Lined up with a listener in the tapped chain (racks) or on a track in front (groups); other `Pre FX` keys only when the ducked track is early, else warned | P2-2 |
+| `Pre FX` keys, keys from inside racks | Lined up with a listener in the tapped chain (racks, incl. hidden latency inside instrument / drum racks) or on a track in front (groups); other `Pre FX` keys only when the ducked track is early, else warned | P2-2 |
 
 ## Open from the v0.4.1 review
 
@@ -131,8 +131,10 @@ The solver follows Live's rules as measured in 12.4 (top of `model.py`), and `te
 What no delay can fix is warned about with the number of samples: `Pre FX` of a track that nothing plays into, a ducker
 behind latency on a return or the Main, a key from a return with latency behind the ducker. A way out of those would be
 a silent extra chain at the end of the key's track whose listener delays without telling Live, with the sidechain
-switched to that chain; it changes the user's routing, so only on request. Still open: hidden latency of plug-ins inside
-instrument and drum racks isn't measured, as no ping can go through an instrument (a `Chain Start` in the chain could).
+switched to that chain; it changes the user's routing, so only on request. With `ADD PRE-FX LISTENERS` on, chains inside
+instrument and drum racks that hold effects after their instrument now get their own `Chain Start` + `Chain End` pair
+and `PdcHub` channel (`NULL` suppressed on rack-chain Ends, track marked `~`), so Live aligns the chains with each
+other and with every sidechain; left to try inside Live.
 
 **P2-3 Engineering — Done.**
 - `surface.py` is split by topic (server, mixer_watch, auto_insert, pinging, spot_search, probe), and so are its tests.

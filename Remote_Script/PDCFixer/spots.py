@@ -62,14 +62,14 @@ def _filter_side(p):
 class TrackSpots(object):
     """The parameters between a track's Chain Start and Chain End that decide whether a ping gets through."""
 
-    def __init__(self, devs, first=0, last=None):
-        """devs[first:last]: the devices between Chain Start and Chain End of the whole chain devs."""
-        self.automated = False
+    def __init__(self, devs, first=0, last=None, path=(), racks=()):
+        """devs[first:last]: the devices between Chain Start and Chain End of the chain devs."""
+        self.automated = any(_is_automated(p) for r in racks for p in _params(r))
         # Each with its place in the set last: (path for SavedTrack.device, class, name)
         self._state = []    # (Device On, place)
         self._filters = []  # (frequency, type, on, place)
         self._levels = []   # (level, place)
-        self._collect(devs, devs[first:last], ())
+        self._collect(devs, devs[first:last], path)
         self.start = devs[first - 1] if first > 0 else None
         self.syncs = [d for d in devs[first:last] if _is_pdc_listener(d)]  # Sync Points: they measure as well
         self._rows = []     # one per looked-at position: (states, openness of the rest)
