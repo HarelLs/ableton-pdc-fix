@@ -3,6 +3,7 @@
 ## v0.4.4 (2026-12-29)
 
 ### Fixes from a last bug check
+- The web preview of the window centres again after `CHANNELS` or `DIFF` closes or opens it.
 - `STOP` followed by a new `PING ALL` no longer lets steps of the stopped run carry on beside the new one, and a ping trigger is not left switched on.
 - Deleting a track or device while `PING ALL` or the sidechain probe runs ends it with a message instead of leaving the script busy.
 - A second `PING ALL` stops following automated effect switches first, so it measures the chain as it is. Falling back to stepping through the song keeps what was already measured.
