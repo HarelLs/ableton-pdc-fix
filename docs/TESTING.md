@@ -101,7 +101,7 @@ python3 -B Remote_Script/tests/test_solver.py              # one topic
 | `PING ALL` | Order, waiting for each result, repeated and missed pings, automated effects, restoring the playhead, and starting playback again only after the effects have rung out | `test_automation.py`, `test_solver.py` |
 | Sidechain probe | Finds the key behind a hidden sidechain with every number of tracks, repeats unclear answers, never uses a track that reaches `Ext. Out` | `test_probe.py` |
 | Saved set | Reads automation, sidechains, Track Delays and sends from an `.als`, and ignores a file that doesn't match the open set | `test_automation.py`, `test_routes.py` |
-| `READ .ALS` | Switched off, no `.als` is opened or even looked at, by the reader, `PING ALL` or after a restart; a file being read is closed at once; a choice that can't be read counts as off | `test_routes.py`, `test_automation.py` |
+| `READ .ALS` | Off by default; while off, no `.als` is opened or even looked at, by the reader, `PING ALL` or after a restart; a file being read is closed at once when switched off; a choice that can't be read counts as off | `test_routes.py`, `test_automation.py` |
 | `LONG` | Shown but not used until confirmed, measured again after the click, undone without a ping, forgotten when the latency is gone, the upgrade of older listeners | `test_solver.py`, `test_automation.py` |
 | `NULL` data | Volume, pan, mute, solo, crossfader and sends as sent to the listeners | `test_null.py` |
 

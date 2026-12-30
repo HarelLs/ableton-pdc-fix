@@ -944,8 +944,8 @@ void runMasterUiTests() {
         CHECK(text().find("Click to turn it on.") != std::string::npos);
         CHECK(text().find("[ ] READ .ALS") != std::string::npos);
 
-        // A stand-in for the Remote Script answers until the click has gone there and back
-        bool scriptReads = true, sawOff = false;
+        // A stand-in for the Remote Script answers until the click has gone there and back (default: off)
+        bool scriptReads = false, sawOn = false;
         auto serve = [&]() {
             std::string req;
             {
@@ -956,8 +956,8 @@ void runMasterUiTests() {
             if (at == std::string::npos) return;
             std::remove((dir + sep + "req.json").c_str());
             if (req.find("set_read_set") != std::string::npos) {
-                sawOff = req.find("\"on\":false") != std::string::npos;
-                scriptReads = !sawOff;
+                sawOn = req.find("\"on\":true") != std::string::npos;
+                scriptReads = sawOn;
             }
             std::ofstream out(dir + sep + "resp.json", std::ios::binary);
             out << "{\"ok\":true,\"busy\":false,\"status\":\"s\",\"readSet\":" << (scriptReads ? "true" : "false")
@@ -974,10 +974,10 @@ void runMasterUiTests() {
         };
         ui.setReadSetForTest(false, -1);
         ui.start();
-        CHECK(waitFor("\xE2\x9C\x93 READ .ALS"));
-        CHECK(ui.onMouseDown(cx, cy));
         CHECK(waitFor("[ ] READ .ALS"));
-        CHECK(sawOff);
+        CHECK(ui.onMouseDown(cx, cy));
+        CHECK(waitFor("\xE2\x9C\x93 READ .ALS"));
+        CHECK(sawOn);
         ui.stop();
         std::remove((dir + sep + "req.json").c_str());
         std::remove((dir + sep + "resp.json").c_str());

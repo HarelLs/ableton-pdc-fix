@@ -34,9 +34,9 @@ class Settings(object):
         self.read_set = self._load()
 
     def _load(self):
-        """On until the user switches it off. A choice that can't be read counts as off."""
+        """Off until the user switches it on. A choice that can't be read counts as off."""
         if not os.path.lexists(self._path):
-            return True
+            return False
         try:
             with open(self._path, "r", encoding="utf-8") as f:
                 return json.load(f)["readSet"] is True

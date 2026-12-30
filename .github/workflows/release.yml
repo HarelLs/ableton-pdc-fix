@@ -123,7 +123,7 @@ jobs:
 
           A track that hides more than 2048 samples of latency shows an orange `LONG` in PDCFixer Control: click it if it is a slow plug-in (not an echo) to fix it.
 
-          Some fixes need things that Live only writes into the set file (`.als`): sidechain sources, automation, Track Delays and sends. So the script reads the set that is open. It never changes the file. To switch this off, untick `READ .ALS` in PDCFixer Control: the file is not opened any more.
+          Some fixes can optionally use things that Live only writes into the set file (`.als`): sidechain sources, automation, Track Delays and sends. `READ .ALS` in PDCFixer Control is off (unticked) by default, so your `.als` is never opened unless you tick it (read-only, never changes the file).
 
           ### From the source code
           Download **Source code (zip)** below, unzip it and run the install script from inside the folder. It builds the plug-in on your computer and installs it with the Ableton Remote Script.

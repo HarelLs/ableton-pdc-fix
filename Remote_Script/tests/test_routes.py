@@ -49,7 +49,9 @@ class SavedRoutesTests(SurfaceCase):
         os.utime(path, (1000 + self._saves, 1000 + self._saves))
         song.file_path = path
 
-    def _read(self, surf):
+    def _read(self, surf, enable=True):
+        if enable and not surf._settings.read_set:
+            surf._settings.set_read_set(True)
         for _ in range(60):
             surf._routes_next = 0.0
             surf.update_display()
@@ -101,9 +103,17 @@ class SavedRoutesTests(SurfaceCase):
         self.insert(with_start=True)
         self._save(song, [self.OURS, self._plug("AudioIn/Track.50/PostFxOut") + self.OURS])
         opened = self._watch_opens()
-        self._read(surf)
-        self.assertTrue(opened())  # the spy works, and reading is on until it is switched off
-        self.assertTrue(self.scan()["readSet"])
+        # Off by default: never touches the saved set until the user ticks READ .ALS
+        self.assertFalse(self.scan()["readSet"])
+        self._read(surf, enable=False)
+        self.assertEqual(opened(), [])
+        with self.assertRaises(settings.ReadingIsOff):
+            surf._settings.open_set(song.file_path)
+
+        # Switching it on reads the saved set
+        self.assertTrue(self.rpc({"cmd": "set_read_set", "on": True, "mode": 0, "bypass": 0})["readSet"])
+        self._read(surf, enable=False)
+        self.assertTrue(opened())
         self.assertTrue(surf._saved_keys)
 
         surf._routes_file = None  # as if about to read it again
@@ -112,10 +122,10 @@ class SavedRoutesTests(SurfaceCase):
         self.assertIn("not opened", res["status"])
         self.assertEqual((surf._saved_keys, surf._saved_delays, surf._saved_sends), ({}, {}, {}))
         before = len(opened())
-        self._read(surf)
+        self._read(surf, enable=False)
         self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
         surf.pump()
-        self._read(surf)
+        self._read(surf, enable=False)
         self.assertEqual(len(opened()), before)
         with self.assertRaises(settings.ReadingIsOff):
             surf._settings.open_set(song.file_path)
@@ -123,17 +133,18 @@ class SavedRoutesTests(SurfaceCase):
         # After a restart, with any set, it is still off
         surf.disconnect()
         surf = self.surface(song)
-        self._read(surf)
+        self._read(surf, enable=False)
         self.assertEqual(len(opened()), before)
         self.assertFalse(self.scan()["readSet"])
         self.assertTrue(self.rpc({"cmd": "set_read_set", "on": True, "mode": 0, "bypass": 0})["readSet"])
-        self._read(surf)
+        self._read(surf, enable=False)
         self.assertGreater(len(opened()), before)
         self.assertTrue(surf._saved_keys)
 
     def test_reading_stops_at_once_and_an_unclear_choice_means_off(self):
         song, _kick, _lead = self._duck_song([MockDevice("Simpler", dev_type=1)])
         surf = self.surface(song)
+        surf._settings.set_read_set(True)
         self.insert()
         self._save(song, [self.OURS, self._plug("AudioIn/Track.50/PostFxOut") + self.OURS])
         for _ in range(20):
@@ -151,13 +162,13 @@ class SavedRoutesTests(SurfaceCase):
                 f.write(text)
             self.assertFalse(settings.Settings().read_set, text)
         os.remove(path)
-        self.assertTrue(settings.Settings().read_set)
+        self.assertFalse(settings.Settings().read_set)
 
     def test_choice_that_cannot_be_stored_still_holds(self):
         surf = self.surface(MockSong([MockTrack(1, "A")]))
         with mock.patch.object(settings, "_atomic_write_json", side_effect=OSError):
-            res = self.rpc({"cmd": "set_read_set", "on": False})
-        self.assertFalse(res["readSet"])
+            res = self.rpc({"cmd": "set_read_set", "on": True})
+        self.assertTrue(res["readSet"])
         self.assertIn("until Live is closed", res["status"])
 
     def test_saved_set_that_does_not_match_is_not_used(self):

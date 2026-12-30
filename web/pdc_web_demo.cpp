@@ -42,7 +42,7 @@ struct Demo {
     int mode = 1;
     int bypass = 0;
     bool phaseFix = false;  // on the 'V' track
-    bool readSet = true;    // READ .ALS (the preview has no set to read)
+    bool readSet = false;   // READ .ALS (off by default; the preview has no set to read)
     Job job = kIdle;
     double since = 0.0;
     std::string message;  // overrides the "Synced..." line until the next action
