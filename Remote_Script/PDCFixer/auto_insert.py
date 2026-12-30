@@ -2,7 +2,7 @@
 from __future__ import absolute_import, division, unicode_literals
 
 from .constants import LISTENER_NAME, POS_END, POS_START, POS_SYNC, ROLE_END, ROLE_START, _POS_NORM
-from .layout import _layout_track, _plan_track
+from .layout import _layout_track, _plan_track, _track_needs_end, _track_wants_start
 from .lom import _find_instrument_index, _is_midi_track_without_instrument, _is_pdc_listener, _obj_key, _safe_str, _same
 from .params import _CARRIED_PARAMS, _get_param_norm, _listener_position, _needs_upgrade, _param_map, _set_param_norm
 
@@ -75,8 +75,11 @@ class AutoInsert(object):
             self._status = "PDCFixer Listener VST3 not found in Live Browser (rescan plugins in Preferences)."
             return {"ok": False, "error": self._status, "status": self._status}
 
-        ext_keys, probe_ids = self._sidechain_keys(self._all_entries())
-        known, tapped = self._tapped_chains(self._all_entries(), ext_keys)
+        all_entries = self._all_entries()
+        ext_keys, probe_ids = self._sidechain_keys(all_entries)
+        known, tapped = self._tapped_chains(all_entries, ext_keys)
+        key_tracks = self._sidechain_key_tracks(all_entries, known)
+        probe_keys = self._has_unresolved_hidden(all_entries, known)
         entries = self._get_target_tracks(with_returns, with_master, skip_groups)
         steps = []
         end_total = 0
@@ -97,10 +100,10 @@ class AutoInsert(object):
                 continue
             plan = _plan_track(devs, ext_keys, self._intended, known, tapped.get(_obj_key(tr), ()))
             cls = plan["cls"]
-            if cls["end"] is None:
+            if cls["end"] is None and _track_needs_end(entry, plan["non"], key_tracks, probe_keys):
                 steps.append({"track": tr, "role": "end"})
                 end_total += 1
-            if with_start and cls["start"] is None:
+            if with_start and cls["start"] is None and _track_wants_start(entry, plan["non"]):
                 steps.append({"track": tr, "role": "start"})
                 start_total += 1
             for _d in plan["missing"]:

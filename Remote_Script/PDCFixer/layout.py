@@ -2,11 +2,11 @@ from __future__ import absolute_import, division, unicode_literals
 
 from .constants import POS_START, POS_SYNC
 from .lom import (
-    _dev_name, _device_latency, _find_instrument_index, _is_instrument_device, _is_pdc_listener, _obj_key,
-    _rack_chains, _safe_str, _same,
+    _dev_name, _device_latency, _find_instrument_index, _instrument_has_sound, _is_instrument_device,
+    _is_pdc_listener, _is_pdc_master, _obj_key, _rack_chains, _safe_str, _same,
 )
 from .params import _listener_position
-from .sidechain import _is_time_critical, _tc_info
+from .sidechain import _is_time_critical, _routes_out_of_live, _tc_info
 
 
 # -----------------------------------------------------------------------------
@@ -154,9 +154,11 @@ def _classify_listeners(devs, intended=None):
 
 def _may_hide_latency(dev):
     cls = _safe_str(getattr(dev, "class_name", "")).lower()
-    return "plugin" in cls or cls.startswith("mx") or any(
-        _may_hide_latency(d) for ch in _rack_chains(dev) for d in list(getattr(ch, "devices", []) or [])
-        if not _is_pdc_listener(d))
+    nm = _dev_name(dev).lower()
+    return ("plugin" in cls or cls.startswith("mx") or cls in ("shifter", "proxyaudioeffectdevice")
+            or "externalaudioeffect" in cls or "external audio effect" in nm
+            or any(_may_hide_latency(d) for ch in _rack_chains(dev)
+                   for d in list(getattr(ch, "devices", []) or []) if not _is_pdc_listener(d)))
 
 
 def _critical_inside(rack, ext_keys, known, keyed_only, prefix=0, unsure=False):
@@ -230,8 +232,8 @@ def _give_sync_points(devs, tcs, syncs):
 
 def _plan_chains(devs, tcs, ext_keys, known, tapped, intended=None, steps=(), keyed_only=False):
     """The chains inside the racks here that have listeners or need some: Start + End around post-instrument
-    effects in an instrument or drum rack chain, Sync Points in front of what is time-critical there, and one
-    at the end of a chain that a sidechain listens at (tapped), which can delay just what that sidechain hears."""
+    devices that can hide latency in a populated instrument or drum rack chain, Sync Points in front of what is
+    time-critical there, and one at the end of a chain that a sidechain listens at (tapped)."""
     out = []
     served = set(_obj_key(d) for d, _info in tcs)
     for d in devs:
@@ -245,21 +247,50 @@ def _plan_chains(devs, tcs, ext_keys, known, tapped, intended=None, steps=(), ke
             cls = _classify_chain_listeners(inner, intended)
             non = [x for x in inner if not _is_pdc_listener(x)]
             inst_idx = _find_instrument_index(non) if _obj_key(ch) in normal else -1
-            after = non[inst_idx + 1:] if inst_idx >= 0 else []
-            want_ping = bool(after) and not any(_is_time_based(x) for x in after)
-            want = [] if _obj_key(d) in served else _critical_here(inner, ext_keys, known, alone)
+            empty_inst = inst_idx >= 0 and not _instrument_has_sound(non[inst_idx])
+            has_sound = inst_idx >= 0 and not empty_inst
+            after = non[inst_idx + 1:] if has_sound else []
+            want_ping = (bool(after) and any(_may_hide_latency(x) for x in after)
+                         and not any(_is_time_based(x) for x in after))
+            want = [] if (_obj_key(d) in served or empty_inst) else _critical_here(inner, ext_keys, known, alone)
+            is_tapped = (here in tapped) and not empty_inst
             ours = cls["all"]
-            if want or ours or here in tapped or want_ping:
+            if want or ours or is_tapped or want_ping:
                 assign, spares, missing = _give_sync_points(inner, want, cls["syncs"])
                 out.append({"chain": ch, "steps": here, "devs": inner, "cls": cls, "non": non, "tcs": want,
                             "assign": assign, "all": ours, "spares": spares, "missing": missing,
-                            "tapped": here in tapped, "want_ping": want_ping,
-                            "pingable": (_obj_key(ch) in normal) and _segment_pingable(inner, cls),
+                            "tapped": is_tapped, "want_ping": want_ping,
+                            "pingable": (_obj_key(ch) in normal) and not empty_inst and _segment_pingable(inner, cls),
                             "channel": 0})
             if _obj_key(d) in served:
                 want = [(x, None) for x in inner]  # one Sync Point in front of it all: nothing in here needs its own
-            out += _plan_chains(inner, want, ext_keys, known, tapped, intended, here, alone)
+            if not empty_inst:
+                out += _plan_chains(inner, want, ext_keys, known, tapped, intended, here, alone)
     return out
+
+
+def _track_needs_end(entry, non, key_tracks, probe_keys=False):
+    """Bare 0-effect audio tracks (and tracks with only an empty instrument) need no End unless they key a
+    sidechain (or an unresolved hidden sidechain may need to probe them when READ .ALS is off or unsaved)."""
+    if entry.get("isMaster") or entry.get("isReturn") or entry.get("isGroup"):
+        return True
+    real = [d for d in non if not _is_pdc_master(d)]
+    if not real:
+        return (_obj_key(entry["track"]) in key_tracks) or (probe_keys and not _routes_out_of_live(entry["track"]))
+    inst_idx = _find_instrument_index(real)
+    if inst_idx >= 0 and len(real) == 1 and not _instrument_has_sound(real[inst_idx]):
+        return _obj_key(entry["track"]) in key_tracks
+    return True
+
+
+def _track_wants_start(entry, non):
+    """A track-level Chain Start only measures post-instrument / audio-track effects (Master keeps its Start)."""
+    if entry.get("isMaster"):
+        return True
+    real = [d for d in non if not _is_pdc_master(d)]
+    inst_idx = _find_instrument_index(real)
+    after = real[inst_idx + 1:] if inst_idx >= 0 else real
+    return bool(after)
 
 
 def _plan_track(devs, ext_keys, intended=None, known=None, tapped=()):

@@ -95,7 +95,7 @@ python3 -B Remote_Script/tests/test_solver.py              # one topic
 
 | Topic | What it checks | File |
 |---|---|---|
-| Listeners | They go to the right places, survive edits, are upgraded without losing their state, and are removed completely | `test_solver.py`, `test_probe.py` |
+| Listeners | They go to the right places, skip bare 0-effect audio tracks (unless keying a sidechain or needed to probe an unresolved hidden key) and 0-post-FX `Chain Start`s, survive edits, are upgraded without losing their state, and are removed completely | `test_solver.py`, `test_probe.py` |
 | Delays | Worked-out examples for keys, groups, racks, `Audio To`, feedback and tracks that sidechain each other | `test_solver.py` |
 | `MAX LATENCY` | Tempo-synced effects land on a bar line, LFO cycles of several bars too. Nothing waits for a bar while measuring | `test_solver.py` |
 | `PING ALL` | Order, waiting for each result, repeated and missed pings, automated effects, restoring the playhead, and starting playback again only after the effects have rung out | `test_automation.py`, `test_solver.py` |
@@ -110,7 +110,7 @@ python3 -B Remote_Script/tests/test_solver.py              # one topic
 `Remote_Script/tests/test_wiring.py`. Holds a second, separate description of Live's delay compensation (`LiveTiming`),
 which shares no code with the solver and looks only at the devices, the wiring and the delays that were set.
 
-- **Named cases**: a kick in a Drum Rack as the key, hidden latency inside Drum Rack and Instrument Rack chains (including `Sync Points` and `LONG`), compressors in parallel chains, ducked returns, keys from returns, sends between returns, `Pre FX` of groups and instruments, chains of the same name, and Live refusing to move a listener.
+- **Named cases**: a kick in a Drum Rack as the key, hidden latency inside populated Drum Rack and Instrument Rack chains (skipping empty pads and stock-only chains, including `Sync Points` and `LONG`), compressors in parallel chains, ducked returns, keys from returns, sends between returns, `Pre FX` of groups and instruments, chains of the same name, and Live refusing to move a listener.
 - **400 random sets** with groups, returns, racks in racks and every kind of tap. Each compressor has to be sample-exact, or have a warning with exactly the number of samples that remain.
 - **Brute force**: in small random sets where the solver leaves something over, every combination of small delays is tried. If one of them lines everything up, the solver has failed.
 

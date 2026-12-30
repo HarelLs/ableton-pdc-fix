@@ -379,6 +379,40 @@ class RackTests(WiringCase):
         self.rpc({"cmd": "set_long_latency", "track_id": drums._live_ptr, "samples": 0, "mode": 0, "bypass": 0})
         self.assertEqual(psamples(by_pos(pad, 1.0)[0], "Align Delay"), 0)
 
+    def test_drum_rack_skips_empty_pads_and_stock_only_chains(self):
+        empty_simpler = MockDevice("Simpler", dev_type=1, class_name="OriginalSimpler")
+        empty_simpler.sample = None
+        empty_simpler.multi_sample_mode = False
+        multi_simpler = MockDevice("Simpler", dev_type=1, class_name="OriginalSimpler")
+        multi_simpler.sample = None
+        multi_simpler.multi_sample_mode = True
+        loaded_simpler = MockDevice("Simpler", dev_type=1, class_name="OriginalSimpler")
+        loaded_simpler.sample = object()
+        loaded_simpler.multi_sample_mode = False
+        empty_nested = MockDevice("Empty Rack", dev_type=1, class_name="InstrumentGroupDevice", chains=[])
+
+        kit = rack(
+            "Kit-StudioBasic",
+            ("Empty Pad", [empty_simpler, fx(0, "Pro-Q 4", "PluginDevice")]),
+            ("Empty Nested", [empty_nested, fx(0, "Pro-Q 4", "PluginDevice")]),
+            ("Stock Pad", [loaded_simpler, fx(0, "EQ Eight", "Eq8"), fx(0, "Glue", "Compressor2")]),
+            ("Multi Pad", [multi_simpler, fx(0, "Soothe2", "PluginDevice")]),
+            ("Plugin Pad", [MockDevice("Simpler", dev_type=1), fx(0, "Decapitator", "PluginDevice")]),
+            kit=True,
+        )
+        drums = MockTrack(1, "Drums", has_midi=True, has_audio=False, devices=[kit])
+        self.surface(self.song(drums))
+        self.insert(with_start=True)
+        # Track itself has 0 post-instrument FX -> End only (no Start)
+        self.assertEqual(len(listeners(drums)), 1)
+        # Empty Simpler, empty nested rack, and stock-only pad get 0 listeners
+        self.assertEqual([d.name for d in kit.chains[0].devices], ["Simpler", "Pro-Q 4"])
+        self.assertEqual([d.name for d in kit.chains[1].devices], ["Empty Rack", "Pro-Q 4"])
+        self.assertEqual([d.name for d in kit.chains[2].devices], ["Simpler", "EQ Eight", "Glue"])
+        # Populated multisample pad and populated plug-in pad get Start + End
+        self.assertEqual([d.name for d in kit.chains[3].devices], ["Simpler", LISTENER, "Soothe2", LISTENER])
+        self.assertEqual([d.name for d in kit.chains[4].devices], ["Simpler", LISTENER, "Decapitator", LISTENER])
+
 
 class ReturnTests(WiringCase):
     def test_ducked_return_waits_for_every_track(self):

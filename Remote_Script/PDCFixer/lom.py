@@ -69,6 +69,25 @@ def _find_instrument_index(devices):
     return -1
 
 
+def _instrument_has_sound(dev):
+    """True when an instrument device has a sound loaded (skips empty racks and Simplers with no sample)."""
+    if not _is_instrument_device(dev):
+        return False
+    if getattr(dev, "can_have_chains", False):
+        for ch in list(getattr(dev, "chains", []) or []):
+            non = [x for x in list(getattr(ch, "devices", []) or []) if not _is_pdc_listener(x)]
+            idx = _find_instrument_index(non)
+            if idx >= 0 and _instrument_has_sound(non[idx]):
+                return True
+        return False
+    try:
+        if hasattr(dev, "sample") and not bool(getattr(dev, "multi_sample_mode", False)):
+            return getattr(dev, "sample", None) is not None
+    except Exception:
+        pass
+    return True
+
+
 def _is_midi_track_without_instrument(track, devices, is_return):
     if is_return:
         return False
