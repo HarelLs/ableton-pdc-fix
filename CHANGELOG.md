@@ -15,9 +15,9 @@
 - A ping that gets no answer now takes up to about 0.7 s longer (at 44.1 kHz).
 - Listeners from older sets don't have the new parameter: `AUTO ADD LISTENERS` upgrades them.
 
-### `READ .ALS`: you decide whether your saved set is read
-- Some fixes read the saved set (`.als`) for what Live doesn't show to scripts: sidechain sources, automation, Track Delays and sends. The Privacy notes didn't say so; now they do, in the README, the install notes and in `PDCFixer Control` itself (hover over the box).
-- The new checkbox `READ .ALS` at the right end of the `LOG` bar switches it off. The file is then not opened, nor its date looked at, in any set and after a restart. What was known from it is forgotten. The fixes go on without it: `PING ALL` finds hidden sidechains with its silent test and looks for the open place of a filter by moving the playhead.
+### `READ .ALS`: opt-in reading of your saved set (off by default)
+- Some fixes can read the saved set (`.als`) for what Live doesn't show to scripts: sidechain sources, automation, Track Delays and sends. The Privacy notes now explain this clearly, in the README, the install notes and in `PDCFixer Control` itself (hover over the box).
+- The new checkbox `READ .ALS` at the right end of the `LOG` bar is **off (unticked) by default**. While off, the `.als` is never opened, nor its date looked at, in any set and after a restart. The fixes still work without it: `PING ALL` finds hidden sidechains with its silent test and looks for the open place of a filter by moving the playhead. Tick `READ .ALS` to opt in; untick it at any time to forget what was read.
 - As before, the file is never changed and nothing leaves the computer.
 
 ### Engineering (P2-3)
