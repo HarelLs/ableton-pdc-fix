@@ -8,6 +8,7 @@ from .layout import _chain_muted, _chain_path, _ping_eligible, _plan_track
 from .lom import (
     _is_pdc_listener, _listeners_inside, _live_latency, _obj_key, _safe_str, _same, _sum_devices_latency,
 )
+from .sidechain import _hidden_in
 from .params import _get_param_norm, _match_count, _param_map, _set_param_norm
 from .spots import SPOT_SETTLE_TICKS
 from .switches import _forget_long, _hidden
@@ -278,8 +279,9 @@ class Pinging(object):
         if self._probed:
             # A probed plug-in needs a Sync Point in front of it: add it right away
             model = self._build_model(mode, relayout=False)
-            if any(_obj_key(d) in self._probed for n in model.nodes
-                   for d in n.plan["missing"] + [x for c in n.plan["chains"] for x in c["missing"]]):
+            if any(_obj_key(x) in self._probed for n in model.nodes
+                   for d in n.plan["missing"] + [x for c in n.plan["chains"] for x in c["missing"]]
+                   for x in [d] + _hidden_in(d, {})):
                 res = self._cmd_auto_insert(with_start=False, mode=mode, bypass=bypass, auto_ping=False)
                 if res.get("busy"):
                     self._write_response(seq=max(0, self._last_seq), payload=res)

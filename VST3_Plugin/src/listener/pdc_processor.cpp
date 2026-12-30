@@ -907,6 +907,10 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         }
         // The unreported part isn't buffered here, so the delay line's capacity doesn't limit it
         pdcToReport = std::max(0, delayToApply + unreportedLat);
+        // A ping forgets the last result first: Live keeps the old latency until the new one is there
+        if (slot.pingInFlight.load(std::memory_order_acquire)) {
+            pdcToReport = reportedPdc_.load(std::memory_order_relaxed);
+        }
         // Do not output audio while ANY channel is pinging/calibrating, nor what that leaves ringing in the chain
         muteOutput = pinging || ringing;
     }

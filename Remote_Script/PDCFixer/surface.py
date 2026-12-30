@@ -23,6 +23,8 @@ from .params import (
     _set_param_norm, _set_samples,
 )
 from .sidechain import (
+    _probe_pick_device,
+    _hidden_in,
     _collect_ext_keys, _hears_its_input, _output_bus, _routing_source, _tap_place, _tc_info,
 )
 from .switches import SwitchTable
@@ -408,6 +410,10 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                     nxt = next((x for x in devs[i + 1:] if not _is_pdc_listener(x)), None)
                     if nxt is None:
                         continue
+                    if getattr(nxt, "can_have_chains", False):  # in front of a rack: the key is a plug-in's in it
+                        inside = _hidden_in(nxt, ext)
+                        if inside:
+                            nxt = _probe_pick_device(inside)[0]
                     dk = _obj_key(nxt)
                     if dk in self._probe_done or dk in ext:
                         continue
@@ -533,7 +539,8 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                 _layout_track(song, entry["track"], ext_keys, self._intended, known, tapped.get(_obj_key(entry["track"]), ()))
             node = _Node(entry, ch)
             node.plan = _plan_track(node.devs, ext_keys, self._intended, known, tapped.get(node.key, ()))
-            node.pingable = _ping_eligible(entry, node.devs, node.plan["cls"])
+            node.overflow = not entry["isMaster"] and non_master >= MAX_CHANNELS and track_idx >= MAX_CHANNELS - 1
+            node.pingable = not node.overflow and _ping_eligible(entry, node.devs, node.plan["cls"])
             end = node.plan["cls"]["end"]
             if end is not None and node.plan["cls"]["start"] is not None and node.pingable:
                 node.unreported, node.ping_rejected = self._read_unreported(end, node.key)
@@ -627,9 +634,9 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                 if lp is None:
                     continue
                 pm = _param_map(d)
-                ch = lp.get("ch") or node.channel
+                ch = lp.get("ch", node.channel)
                 ch_norm = float(max(1, ch) - 1) / float(MAX_CHANNELS - 1)
-                if bypass:
+                if bypass or ch <= 0:  # (a rack chain that got no channel must not join the track's)
                     role = ROLE_BYPASS
                 elif lp["pos"] == POS_START:
                     # A passthrough Start is not registered on the channel, so the End ignores any stale

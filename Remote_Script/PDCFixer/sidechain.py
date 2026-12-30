@@ -421,14 +421,22 @@ def _probe_hidden_devices(devs, cls, ext_keys):
             if _same(d, cls["start"]):
                 started = True
             continue
-        if not started or _is_pdc_master(d) or _is_instrument_like(d):
-            continue
-        if _sidechain_sources(d) or _obj_key(d) in ext_keys:
-            continue
-        is_plugin = "plugin" in _safe_str(getattr(d, "class_name", "")).lower()
-        if is_plugin or _tc_info(d, {})["hidden"]:
-            out.append(d)
+        if started:
+            out.extend(_hidden_in(d, ext_keys))
     return out
+
+
+def _hidden_in(dev, ext_keys):
+    """The devices with a hidden key that `dev` is or holds: a rack stands for what is in its chains."""
+    if _is_pdc_listener(dev) or _is_pdc_master(dev) or _is_instrument_like(dev):
+        return []
+    if getattr(dev, "can_have_chains", False):
+        return [x for ch in _rack_chains(dev) for d in list(getattr(ch, "devices", []) or [])
+                for x in _hidden_in(d, ext_keys)]
+    if _sidechain_sources(dev) or _obj_key(dev) in ext_keys:
+        return []
+    is_plugin = "plugin" in _safe_str(getattr(dev, "class_name", "")).lower()
+    return [dev] if is_plugin or _tc_info(dev, {})["hidden"] else []
 
 
 def _probe_pick_device(devs):

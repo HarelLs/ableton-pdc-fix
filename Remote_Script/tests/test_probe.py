@@ -284,6 +284,40 @@ class SidechainProbeTests(SurfaceCase):
         self.assertEqual(sim.rounds, [])
 
 
+class RackProbeTests(SurfaceCase):
+    def test_probe_finds_a_plugin_inside_an_effect_rack_and_survives_reload(self):
+        song, drums, lead = panel_song()
+        rack = MockDevice("Audio Effect Rack", class_name="AudioEffectGroupDevice")
+        rack.can_have_chains = True
+        rack.chains = [MockChain("Chain", [lead.devices[0]])]
+        lead.devices = [rack]
+        surf = self.surface(song)
+        self.insert(with_start=True)
+        ProbeSim(surf, {lead: drums})
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        surf.pump()
+        self.assertEqual([d.name for d in lead.devices], [LISTENER, LISTENER, "Audio Effect Rack", LISTENER])
+        sync = lead.devices[1]
+        self.assertEqual(psamples(sync, "Align Delay"), 131)
+        self.assertGreater(pint(sync, "Probe Key", constants.MAX_LISTENER_ID), 0)
+        self._surf.disconnect()
+        self.surface(song)
+        self.scan()
+        self.assertEqual(psamples(lead.devices[1], "Align Delay"), 131)
+
+
+class ManyTracksTests(SurfaceCase):
+    def test_tracks_past_the_last_channel_are_not_measured(self):
+        tracks = [MockTrack(100 + i, "T%d" % i) for i in range(130)]
+        surf = self.surface(MockSong(tracks))
+        nodes = [n for n in surf._build_model(0, relayout=False).nodes if not n.entry["isMaster"]]
+        own = [n.channel for n in nodes if not n.overflow]
+        self.assertEqual(len(own), len(set(own)))
+        self.assertNotIn(constants.MAX_CHANNELS - 1, own)
+        self.assertTrue(all(not n.pingable for n in nodes if n.overflow))
+        self.assertEqual(sum(n.overflow for n in nodes), 130 - 126)
+
+
 class StuckPingTests(SurfaceCase):
     def start_probe(self):
         song, _drums, _lead = panel_song()
