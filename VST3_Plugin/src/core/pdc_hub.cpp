@@ -41,7 +41,8 @@ void PdcHub::setNullAnalysisEnabled(bool enabled) {
 int PdcHub::liveNullStats(int& outMaxUnreported) const {
     int count = 0;
     int maxU = 0;
-    for (const auto& ch : channels_) {
+    for (int i = 0, last = used(); i < last; ++i) {
+        const auto& ch = channels_[static_cast<size_t>(i)];
         if (!ch.hasEnd() || ch.inRack.load(std::memory_order_relaxed)) continue;
         const int u = ch.unreportedLat.load(std::memory_order_relaxed);
         if (u > 0 && ch.hasMixGain()) {
@@ -55,6 +56,9 @@ int PdcHub::liveNullStats(int& outMaxUnreported) const {
 
 ChannelSlot& PdcHub::channel(int ch1Based) {
     const int idx = std::clamp(ch1Based - 1, 0, kNumChannels - 1);
+    int seen = highest_.load(std::memory_order_relaxed);
+    while (seen <= idx && !highest_.compare_exchange_weak(seen, idx + 1, std::memory_order_relaxed)) {
+    }
     return channels_[static_cast<size_t>(idx)];
 }
 
@@ -73,20 +77,22 @@ void PdcHub::requestPing(int ch1Based) {
 }
 
 void PdcHub::requestPingAll() {
-    for (int ch = 1; ch <= kNumChannels; ++ch) {
+    for (int ch = 1, last = used(); ch <= last; ++ch) {
         requestPing(ch);
     }
 }
 
 void PdcHub::cancelPings() {
-    for (auto& ch : channels_) {
+    for (int i = 0, last = used(); i < last; ++i) {
+        auto& ch = channels_[static_cast<size_t>(i)];
         ch.pingRequested.store(false, std::memory_order_relaxed);
         ch.pingInFlight.store(false, std::memory_order_relaxed);
     }
 }
 
 bool PdcHub::isAnyPingInFlight() const {
-    for (const auto& ch : channels_) {
+    for (int i = 0, last = used(); i < last; ++i) {
+        const auto& ch = channels_[static_cast<size_t>(i)];
         if (ch.pingRequested.load(std::memory_order_relaxed) ||
             ch.pingInFlight.load(std::memory_order_relaxed)) {
             return true;
@@ -97,7 +103,8 @@ bool PdcHub::isAnyPingInFlight() const {
 
 int PdcHub::computeGlobalMaxLatency() const {
     int maxLat = 0;
-    for (const auto& ch : channels_) {
+    for (int i = 0, last = used(); i < last; ++i) {
+        const auto& ch = channels_[static_cast<size_t>(i)];
         if (ch.hasEnd()) {
             const int lat = ch.activeLatency.load(std::memory_order_relaxed);
             if (lat > maxLat) maxLat = lat;

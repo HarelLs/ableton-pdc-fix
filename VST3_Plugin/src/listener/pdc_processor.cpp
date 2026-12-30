@@ -29,6 +29,8 @@ inline void clearOut(float* outL, float* outR, int n) {
 
 static std::atomic<uint32_t> gListenerSerial{0};
 
+static_assert(kMaxChannels == PdcHub::kNumChannels, "every Channel value needs its own slot");
+
 PdcFixerProcessor::PdcFixerProcessor() : serial_(++gListenerSerial) {
     setControllerClass(kControllerUID);
 }

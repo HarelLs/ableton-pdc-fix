@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 from live_mock import (  # noqa: E402
@@ -310,12 +311,18 @@ class ManyTracksTests(SurfaceCase):
     def test_tracks_past_the_last_channel_are_not_measured(self):
         tracks = [MockTrack(100 + i, "T%d" % i) for i in range(130)]
         surf = self.surface(MockSong(tracks))
+        own = [n.channel for n in surf._build_model(0, relayout=False).nodes]
+        self.assertEqual(len(own), len(set(own)))  # far more than the old 127 channels
+        with mock.patch("PDCFixer.surface.MAX_CHANNELS", 128):
+            self._check_overflow(surf)
+
+    def _check_overflow(self, surf):
         nodes = [n for n in surf._build_model(0, relayout=False).nodes if not n.entry["isMaster"]]
         own = [n.channel for n in nodes if not n.overflow]
         self.assertEqual(len(own), len(set(own)))
-        self.assertNotIn(constants.MAX_CHANNELS - 1, own)
+        self.assertNotIn(127, own)
         self.assertTrue(all(not n.pingable for n in nodes if n.overflow))
-        self.assertEqual(sum(n.overflow for n in nodes), 130 - 126)
+        self.assertEqual(sum(n.overflow for n in nodes), 130 - 126)  # with a table of 128
 
 
 class StuckPingTests(SurfaceCase):

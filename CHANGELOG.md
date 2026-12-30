@@ -15,7 +15,7 @@
 - Listener: the declared latency is fixed for the length of a ping, so a change during it can't stall it.
 - Control: a mono output keeps the left channel.
 - The sidechain probe looks inside Audio Effect Racks and finds the plug-in that is keyed there.
-- Sets with more than 127 tracks no longer mix up each other's pings: the tracks past the last channel are not measured, are left out of `NULL`, and `LOG` says so.
+- The 127-track limit is gone: up to 4095 tracks and rack chains have their own channel. Should a set ever have more, the rest are not measured, are left out of `NULL`, and `LOG` says so.
 - A second `PING ALL` leaves the latency reported to Live as it was until the new result is there.
 - Control: the spectrum and meters drop a frame the audio thread overtook instead of showing torn data.
 

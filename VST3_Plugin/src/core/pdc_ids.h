@@ -52,7 +52,7 @@ enum MasterParamIds : Steinberg::Vst::ParamID {
     kMasterParamMeterMode = 207      // 0 = RMS, 1 = True Peak, 2 = LUFS
 };
 
-constexpr int kMaxChannels = 128;
+constexpr int kMaxChannels = 4096;  // keep constants.MAX_CHANNELS in sync
 constexpr int kMaxDelaySamples = 262143;
 constexpr int kMaxManualLatency = 240000;
 // A ping can't tell latency from a 100%-wet delay echo or reverb pre-delay (measured in Live: a Delay return
