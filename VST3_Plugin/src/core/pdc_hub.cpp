@@ -44,8 +44,7 @@ int PdcHub::liveNullStats(int& outMaxUnreported) const {
     for (const auto& ch : channels_) {
         if (!ch.hasEnd() || ch.inRack.load(std::memory_order_relaxed)) continue;
         const int u = ch.unreportedLat.load(std::memory_order_relaxed);
-        const bool phaseOn = ch.phaseState.load(std::memory_order_relaxed) == static_cast<int>(PhaseState::Active);
-        if ((u > 0 || phaseOn) && ch.hasMixGain()) {
+        if (u > 0 && ch.hasMixGain()) {
             ++count;
             if (u > maxU) maxU = u;
         }
@@ -69,10 +68,6 @@ void PdcHub::requestPing(int ch1Based) {
         slot.manualAtPing.store(-1, std::memory_order_relaxed);
         slot.preAtPing.store(-1, std::memory_order_relaxed);
         slot.pingConfidence.store(-1, std::memory_order_relaxed);
-        slot.pingDispersion.store(0, std::memory_order_relaxed);
-        slot.pingVarBands.store(0, std::memory_order_relaxed);
-        slot.pingVarLoHz.store(0, std::memory_order_relaxed);
-        slot.pingVarHiHz.store(0, std::memory_order_relaxed);
         slot.pingRequested.store(true, std::memory_order_release);
     }
 }
@@ -136,12 +131,6 @@ void PdcHub::resetAll() {
         ch.activeLatency.store(0, std::memory_order_relaxed);
         ch.unreportedLat.store(0, std::memory_order_relaxed);
         ch.pingConfidence.store(-1, std::memory_order_relaxed);
-        ch.pingDispersion.store(0, std::memory_order_relaxed);
-        ch.pingVarBands.store(0, std::memory_order_relaxed);
-        ch.pingVarLoHz.store(0, std::memory_order_relaxed);
-        ch.pingVarHiHz.store(0, std::memory_order_relaxed);
-        ch.phaseState.store(0, std::memory_order_relaxed);
-        ch.phaseDelay.store(0, std::memory_order_relaxed);
         ch.setMixGain(1.0f);
         ch.clearSendRoutes();
         ch.nullDelay.store(0, std::memory_order_relaxed);

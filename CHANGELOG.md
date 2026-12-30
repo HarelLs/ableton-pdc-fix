@@ -3,7 +3,8 @@
 ## v0.4.4 (2026-12-29)
 
 ### Hidden latency inside instrument and drum racks (P2-2)
-- Chains inside an Instrument Rack or Drum Rack that have effects after their instrument could hide latency that no track-level ping reaches. With `ADD PRE-FX LISTENERS` on, `AUTO ADD LISTENERS` now puts a `Chain Start` right after the chain's instrument and a `Chain End` at the end of the chain, on its own channel. Bare pads, reverb / delay chains and rack return chains are left alone.
+- Chains inside an Instrument Rack or Drum Rack that have a sound loaded and post-instrument devices that can hide latency (VST/AU plug-ins, Max for Live devices, External Audio Effect, or `Shifter`) could hide latency that no track-level ping reaches. With `ADD PRE-FX LISTENERS` on, `AUTO ADD LISTENERS` now puts a `Chain Start` right after the chain's instrument and a `Chain End` at the end of the chain, on its own channel. Empty pads / racks, stock-only pads, reverb / delay chains and rack return chains are left alone.
+- Bare 0-effect audio tracks need no listeners (unless they key a sidechain, feed a `Pre FX`-tapped bus, or an unresolved hidden sidechain still needs probing when `READ .ALS` is off or the set isn't saved yet), and tracks with 0 post-instrument / track effects skip `Chain Start`.
 - The chain's `Chain End` reports what it measured to Live, so Live lines the chains of the rack up with each other as well as with the rest of the set. Tapped-chain sidechains, `Sync Points`, automated filters, effects switched by automation, `LONG` and the hidden-sidechain probe all work inside those chains too.
 - Rack-chain `Chain Ends` never write to the `NULL` / `DIFF` timeline; tracks with hidden latency inside a rack are marked approximate (`~`).
 
@@ -14,10 +15,13 @@
 - A ping that gets no answer now takes up to about 0.7 s longer (at 44.1 kHz).
 - Listeners from older sets don't have the new parameter: `AUTO ADD LISTENERS` upgrades them.
 
-### `READ .ALS`: you decide whether your saved set is read
-- Some fixes read the saved set (`.als`) for what Live doesn't show to scripts: sidechain sources, automation, Track Delays and sends. The Privacy notes didn't say so; now they do, in the README, the install notes and in `PDCFixer Control` itself (hover over the box).
-- The new checkbox `READ .ALS` at the right end of the `LOG` bar switches it off. The file is then not opened, nor its date looked at, in any set and after a restart. What was known from it is forgotten. The fixes go on without it: `PING ALL` finds hidden sidechains with its silent test and looks for the open place of a filter by moving the playhead.
+### `READ .ALS`: opt-in reading of your saved set (off by default)
+- Some fixes can read the saved set (`.als`) for what Live doesn't show to scripts: sidechain sources, automation, Track Delays and sends. The Privacy notes now explain this clearly, in the README, the install notes and in `PDCFixer Control` itself (hover over the box).
+- The new checkbox `READ .ALS` at the right end of the `LOG` bar is **off (unticked) by default**. While off, the `.als` is never opened, nor its date looked at, in any set and after a restart. The fixes still work without it: `PING ALL` finds hidden sidechains with its silent test and looks for the open place of a filter by moving the playhead. Tick `READ .ALS` to opt in; untick it at any time to forget what was read.
 - As before, the file is never changed and nothing leaves the computer.
+
+### Pure transparent PDC (`Phase Fix` / `VAR` moved out)
+- Removed `Phase Fix` (`phase_align.h` FIR phase linearizer) and the `VAR` / `FIX` badges so `PDCFixer` stays 100% bit-exact transparent (pure integer PDC only — never altering filter phase or adding pre-ringing to user EQs/filters). Cepstral filter-phase removal stays in `PingCorrelator` so complex IIR/FIR filters still measure their exact integer latency. Legacy v6 sets saved with `Phase Fix` load cleanly without errors.
 
 ### Engineering (P2-3)
 - The Remote Script tests are one file per topic (`Remote_Script/tests/test_*.py`) on a shared stand-in for Live (`live_mock.py`). `ctest` runs every file as its own test, so `ctest -j4` runs them side by side.

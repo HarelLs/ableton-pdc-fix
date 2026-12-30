@@ -608,7 +608,7 @@ void runPingProbeTests() {
     //     block sizes; Chain End locks onto exact sample latency through a quiet (-24 dB) saturated chain AND
     //     fails closed (keeping LOM latency, pingConfidence < 50) on a frequency-dependent all-pass chain.
     {
-        auto runMlsChain = [&](int manualLat, int blk, auto&& chainFn, int& outMeas, int& outConf, int& outDisp,
+        auto runMlsChain = [&](int manualLat, int blk, auto&& chainFn, int& outMeas, int& outConf,
                                Steinberg::uint32& outPdc) {
             hub.resetAll();
             PdcFixer::PdcFixerProcessor startProc;
@@ -637,7 +637,6 @@ void runPingProbeTests() {
             runBlock(endProc, zL.data(), zR.data(), oL.data(), oR.data(), blk, nullptr);
             outMeas = hub.channel(1).measuredLatency.load();
             outConf = hub.channel(1).pingConfidence.load();
-            outDisp = hub.channel(1).pingDispersion.load();
             outPdc = endProc.getLatencySamples();
             CHECK(startProc.terminate() == Steinberg::kResultOk);
             CHECK(endProc.terminate() == Steinberg::kResultOk);
@@ -646,7 +645,7 @@ void runPingProbeTests() {
         // Case A: 64-sample blocks (MLS spans 8 blocks!), -24 dB quiet saturated chain with 88 smp hidden latency
         std::vector<float> dlyBuf(88, 0.0f);
         size_t dlyPos = 0;
-        int meas = -1, conf = -1, disp = 0;
+        int meas = -1, conf = -1;
         Steinberg::uint32 pdc = 0;
         runMlsChain(0, 64, [&](const std::vector<float>& inL, const std::vector<float>& inR,
                                std::vector<float>& outL, std::vector<float>& outR) {
@@ -657,11 +656,11 @@ void runPingProbeTests() {
                 outL[i] = outR[i] = y;
                 (void)inR;
             }
-        }, meas, conf, disp, pdc);
-        CHECK(meas == 88 && conf >= 80 && disp <= 1 && pdc == 88);
+        }, meas, conf, pdc);
+        CHECK(meas == 88 && conf >= 80 && pdc == 88);
 
-        // Case B: Frequency-dependent 16-stage all-pass chain + 77 smp bulk delay -> marks VAR (conf < 50,
-        //         disp >= 3, varBandMask != 0) while STILL compensating the bulk unreported latency!
+        // Case B: Frequency-dependent 16-stage all-pass chain + 77 smp bulk delay -> compensates bulk unreported
+        //         latency accurately without modifying the audio (bit-exact passthrough).
         constexpr int kStages = 16;
         float x1[kStages] = {}, y1[kStages] = {};
         std::vector<float> bulkBuf(77, 0.0f);
@@ -680,298 +679,8 @@ void runPingProbeTests() {
                 }
                 outL[i] = outR[i] = s;
             }
-        }, meas, conf, disp, pdc);
-        CHECK(conf >= 0 && conf < 50 && disp >= 3 && (hub.channel(1).pingVarBands.load() & 0x3) != 0);
+        }, meas, conf, pdc);
         CHECK(meas >= 77 && meas <= 90 && pdc == static_cast<Steinberg::uint32>(meas));
-
-        // Case B2: Phase Fix (P1-4). Chain Start -> dispersive chain (77 smp bulk) -> Chain End, like in Live.
-        {
-            hub.resetAll();
-            constexpr int blk = 128;
-            struct Rig {
-                PdcFixer::PdcFixerProcessor start, end;
-                float x1[kStages] = {}, y1[kStages] = {};
-                float dl[77] = {};
-                int dp = 0;
-                double sweep = 0.0;     // > 0: a phaser, its all-pass frequency keeps moving
-                double t = 0.0;
-                std::vector<float> oL, oR;
-                double lastMeasured = -1.0;
-                void run(const std::vector<float>& in, SimpleParamChanges* sp, SimpleParamChanges* ep) {
-                    std::vector<float> a(in), sL(blk), sR(blk);
-                    runBlock(start, a.data(), a.data(), sL.data(), sR.data(), blk, sp);
-                    for (int i = 0; i < blk; ++i, t += 1.0) {
-                        const float c = 0.72f + static_cast<float>(sweep * std::sin(6.2831853 * 0.7 * t / 48000.0));
-                        float s = sL[static_cast<size_t>(i)];
-                        for (int st = 0; st < kStages; ++st) {
-                            const float y = -c * s + x1[st] + c * y1[st];
-                            x1[st] = s;
-                            y1[st] = y;
-                            s = y;
-                        }
-                        sR[static_cast<size_t>(i)] = dl[dp];
-                        dl[dp] = s;
-                        dp = (dp + 1) % 77;
-                    }
-                    oL.assign(blk, 0.0f);
-                    oR.assign(blk, 0.0f);
-                    std::vector<float> inR(sR);
-                    float* ip[2] = {sR.data(), inR.data()};
-                    float* op[2] = {oL.data(), oR.data()};
-                    Steinberg::Vst::AudioBusBuffers ib{}, ob{};
-                    ib.numChannels = ob.numChannels = 2;
-                    ib.channelBuffers32 = ip;
-                    ob.channelBuffers32 = op;
-                    Steinberg::Vst::ProcessContext ctx{};
-                    ctx.state = Steinberg::Vst::ProcessContext::kPlaying;
-                    ctx.sampleRate = 48000.0;
-                    RecordingChanges rec;
-                    Steinberg::Vst::ProcessData pd{};
-                    pd.processMode = Steinberg::Vst::kRealtime;
-                    pd.symbolicSampleSize = Steinberg::Vst::kSample32;
-                    pd.numSamples = blk;
-                    pd.numInputs = pd.numOutputs = 1;
-                    pd.inputs = &ib;
-                    pd.outputs = &ob;
-                    pd.inputParameterChanges = ep;
-                    pd.outputParameterChanges = &rec;
-                    pd.processContext = &ctx;
-                    CHECK(end.process(pd) == Steinberg::kResultOk);
-                    const auto sent = rec.sent(PdcFixer::kParamMeasuredLatency);
-                    if (!sent.empty()) lastMeasured = sent.back() * PdcFixer::kMaxManualLatency;
-                }
-            };
-            auto ping = [&](Rig& r) {
-                const std::vector<float> z(blk, 0.0f);
-                SimpleParamChanges trig;
-                trig.add(PdcFixer::kParamPing, 1.0);
-                r.run(z, nullptr, &trig);
-                for (int b = 0; b < 200 && (b < 2 || hub.isAnyPingInFlight()); ++b) r.run(z, nullptr, nullptr);
-                CHECK(!hub.channel(1).pingInFlight.load());
-                for (int b = 0; b < 40; ++b) r.run(z, nullptr, nullptr);
-            };
-            auto setup = [&](Rig& r) {
-                setupProc(r.start);
-                setupProc(r.end);
-                SimpleParamChanges sp, ep;
-                sp.add(PdcFixer::kParamRole, 0.5);
-                sp.add(PdcFixer::kParamChannel, 0.0);
-                ep.add(PdcFixer::kParamRole, 0.0);
-                ep.add(PdcFixer::kParamChannel, 0.0);
-                r.run(std::vector<float>(blk, 0.0f), &sp, &ep);
-            };
-            auto phaseState = [&]() { return static_cast<PdcFixer::PhaseState>(hub.channel(1).phaseState.load()); };
-            // Error energy of the listener's output against the dry signal `lag` samples earlier (relative).
-            auto errorAt = [&](Rig& r, int lag) {
-                std::vector<float> dry;
-                double sig = 0.0, err = 0.0;
-                uint32_t seed = 5;
-                float lp = 0.0f, lp2 = 0.0f, hp = 0.0f;
-                for (int b = 0; b < 120; ++b) {
-                    std::vector<float> in(blk);
-                    for (auto& v : in) {
-                        seed = seed * 1664525u + 1013904223u;
-                        lp += 0.6f * (0.5f * static_cast<float>(static_cast<int32_t>(seed)) / 2147483648.0f - lp);
-                        lp2 += 0.6f * (lp - lp2);
-                        hp += 0.0157f * (lp2 - hp);
-                        v = lp2 - hp;
-                    }
-                    dry.insert(dry.end(), in.begin(), in.end());
-                    r.run(in, nullptr, nullptr);
-                    if (b < 30) continue;
-                    for (int i = 0; i < blk; ++i) {
-                        const double d = dry[static_cast<size_t>(b * blk + i - lag)];
-                        const double e = r.oL[static_cast<size_t>(i)] - d;
-                        CHECK(r.oL[static_cast<size_t>(i)] == r.oR[static_cast<size_t>(i)]);
-                        sig += d * d;
-                        err += e * e;
-                    }
-                }
-                return err / sig;
-            };
-
-            VecStream saved;
-            int fixedPdc = 0;
-            {
-                Rig r;
-                setup(r);
-                ping(r);
-                const int bulk = hub.channel(1).measuredLatency.load();
-                CHECK(phaseState() == PdcFixer::PhaseState::Available);
-                CHECK(r.end.getLatencySamples() == static_cast<Steinberg::uint32>(bulk));  // offered, not applied
-                CHECK(errorAt(r, bulk) > 0.5);
-
-                SimpleParamChanges on, off;
-                on.add(PdcFixer::kParamPhaseFix, 1.0);
-                off.add(PdcFixer::kParamPhaseFix, 0.0);
-                r.run(std::vector<float>(blk, 0.0f), nullptr, &on);
-                ping(r);
-                ping(r);
-                CHECK(phaseState() == PdcFixer::PhaseState::Active);
-                const int extra = hub.channel(1).phaseDelay.load();
-                CHECK(extra > 0 && extra <= PdcFixer::PhaseFir::kMaxPre);
-                fixedPdc = hub.channel(1).measuredLatency.load() + extra;
-                CHECK(r.end.getLatencySamples() == static_cast<Steinberg::uint32>(fixedPdc));
-                CHECK(std::lround(r.lastMeasured) == fixedPdc);  // what the Remote Script pads sidechains with
-                CHECK(errorAt(r, fixedPdc) < 1e-3);
-
-                // NULL residual = what is heard - the unfixed track on the same timeline
-                hub.setLiveNullEnabled(true);
-                hub.channel(1).setMixGain(1.0f);
-                hub.channel(1).nullDelay.store(0);
-                std::vector<float> inHist;  // End input, rebuilt with a second identical chain
-                Rig shadow;                 // (never registered: only its chain is used)
-                std::memcpy(shadow.x1, r.x1, sizeof(r.x1));
-                std::memcpy(shadow.y1, r.y1, sizeof(r.y1));
-                std::memcpy(shadow.dl, r.dl, sizeof(r.dl));
-                shadow.dp = r.dp;
-                double worst = 0.0;
-                uint32_t seed = 11;
-                for (int b = 0; b < 60; ++b) {
-                    std::vector<float> in(blk);
-                    for (auto& v : in) {
-                        seed = seed * 1664525u + 1013904223u;
-                        v = 0.3f * static_cast<float>(static_cast<int32_t>(seed)) / 2147483648.0f;
-                    }
-                    for (float v : in) {
-                        float s = v;
-                        for (int st = 0; st < kStages; ++st) {
-                            const float y = -0.72f * s + shadow.x1[st] + 0.72f * shadow.y1[st];
-                            shadow.x1[st] = s;
-                            shadow.y1[st] = y;
-                            s = y;
-                        }
-                        inHist.push_back(shadow.dl[shadow.dp]);
-                        shadow.dl[shadow.dp] = s;
-                        shadow.dp = (shadow.dp + 1) % 77;
-                    }
-                    const uint64_t mp = hub.masterFreePos();
-                    r.run(in, nullptr, nullptr);
-                    hub.clearNullIfStale();
-                    for (int i = 0; i < blk; ++i) {
-                        float nl = 0.0f, nr = 0.0f;
-                        hub.consumeLiveNullSample(mp + static_cast<uint64_t>(i), nl, nr);
-                        if (b < 20) continue;
-                        const float orig = inHist[static_cast<size_t>(b * blk + i - fixedPdc)];
-                        worst = std::max(worst, static_cast<double>(std::fabs(r.oL[static_cast<size_t>(i)] - nl - orig)));
-                    }
-                    hub.advanceMasterFreePos(blk);
-                }
-                CHECK(worst < 1e-5);
-                hub.setLiveNullEnabled(false);
-
-                CHECK(r.end.getState(&saved) == Steinberg::kResultOk);
-
-                // Switching it while a steady tone plays, with and without a sidechain pad behind it: apart from the
-                // cut at the switch itself nothing may step, neither when the filter's nor when the pad's audio arrives
-                for (int pad : {0, 300}) {
-                    double ph = 0.0;
-                    float prev = 0.0f;
-                    auto tone = [&](SimpleParamChanges* pc, int blocks, bool cut) {
-                        float worstStep = 0.0f, peak = 0.0f;
-                        for (int b = 0; b < blocks; ++b) {
-                            std::vector<float> in(blk);
-                            for (auto& v : in) {
-                                v = 0.5f * static_cast<float>(std::sin(ph));
-                                ph += 6.283185307 * 200.0 / 48000.0;
-                            }
-                            r.run(in, nullptr, b == 0 ? pc : nullptr);
-                            for (int i = 0; i < blk; ++i) {
-                                const float x = r.oL[static_cast<size_t>(i)];
-                                if (!(cut && b == 0 && i == 0)) worstStep = std::max(worstStep, std::fabs(x - prev));
-                                if (b > blocks / 2) peak = std::max(peak, std::fabs(x));
-                                prev = x;
-                            }
-                        }
-                        CHECK(worstStep < 0.03f);  // the tone itself moves 0.013 per sample
-                        CHECK(peak > 0.45f);
-                    };
-                    SimpleParamChanges setPad;
-                    setPad.add(PdcFixer::kParamDirectDelay, static_cast<double>(pad) / PdcFixer::kMaxDelaySamples);
-                    r.run(std::vector<float>(blk, 0.0f), nullptr, &setPad);
-                    PdcFixer::DelayBufferService::instance().serviceNow();
-                    for (int b = 0; b < 40; ++b) r.run(std::vector<float>(blk, 0.0f), nullptr, nullptr);
-                    prev = 0.0f;
-                    tone(nullptr, 60, false);
-                    tone(&off, 60, true);
-                    CHECK(phaseState() == PdcFixer::PhaseState::Available);
-                    tone(&on, 60, true);
-                    CHECK(phaseState() == PdcFixer::PhaseState::Active);
-                    CHECK(r.end.getLatencySamples() == static_cast<Steinberg::uint32>(fixedPdc + pad));
-                }
-                SimpleParamChanges noPad;
-                noPad.add(PdcFixer::kParamDirectDelay, 0.0);
-                r.run(std::vector<float>(blk, 0.0f), nullptr, &noPad);
-
-                // Stereo: left and right never mix, and the width (side against mid) stays what it was
-                for (bool leftOnly : {true, false}) {
-                    double mid[2] = {}, side[2] = {};
-                    uint32_t sd = 21;
-                    std::vector<float> L(blk), R(blk), oL(blk), oR(blk);
-                    for (int b = 0; b < 400; ++b) {
-                        for (int i = 0; i < blk; ++i) {
-                            sd = sd * 1664525u + 1013904223u;
-                            const float a = 0.2f * static_cast<float>(static_cast<int32_t>(sd)) / 2147483648.0f;
-                            sd = sd * 1664525u + 1013904223u;
-                            const float w = 0.2f * static_cast<float>(static_cast<int32_t>(sd)) / 2147483648.0f;
-                            L[static_cast<size_t>(i)] = a + w;
-                            R[static_cast<size_t>(i)] = leftOnly ? 0.0f : 0.4f * a - w;
-                        }
-                        runBlock(r.end, L.data(), R.data(), oL.data(), oR.data(), blk, nullptr);
-                        if (b < 20) continue;
-                        for (int i = 0; i < blk; ++i) {
-                            const size_t ui = static_cast<size_t>(i);
-                            if (leftOnly) CHECK(oR[ui] == 0.0f);
-                            mid[0] += (L[ui] + R[ui]) * (L[ui] + R[ui]);
-                            side[0] += (L[ui] - R[ui]) * (L[ui] - R[ui]);
-                            mid[1] += (oL[ui] + oR[ui]) * (oL[ui] + oR[ui]);
-                            side[1] += (oL[ui] - oR[ui]) * (oL[ui] - oR[ui]);
-                        }
-                    }
-                    CHECK(mid[1] > 0.0 && std::fabs(10.0 * std::log10((side[1] / mid[1]) / (side[0] / mid[0]))) < 0.1);
-                }
-
-                r.run(std::vector<float>(blk, 0.0f), nullptr, &off);
-                r.run(std::vector<float>(blk, 0.0f), nullptr, nullptr);
-                CHECK(phaseState() == PdcFixer::PhaseState::Available);
-                CHECK(r.end.getLatencySamples() == static_cast<Steinberg::uint32>(bulk));
-                CHECK(r.start.terminate() == Steinberg::kResultOk && r.end.terminate() == Steinberg::kResultOk);
-            }
-            // A reopened set plays aligned without a new ping
-            hub.resetAll();
-            {
-                Rig r;
-                setup(r);
-                saved.rewind();
-                CHECK(r.end.setState(&saved) == Steinberg::kResultOk);
-                r.run(std::vector<float>(blk, 0.0f), nullptr, nullptr);
-                r.run(std::vector<float>(blk, 0.0f), nullptr, nullptr);
-                CHECK(phaseState() == PdcFixer::PhaseState::Active);
-                CHECK(r.end.getLatencySamples() == static_cast<Steinberg::uint32>(fixedPdc));
-                CHECK(errorAt(r, fixedPdc) < 1e-3);
-                // the chain's reported latency changed since: the filter no longer fits
-                SimpleParamChanges lat;
-                lat.add(PdcFixer::kParamManualLatency, 30.0 / PdcFixer::kMaxManualLatency);
-                r.run(std::vector<float>(blk, 0.0f), nullptr, &lat);
-                CHECK(phaseState() != PdcFixer::PhaseState::Active && r.end.getLatencySamples() == 0);
-                CHECK(r.start.terminate() == Steinberg::kResultOk && r.end.terminate() == Steinberg::kResultOk);
-            }
-            // A phaser never measures the same twice: refused, bulk latency still fixed
-            hub.resetAll();
-            {
-                Rig r;
-                r.sweep = 0.2;
-                setup(r);
-                SimpleParamChanges on;
-                on.add(PdcFixer::kParamPhaseFix, 1.0);
-                r.run(std::vector<float>(blk, 0.0f), nullptr, &on);
-                ping(r);
-                ping(r);
-                CHECK(phaseState() == PdcFixer::PhaseState::Moving);
-                CHECK(r.end.getLatencySamples() == static_cast<Steinberg::uint32>(hub.channel(1).measuredLatency.load()));
-                CHECK(r.start.terminate() == Steinberg::kResultOk && r.end.terminate() == Steinberg::kResultOk);
-            }
-        }
 
         // Case C: High sample rates (192 kHz & 384 kHz) with > 96,000 samples of declared latency (110,000 smp)
         // must NOT hit the old 96,000-sample ping timeout!

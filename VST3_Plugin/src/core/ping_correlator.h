@@ -1,7 +1,5 @@
 #pragma once
 
-#include "core/phase_align.h"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -15,9 +13,8 @@ namespace PdcFixer {
 // - Chain End captures mono input over a 4096-sample window anchored at max(0, declared - 1024).
 // - analyze() runs with zero heap allocations using precomputed twiddle tables and reference FFT:
 //   * Full-band regularized GCC-PHAT finds the exact integer sample lag (polarity-invert safe).
-//   * Split-band GCC-PHAT (low 120..1200 Hz vs high 2000..14000 Hz) detects frequency-dependent group delay
-//     (minimum-phase filters, polyphase IIR oversamplers): the earliest band's lag is compensated and the result
-//     is marked uncertain (VAR). designPhaseFir() can then build the filter that aligns every frequency.
+//   * Split-band GCC-PHAT (low 120..1200 Hz vs high 2000..14000 Hz) + cepstral filter-phase removal
+//     keeps the true integer bulk latency accurate through minimum-phase filters and IIR oversamplers.
 class PingCorrelator {
 public:
     static constexpr int kFftN = 4096;
@@ -33,13 +30,9 @@ public:
 
     struct Result {
         bool matchedProbe = false; // true if the captured audio correlates with the 512-smp MLS probe
-        bool uncertain = false;    // true if frequency-dependent group delay (dispersion >= 3 smp)
         int lagSamples = -1;       // bulk integer latency (earliest passband arrival when dispersed)
-        int confidence = 0;        // 0..100 (<50 indicates VAR dispersion)
+        int confidence = 0;        // 0..100
         int dispersion = 0;        // max - min lag (samples) across frequency bands (0 = constant)
-        int varBandMask = 0;       // bitmask of bands lagging >= 3 smp
-        int varLoHz = 0;           // lowest frequency (Hz) of the lagging band(s), 0 if none
-        int varHiHz = 0;           // highest frequency (Hz) of the lagging band(s), 0 if none
         float psr = 0.0f;          // peak-to-sidelobe ratio of full-band GCC-PHAT
     };
 
@@ -315,351 +308,21 @@ public:
         }
         res.lagSamples = winStart_ + bulkLag;
 
-        int varMask = 0;
-        int vLoHz = 0;
-        int vHiHz = 0;
-        auto addHzSpan = [&](int bLo, int bHi) {
-            const int lo = std::max(20, static_cast<int>(std::lround(static_cast<double>(bLo) * binHz)));
-            const int hi = std::min(20000, static_cast<int>(std::lround(static_cast<double>(bHi) * binHz)));
-            vLoHz = (vLoHz == 0) ? lo : std::min(vLoHz, lo);
-            vHiHz = std::max(vHiHz, hi);
-        };
-        if (dispersion >= 3) {
-            for (int b = 0; b < 4; ++b) {
-                if (bandLags[b] >= 0 && std::abs(bandLags[b] - bulkLag) >= 3) {
-                    varMask |= (1 << b);
-                    addHzSpan(bandLoBin[b], bandHiBin[b]);
-                }
-            }
-            if (varMask == 0 && lagL >= 0 && lagH >= 0) {
-                if (std::abs(lagL - bulkLag) >= 3) {
-                    varMask |= 0x3;
-                    addHzSpan(bLowLo, bLowHi);
-                }
-                if (std::abs(lagH - bulkLag) >= 3) {
-                    varMask |= 0xC;
-                    addHzSpan(bHighLo, bHighHi);
-                }
-            }
-        }
-        res.varBandMask = varMask;
-        res.varLoHz = vLoHz;
-        res.varHiHz = vHiHz;
-
         // 5. Confidence score (0..100)
         // Map psrFull: 6.5 -> 50, 20.0+ -> 100
         int conf = static_cast<int>(std::lround(50.0 + 50.0 * std::clamp((psrFull - 6.5f) / 13.5f, 0.0f, 1.0f)));
         if (bothBandsValid && dispersion > 1) {
             conf -= 18 * (dispersion - 1);
         }
-        // Mark as VAR when bands differ by >= 3 samples (bulk lag is still returned!)
-        if (bothBandsValid && dispersion >= 3) {
-            conf = std::min(conf, 40);
-            res.uncertain = true;
-        }
         res.confidence = std::clamp(conf, 0, 100);
-        if (res.confidence < 50) res.uncertain = true;
         return res;
     }
 
-    // Builds the all-pass FIR that lines every frequency of the chain just analyzed up with its bulk latency
-    // (see phase_align.h). Call right after analyze() returned `res` (it reuses the cross-spectrum). Zero heap
-    // allocation. Returns false, leaving out.taps = 0, when no filter within the length limits does it cleanly.
-    bool designPhaseFir(const Result& res, double sampleRate, PhaseFir& out) {
-        out.taps = 0;
-        if (!res.matchedProbe || res.lagSamples < winStart_) return false;
-        const double sr = (sampleRate > 8000.0) ? sampleRate : 48000.0;
-        const double binHz = sr / static_cast<double>(kFftN);
-        const int bulk = res.lagSamples - winStart_;
-
-        // Phase the chain adds on top of its bulk latency, as unit phasors. Bins the chain (nearly) removes carry
-        // no usable phase: they are marked with a zero magnitude and bridged from their neighbours.
-        double magSum = 0.0;
-        for (int k = 1; k < kFftHalf; ++k) magSum += chainMag(k);
-        const float magFloor = static_cast<float>(0.01 * magSum / static_cast<double>(kFftHalf - 1));  // -40 dB
-        for (int k = 0; k <= kFftHalf; ++k) {
-            const size_t uk = static_cast<size_t>(k);
-            const int tw = static_cast<int>((static_cast<int64_t>(k) * bulk) % kFftN);  // e^(+j 2 pi k bulk / N)
-            const float c = (tw < kFftHalf) ? cosTbl_[static_cast<size_t>(tw)] : -cosTbl_[static_cast<size_t>(tw - kFftHalf)];
-            const float s = (tw < kFftHalf) ? -sinTbl_[static_cast<size_t>(tw)] : sinTbl_[static_cast<size_t>(tw - kFftHalf)];
-            const float gr = crossRe_[uk] * c - crossIm_[uk] * s;
-            const float gi = crossRe_[uk] * s + crossIm_[uk] * c;
-            phMag_[uk] = chainMag(k);
-            phRe_[uk] = gr;
-            phIm_[uk] = gi;
-        }
-        // Where a filter leaves only noise the phase is random, and following it would make the correction long and
-        // different on every ping. Real phase turns evenly from bin to bin, so the steps around a bin must agree.
-        for (int k = 0; k <= kFftHalf; ++k) {
-            float sumRe = 0.0f, sumIm = 0.0f, sumAbs = 0.0f;
-            for (int j = std::max(1, k - kPhaseWin + 1); j <= std::min(kFftHalf, k + kPhaseWin); ++j) {
-                const size_t b = static_cast<size_t>(j), a = b - 1;
-                const float re = phRe_[b] * phRe_[a] + phIm_[b] * phIm_[a];
-                const float im = phIm_[b] * phRe_[a] - phRe_[b] * phIm_[a];
-                sumRe += re;
-                sumIm += im;
-                sumAbs += std::hypot(re, im);
-            }
-            phUnw_[static_cast<size_t>(k)] = (sumAbs > 1e-24f) ? std::hypot(sumRe, sumIm) / sumAbs : 0.0f;
-        }
-        for (int k = 0; k <= kFftHalf; ++k) {
-            const size_t uk = static_cast<size_t>(k);
-            const float mag = std::hypot(phRe_[uk], phIm_[uk]);
-            const bool ok = mag > 1e-12f && phMag_[uk] > magFloor && phUnw_[uk] > kMinPhaseAgreement;
-            phRe_[uk] = ok ? phRe_[uk] / mag : 0.0f;
-            phIm_[uk] = ok ? phIm_[uk] / mag : 0.0f;
-            if (!ok) phMag_[uk] = 0.0f;
-        }
-
-        // Steep phase at the bottom end needs a long filter: when it doesn't fit, align from a higher frequency up.
-        for (double fromHz : {90.0, 180.0, 360.0}) {
-            const int kLo = std::max(2, static_cast<int>(std::ceil(fromHz / binHz)));
-            if (tryPhaseFir(kLo, out)) {
-                out.sampleRate = sr;
-                return true;
-            }
-        }
-        out.taps = 0;
-        return false;
-    }
-
-    // How much two corrections agree (1 = the same) for the chain designPhaseFir() just looked at, weighted with its
-    // level: two pings of a chain that holds still differ only where it is nearly silent, a phaser or chorus
-    // everywhere. Noise can round the bulk latency one sample apart: that is still the same correction.
-    float phaseAgreement(const PhaseFir& a, const PhaseFir& b) {
-        if (!a.valid() || !b.valid()) return 0.0f;
-        workRe_.fill(0.0f);
-        workIm_.fill(0.0f);
-        // Both real filters in one transform, each with its bulk latency at time 0
-        for (int i = 0; i < a.taps; ++i) workRe_[static_cast<size_t>((i - a.pre + kFftN) & (kFftN - 1))] = a.h[static_cast<size_t>(i)];
-        for (int i = 0; i < b.taps; ++i) workIm_[static_cast<size_t>((i - b.pre + kFftN) & (kFftN - 1))] = b.h[static_cast<size_t>(i)];
-        fftInPlace(workRe_, workIm_, false);
-        double ab[3] = {}, aa = 0.0, bb = 0.0;
-        for (int k = 1; k < kFftHalf; ++k) {
-            const size_t uk = static_cast<size_t>(k), nk = static_cast<size_t>(kFftN - k);
-            const float ar = 0.5f * (workRe_[uk] + workRe_[nk]), ai = 0.5f * (workIm_[uk] - workIm_[nk]);
-            const float br = 0.5f * (workIm_[uk] + workIm_[nk]), bi = 0.5f * (workRe_[nk] - workRe_[uk]);
-            const double w = static_cast<double>(phMag_[uk]) * phMag_[uk];
-            const double re = ar * br + ai * bi, im = ai * br - ar * bi;
-            const double c = cosTbl_[uk], s = sinTbl_[uk];
-            ab[0] += w * (re * c - im * s);
-            ab[1] += w * re;
-            ab[2] += w * (re * c + im * s);
-            aa += w * (static_cast<double>(ar) * ar + static_cast<double>(ai) * ai);
-            bb += w * (static_cast<double>(br) * br + static_cast<double>(bi) * bi);
-        }
-        if (!(aa > 0.0) || !(bb > 0.0)) return 0.0f;
-        return static_cast<float>(std::max({ab[0], ab[1], ab[2]}) / std::sqrt(aa * bb));
-    }
-
-    float lastPhaseErrBefore() const { return phaseErrBefore_; }  // weighted mean |error|^2 (0 = aligned)
-    float lastPhaseErrAfter() const { return phaseErrAfter_; }
-    float lastPhaseRippleDb() const { return phaseRippleDb_; }
-
 private:
-    // |chain response| at bin k (the MLS spectrum is nearly flat, except around DC where it carries no energy)
-    float chainMag(int k) const {
-        const size_t uk = static_cast<size_t>(k);
-        const float rr = refRe_[uk] * refRe_[uk] + refIm_[uk] * refIm_[uk];
-        return std::hypot(crossRe_[uk], crossIm_[uk]) / std::max(rr, 1e-3f);
-    }
-
-    // Upper half of workRe_ / workIm_ for a real signal
-    void mirrorWork() {
-        for (int k = 1; k < kFftHalf; ++k) {
-            workRe_[static_cast<size_t>(kFftN - k)] = workRe_[static_cast<size_t>(k)];
-            workIm_[static_cast<size_t>(kFftN - k)] = -workIm_[static_cast<size_t>(k)];
-        }
-    }
-
-    bool tryPhaseFir(int kLo, PhaseFir& out) {
-        constexpr float kPi = 3.14159265358979323846f;
-        while (kLo < kFftHalf / 2 && !(phMag_[static_cast<size_t>(kLo)] > 0.0f)) ++kLo;
-        if (kLo >= kFftHalf / 2) return false;
-
-        // Polarity to keep: what the signal has once each frequency's own delay (the local phase slope) is taken
-        // out, weighted like music (pink). Comparing at the bulk latency instead would let late bands cancel out.
-        phUnw_[static_cast<size_t>(kLo)] = std::atan2(phIm_[static_cast<size_t>(kLo)], phRe_[static_cast<size_t>(kLo)]);
-        for (int k = kLo + 1, from = kLo; k < kFftHalf; ++k) {
-            const size_t uk = static_cast<size_t>(k), uf = static_cast<size_t>(from);
-            phUnw_[uk] = phUnw_[uk - 1];
-            if (!(phMag_[uk] > 0.0f)) continue;
-            phUnw_[uk] = phUnw_[uf] + std::atan2(phIm_[uk] * phRe_[uf] - phRe_[uk] * phIm_[uf],
-                                                phRe_[uk] * phRe_[uf] + phIm_[uk] * phIm_[uf]);
-            from = k;
-        }
-        double pol = 0.0;
-        for (int k = kLo + 4; k < kFftHalf; ++k) {
-            const size_t uk = static_cast<size_t>(k);
-            const int m = std::min({std::max(4, k / 6), k - kLo, kFftHalf - 1 - k});
-            if (m < 1) break;
-            const float localSlope = (phUnw_[static_cast<size_t>(k + m)] - phUnw_[static_cast<size_t>(k - m)]) / static_cast<float>(2 * m);
-            pol += static_cast<double>(phMag_[uk]) * phMag_[uk] *
-                   std::cos(phUnw_[uk] - static_cast<float>(k) * localSlope) / static_cast<double>(k);
-        }
-
-        // workRe_/workIm_ = conj(phase), the all-pass correction. Below kLo: hold the group delay found at kLo and
-        // reach DC on a real value, as every real filter does.
-        float slopeRe = 0.0f, slopeIm = 0.0f;
-        for (int k = kLo; k < kLo + 8; ++k) {
-            const size_t a = static_cast<size_t>(k), b = a + 1;
-            slopeRe += phRe_[b] * phRe_[a] + phIm_[b] * phIm_[a];
-            slopeIm += phIm_[b] * phRe_[a] - phRe_[b] * phIm_[a];
-        }
-        const float slope = std::atan2(slopeIm, slopeRe);
-        const float phLo = std::atan2(phIm_[static_cast<size_t>(kLo)], phRe_[static_cast<size_t>(kLo)]);
-        const float dc = kPi * std::round((phLo - slope * static_cast<float>(kLo)) / kPi);
-        for (int k = 0; k <= kLo; ++k) {
-            const float ph = dc + (phLo - dc) * static_cast<float>(k) / static_cast<float>(kLo);
-            workRe_[static_cast<size_t>(k)] = std::cos(ph);
-            workIm_[static_cast<size_t>(k)] = -std::sin(ph);
-        }
-        int prev = kLo;
-        for (int k = kLo + 1; k <= kFftHalf; ++k) {
-            const size_t uk = static_cast<size_t>(k);
-            float re = phRe_[uk], im = phIm_[uk];
-            const bool last = (k == kFftHalf);
-            if (last) {
-                re = (workRe_[static_cast<size_t>(prev)] >= 0.0f) ? 1.0f : -1.0f;  // Nyquist is real too
-                im = 0.0f;
-            } else if (!(phMag_[uk] > 0.0f)) {
-                continue;
-            }
-            workRe_[uk] = re;
-            workIm_[uk] = -im;
-            if (k - prev > 1) {  // bridge removed bins with the shortest rotation
-                const size_t up = static_cast<size_t>(prev);
-                const float a0 = std::atan2(workIm_[up], workRe_[up]);
-                const float d = std::atan2(workIm_[uk] * workRe_[up] - workRe_[uk] * workIm_[up],
-                                           workRe_[uk] * workRe_[up] + workIm_[uk] * workIm_[up]);
-                for (int j = prev + 1; j < k; ++j) {
-                    const float a = a0 + d * static_cast<float>(j - prev) / static_cast<float>(k - prev);
-                    workRe_[static_cast<size_t>(j)] = std::cos(a);
-                    workIm_[static_cast<size_t>(j)] = std::sin(a);
-                }
-            }
-            prev = k;
-        }
-
-        const float sign = (pol >= 0.0) ? 1.0f : -1.0f;
-        // Quiet frequencies must not decide how long the filter is: size it on the correction as heard through the
-        // chain (weighted with its level), then take the taps from the unweighted one.
-        double level = 0.0;
-        for (int k = kLo; k < kFftHalf; ++k) level += static_cast<double>(phMag_[static_cast<size_t>(k)]) * phMag_[static_cast<size_t>(k)];
-        level = std::sqrt(level / static_cast<double>(kFftHalf - kLo));
-        if (!(level > 0.0)) return false;
-        double weightPow = 0.0;
-        for (int k = 0; k <= kFftHalf; ++k) {
-            const size_t uk = static_cast<size_t>(k);
-            corrRe_[uk] = workRe_[uk] * sign;
-            corrIm_[uk] = workIm_[uk] * sign;
-            const int c = std::max(k, kLo);
-            float m = 0.0f;
-            const int a = std::max(kLo, c - 6), b = std::min(kFftHalf - 1, c + 6);
-            for (int q = a; q <= b; ++q) m += phMag_[static_cast<size_t>(q)];
-            const float w = std::min(1.0f, 3.0f * m / static_cast<float>(b - a + 1) / static_cast<float>(level));
-            workRe_[uk] = corrRe_[uk] * w;
-            workIm_[uk] = corrIm_[uk] * w;
-            weightPow += ((k > 0 && k < kFftHalf) ? 2.0 : 1.0) * static_cast<double>(w) * w / static_cast<double>(kFftN);
-        }
-        mirrorWork();
-        fftInPlace(workRe_, workIm_, true);
-
-        // Shortest support that keeps all but ~-45 dB of the energy above the measurement noise. The chain's late
-        // frequencies sit at negative times (they have to be sent earlier), so this decides the added latency.
-        auto at = [this](int n) { return workRe_[static_cast<size_t>((n + kFftN) & (kFftN - 1))]; };
-        auto noiseFloor = [&at]() {
-            double e = 0.0;
-            for (int n = kFftHalf - 512; n < kFftHalf; ++n) e += static_cast<double>(at(n)) * at(n);
-            return e / 512.0;
-        };
-        const double heardNoise = noiseFloor();
-        const double kTail = 3e-5 * weightPow + 64.0 * heardNoise;  // 64: about 1.5 sigma of the noise sum over 1024 lags
-        int pre = PhaseFir::kMaxPre, post = PhaseFir::kMaxPost;
-        double acc = 0.0;
-        while (pre > 0 && (acc += static_cast<double>(at(-pre)) * at(-pre) - heardNoise) < kTail) --pre;
-        acc = 0.0;
-        while (post > 0 && (acc += static_cast<double>(at(post)) * at(post) - heardNoise) < kTail) --post;
-
-        for (int k = 0; k <= kFftHalf; ++k) {
-            workRe_[static_cast<size_t>(k)] = corrRe_[static_cast<size_t>(k)];
-            workIm_[static_cast<size_t>(k)] = corrIm_[static_cast<size_t>(k)];
-        }
-        mirrorWork();
-        fftInPlace(workRe_, workIm_, true);
-        // Saturation and plug-in noise spread evenly over all lags. Too much of it: the phase isn't usable.
-        const double noiseTotal = noiseFloor() * static_cast<double>(kFftN);
-        if (noiseTotal > kMaxPhaseNoise) return false;
-        const int fadePre = std::max(4, pre / 8);
-        const int fadePost = std::max(4, post / 8);
-        pre = std::min(PhaseFir::kMaxPre, pre + fadePre);
-        post = std::min(PhaseFir::kMaxPost, post + fadePost);
-
-        out.pre = pre;
-        const int taps = pre + post + 1;
-        for (int i = 0; i < taps; ++i) {
-            float w = 1.0f;
-            if (i < fadePre) w = 0.5f - 0.5f * std::cos(kPi * (static_cast<float>(i) + 1.0f) / static_cast<float>(fadePre + 1));
-            const int fromEnd = taps - 1 - i;
-            if (fromEnd < fadePost) w *= 0.5f - 0.5f * std::cos(kPi * (static_cast<float>(fromEnd) + 1.0f) / static_cast<float>(fadePost + 1));
-            out.h[static_cast<size_t>(i)] = w * at(i - pre);
-        }
-
-        // Check the filter that will really run: phase error left, and level it changes (1/3-octave steps).
-        workRe_.fill(0.0f);
-        workIm_.fill(0.0f);
-        for (int i = 0; i < taps; ++i) workRe_[static_cast<size_t>((i - pre + kFftN) & (kFftN - 1))] = out.h[static_cast<size_t>(i)];
-        fftInPlace(workRe_, workIm_, false);
-        double wSum = 0.0, e0 = 0.0, e1 = 0.0, ripple = 0.0, bandPow = 0.0;
-        int bandN = 0;
-        double bandEnd = static_cast<double>(kLo) * 1.26;
-        for (int k = kLo; k < kFftHalf; ++k) {
-            const size_t uk = static_cast<size_t>(k);
-            if (!(phMag_[uk] > 0.0f)) continue;
-            const double w = static_cast<double>(phMag_[uk]) * phMag_[uk] / static_cast<double>(k);
-            const float yr = workRe_[uk] * phRe_[uk] - workIm_[uk] * phIm_[uk];
-            const float yi = workRe_[uk] * phIm_[uk] + workIm_[uk] * phRe_[uk];
-            const double d0r = phRe_[uk] - sign, d1r = yr - sign;
-            e0 += w * (d0r * d0r + static_cast<double>(phIm_[uk]) * phIm_[uk]);
-            e1 += w * (d1r * d1r + static_cast<double>(yi) * yi);
-            wSum += w;
-            if (phMag_[uk] > 0.2f * level) {  // (what the chain itself keeps 14 dB down may change a little)
-                bandPow += static_cast<double>(yr) * yr + static_cast<double>(yi) * yi;
-                ++bandN;
-            }
-            if (static_cast<double>(k) >= bandEnd) {
-                if (bandN > 0) ripple = std::max(ripple, std::fabs(10.0 * std::log10(std::max(1e-9, bandPow / bandN))));
-                bandPow = 0.0;
-                bandN = 0;
-                bandEnd *= 1.26;
-            }
-        }
-        if (!(wSum > 0.0)) return false;
-        phaseErrBefore_ = static_cast<float>(e0 / wSum);
-        phaseErrAfter_ = static_cast<float>(std::max(0.0, e1 / wSum - noiseTotal));  // the filter's own error
-        phaseRippleDb_ = static_cast<float>(ripple);
-        if (phaseErrAfter_ > kMaxPhaseErr || phaseErrAfter_ > 0.25f * phaseErrBefore_ || phaseRippleDb_ > kMaxPhaseRippleDb) {
-            return false;
-        }
-        out.taps = taps;
-        return true;
-    }
-
-    static constexpr int kPhaseWin = 6;                // bins each side
-    static constexpr float kMinPhaseAgreement = 0.9f;  // about 10 dB above the noise
     static constexpr float kMinTruePsr = 12.0f;        // real chains reach 20+, noise and stray clicks stay below 7
-    static constexpr float kMaxPhaseErr = 0.03f;       // about 10 degrees rms
-    static constexpr double kMaxPhaseNoise = 0.15;     // share of the measured phase that is noise / distortion
-    static constexpr float kMaxPhaseRippleDb = 1.0f;
-    float phaseErrBefore_ = 0.0f;
-    float phaseErrAfter_ = 0.0f;
-    float phaseRippleDb_ = 0.0f;
     std::array<float, kFftHalf + 1> phRe_{};
     std::array<float, kFftHalf + 1> phIm_{};
     std::array<float, kFftHalf + 1> phMag_{};
-    std::array<float, kFftHalf + 1> phUnw_{};
-    std::array<float, kFftHalf + 1> corrRe_{};
-    std::array<float, kFftHalf + 1> corrIm_{};
 
     float bandMeanMag(int bLo, int bHi) const {
         if (bHi < bLo) return 0.0f;

@@ -26,7 +26,7 @@ public:
     const Result& firstMatch() const { return first_; }
 
     // Call after every sample pushed. True once the search is over: `out` is the result (matchedProbe = false: nothing
-    // came), and `corr` holds the window it came from, for designPhaseFir(). lastStart: where the last window may begin.
+    // came). lastStart: where the last window may begin.
     bool step(PingCorrelator& corr, int lastStart, double sampleRate, Result& out) {
         if (!active_ || !corr.full()) return false;
         const Result r = corr.analyze(sampleRate);

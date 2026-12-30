@@ -446,29 +446,9 @@ void runMasterUiTests() {
             for (float v : fftSr.dispDiff()) CHECK(std::isfinite(v));
         }
 
-        // VAR row hover shows exact dispersed frequency range in LOG
+        // PING~ and LONG badge hover/click explanations
         auto& hub = PdcFixer::PdcHub::instance();
         hub.resetAll();
-        hub.channel(2).pingConfidence.store(35);
-        hub.channel(2).pingDispersion.store(18);
-        hub.channel(2).pingVarBands.store(0x3); // 120Hz-2.0kHz
-        hub.channel(2).pingVarLoHz.store(120);
-        hub.channel(2).pingVarHiHz.store(2000);
-        PdcFixer::TrackLatencyRow varRow;
-        varRow.trackId = 2;
-        varRow.name = "Analog Bus";
-        varRow.type = "PING";
-        varRow.channel = 2;
-        varRow.samples = 77;
-        ui.setRowsForTest({varRow});
-        ui.onMouseMove(340.0f * 1.5f, 34.0f * 1.5f); // hover first row in CHANNELS table (1.5x default size)
-        {
-            TextCtx2 c;
-            ui.paint(c);
-            CHECK(c.has("VAR"));
-            CHECK(c.has("120Hz-2kHz +18 smp"));
-        }
-        // P1-4: the row offers the alignment with its price, then shows it as FIX; a phaser says why it can't
         auto allText = [&]() {
             TextCtx2 c;
             ui.paint(c);
@@ -476,38 +456,34 @@ void runMasterUiTests() {
             for (const auto& t : c.texts) all += t + " ";
             return all;
         };
-        hub.channel(2).phaseState.store(static_cast<int>(PdcFixer::PhaseState::Available));
-        hub.channel(2).phaseDelay.store(126);
-        std::string txt = allText();
-        CHECK(txt.find("Click VAR to align it (+126 smp)") != std::string::npos);
-        hub.channel(2).phaseState.store(static_cast<int>(PdcFixer::PhaseState::Active));
-        txt = allText();
-        CHECK(txt.find("FIX ") != std::string::npos && txt.find("all frequencies aligned") != std::string::npos);
-        CHECK(txt.find("VAR") == std::string::npos);
-        hub.channel(2).phaseState.store(static_cast<int>(PdcFixer::PhaseState::Moving));
-        txt = allText();
-        CHECK(txt.find("VAR") != std::string::npos && txt.find("Keeps moving") != std::string::npos);
-
-        // On, but nothing to correct at the moment: still shown as FIX, or nobody would know it is on
-        hub.channel(2).phaseState.store(0);
-        hub.channel(2).pingConfidence.store(100);
-        varRow.phaseFix = true;
-        ui.setRowsForTest({varRow});
-        txt = allText();
-        CHECK(txt.find("FIX ") != std::string::npos && txt.find("already aligned") != std::string::npos);
-        // PING~ says what the ~ means
-        varRow.phaseFix = false;
-        varRow.approxNull = true;
-        ui.setRowsForTest({varRow});
-        txt = allText();
+        auto hoverRow = [&]() {
+            ui.onMouseMove(340.0f * 1.5f, 34.0f * 1.5f);
+            return allText();
+        };
+        PdcFixer::TrackLatencyRow row;
+        row.trackId = 2;
+        row.name = "Analog Bus";
+        row.type = "PING";
+        row.channel = 2;
+        row.samples = 77;
+        row.approxNull = true;
+        ui.setRowsForTest({row});
+        std::string txt = hoverRow();
         CHECK(txt.find("PING~") != std::string::npos && txt.find("timing is fixed") != std::string::npos);
-        // A click on VAR shows at once that it is being measured; the Main never offers it
-        varRow.approxNull = false;
-        hub.channel(2).pingConfidence.store(35);
-        hub.channel(2).phaseState.store(static_cast<int>(PdcFixer::PhaseState::Available));
-        ui.setRowsForTest({varRow});
+
+        // P2-1: LONG asks first, then says what was fixed; clicking LONG shows "..." while measuring
+        ui.onMouseLeave();
+        PdcFixer::TrackLatencyRow longRow;
+        longRow.trackId = 3;
+        longRow.name = "Vocal";
+        longRow.type = "PING";
+        longRow.channel = 3;
+        longRow.longLat = 6000;
+        ui.setRowsForTest({longRow});
+        txt = hoverRow();
+        CHECK(txt.find("LONG ") != std::string::npos && txt.find("Click LONG to fix it") != std::string::npos);
         const auto typeX = [&]() {
-            struct FindVar final : public PdcFixer::IDrawContext {
+            struct FindBadge final : public PdcFixer::IDrawContext {
                 float x = -1.0f, y = -1.0f;
                 void fillRect(float, float, float, float, PdcFixer::UiColor) override {}
                 void strokeRect(float, float, float, float, PdcFixer::UiColor, float) override {}
@@ -516,7 +492,7 @@ void runMasterUiTests() {
                 void strokePolyline(const PdcFixer::UiPoint*, size_t, PdcFixer::UiColor, float) override {}
                 void drawText(const std::string& t, float tx, float ty, float, float, float, bool, PdcFixer::UiColor,
                               PdcFixer::TextAlign) override {
-                    if (t == "VAR") { x = tx; y = ty; }
+                    if (t == "LONG") { x = tx; y = ty; }
                 }
                 float measureTextWidth(const std::string& t, float fs, bool) override { return static_cast<float>(t.size()) * fs * 0.6f; }
             } f;
@@ -524,45 +500,14 @@ void runMasterUiTests() {
             CHECK(f.x > 0.0f);
             return std::make_pair((f.x + 4.0f) * 1.5f, (f.y + 8.0f) * 1.5f);
         }();
-        varRow.channel = PdcFixer::PdcHub::kNumChannels;
-        hub.channel(varRow.channel).pingConfidence.store(35);
-        hub.channel(varRow.channel).phaseState.store(static_cast<int>(PdcFixer::PhaseState::Available));
-        ui.setRowsForTest({varRow});
-        ui.onMouseDown(typeX.first, typeX.second);
-        txt = allText();
-        CHECK(txt.find("... ") == std::string::npos && txt.find("Fine on the Main") != std::string::npos);
-        varRow.channel = 2;
-        ui.setRowsForTest({varRow});
         ui.onMouseDown(typeX.first, typeX.second);
         CHECK(allText().find("... ") != std::string::npos);
-
-        // P2-1: LONG asks first, then says what was fixed; VAR and FIX come before the fixed one
-        ui.onMouseLeave();
-        hub.channel(2).pingConfidence.store(100);
-        hub.channel(2).phaseState.store(0);
-        PdcFixer::TrackLatencyRow longRow;
-        longRow.trackId = 3;  // (not the row the VAR click above is still waiting for)
-        longRow.name = "Vocal";
-        longRow.type = "PING";
-        longRow.channel = 3;
-        longRow.longLat = 6000;
-        auto hoverRow = [&]() {
-            ui.onMouseMove(340.0f * 1.5f, 34.0f * 1.5f);
-            return allText();
-        };
-        ui.setRowsForTest({longRow});
-        txt = hoverRow();
-        CHECK(txt.find("LONG ") != std::string::npos && txt.find("Click LONG to fix it") != std::string::npos);
+        longRow.trackId = 4;
         longRow.longOn = true;
         longRow.samples = 6000;
         ui.setRowsForTest({longRow});
         txt = hoverRow();
         CHECK(txt.find("LONG ") != std::string::npos && txt.find("Click LONG to undo") != std::string::npos);
-        longRow.phaseFix = true;
-        ui.setRowsForTest({longRow});
-        txt = hoverRow();
-        CHECK(txt.find("FIX ") != std::string::npos && txt.find("LONG ") == std::string::npos);
-        CHECK(txt.find("Click LONG") == std::string::npos);
         hub.resetAll();
     }
 
@@ -944,8 +889,8 @@ void runMasterUiTests() {
         CHECK(text().find("Click to turn it on.") != std::string::npos);
         CHECK(text().find("[ ] READ .ALS") != std::string::npos);
 
-        // A stand-in for the Remote Script answers until the click has gone there and back
-        bool scriptReads = true, sawOff = false;
+        // A stand-in for the Remote Script answers until the click has gone there and back (default: off)
+        bool scriptReads = false, sawOn = false;
         auto serve = [&]() {
             std::string req;
             {
@@ -956,8 +901,8 @@ void runMasterUiTests() {
             if (at == std::string::npos) return;
             std::remove((dir + sep + "req.json").c_str());
             if (req.find("set_read_set") != std::string::npos) {
-                sawOff = req.find("\"on\":false") != std::string::npos;
-                scriptReads = !sawOff;
+                sawOn = req.find("\"on\":true") != std::string::npos;
+                scriptReads = sawOn;
             }
             std::ofstream out(dir + sep + "resp.json", std::ios::binary);
             out << "{\"ok\":true,\"busy\":false,\"status\":\"s\",\"readSet\":" << (scriptReads ? "true" : "false")
@@ -974,10 +919,10 @@ void runMasterUiTests() {
         };
         ui.setReadSetForTest(false, -1);
         ui.start();
-        CHECK(waitFor("\xE2\x9C\x93 READ .ALS"));
-        CHECK(ui.onMouseDown(cx, cy));
         CHECK(waitFor("[ ] READ .ALS"));
-        CHECK(sawOff);
+        CHECK(ui.onMouseDown(cx, cy));
+        CHECK(waitFor("\xE2\x9C\x93 READ .ALS"));
+        CHECK(sawOn);
         ui.stop();
         std::remove((dir + sep + "req.json").c_str());
         std::remove((dir + sep + "resp.json").c_str());

@@ -52,7 +52,6 @@ A fix comes with a test that fails without it. A test is only changed when the b
 | Bar wrap | Compares the wait for the next bar with values worked out by hand, in 4/4 and 3/4, for 1, 2 and 4 bars. A wait that doesn't fit the buffer has to be 0, never part of a bar |
 | Hub | Start and End on one channel find each other; copying or moving a track never erases another one's result; BYPASS keeps results |
 | Ping measurement | Runs the test signal through known chains: a plain delay, a linear-phase filter, heavy distortion with inverted polarity, all-pass and minimum-phase filters. The measured delay has to match the known one |
-| Phase Fix | Builds the filter for a chain with frequency-dependent delay. What is left against the dry signal has to be below -30 dB. Noise and moving chains have to be refused |
 | Sidechain probe | Two keys burst in coded rounds, and a simulated compressor listens to one of them. The answer has to spell the right key |
 | Switch Delay | A change of delay has to be a crossfade without a gap or click |
 
@@ -95,13 +94,13 @@ python3 -B Remote_Script/tests/test_solver.py              # one topic
 
 | Topic | What it checks | File |
 |---|---|---|
-| Listeners | They go to the right places, survive edits, are upgraded without losing their state, and are removed completely | `test_solver.py`, `test_probe.py` |
+| Listeners | They go to the right places, skip bare 0-effect audio tracks (unless keying a sidechain or needed to probe an unresolved hidden key) and 0-post-FX `Chain Start`s, survive edits, are upgraded without losing their state, and are removed completely | `test_solver.py`, `test_probe.py` |
 | Delays | Worked-out examples for keys, groups, racks, `Audio To`, feedback and tracks that sidechain each other | `test_solver.py` |
 | `MAX LATENCY` | Tempo-synced effects land on a bar line, LFO cycles of several bars too. Nothing waits for a bar while measuring | `test_solver.py` |
 | `PING ALL` | Order, waiting for each result, repeated and missed pings, automated effects, restoring the playhead, and starting playback again only after the effects have rung out | `test_automation.py`, `test_solver.py` |
 | Sidechain probe | Finds the key behind a hidden sidechain with every number of tracks, repeats unclear answers, never uses a track that reaches `Ext. Out` | `test_probe.py` |
 | Saved set | Reads automation, sidechains, Track Delays and sends from an `.als`, and ignores a file that doesn't match the open set | `test_automation.py`, `test_routes.py` |
-| `READ .ALS` | Switched off, no `.als` is opened or even looked at, by the reader, `PING ALL` or after a restart; a file being read is closed at once; a choice that can't be read counts as off | `test_routes.py`, `test_automation.py` |
+| `READ .ALS` | Off by default; while off, no `.als` is opened or even looked at, by the reader, `PING ALL` or after a restart; a file being read is closed at once when switched off; a choice that can't be read counts as off | `test_routes.py`, `test_automation.py` |
 | `LONG` | Shown but not used until confirmed, measured again after the click, undone without a ping, forgotten when the latency is gone, the upgrade of older listeners | `test_solver.py`, `test_automation.py` |
 | `NULL` data | Volume, pan, mute, solo, crossfader and sends as sent to the listeners | `test_null.py` |
 
@@ -110,7 +109,7 @@ python3 -B Remote_Script/tests/test_solver.py              # one topic
 `Remote_Script/tests/test_wiring.py`. Holds a second, separate description of Live's delay compensation (`LiveTiming`),
 which shares no code with the solver and looks only at the devices, the wiring and the delays that were set.
 
-- **Named cases**: a kick in a Drum Rack as the key, hidden latency inside Drum Rack and Instrument Rack chains (including `Sync Points` and `LONG`), compressors in parallel chains, ducked returns, keys from returns, sends between returns, `Pre FX` of groups and instruments, chains of the same name, and Live refusing to move a listener.
+- **Named cases**: a kick in a Drum Rack as the key, hidden latency inside populated Drum Rack and Instrument Rack chains (skipping empty pads and stock-only chains, including `Sync Points` and `LONG`), compressors in parallel chains, ducked returns, keys from returns, sends between returns, `Pre FX` of groups and instruments, chains of the same name, and Live refusing to move a listener.
 - **400 random sets** with groups, returns, racks in racks and every kind of tap. Each compressor has to be sample-exact, or have a warning with exactly the number of samples that remain.
 - **Brute force**: in small random sets where the solver leaves something over, every combination of small delays is tried. If one of them lines everything up, the solver has failed.
 

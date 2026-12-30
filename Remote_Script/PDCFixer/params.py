@@ -31,8 +31,6 @@ def _param_map(dev):
                 out["listenerId"] = p
             elif pn == "probe key":
                 out["probeKey"] = p
-            elif pn == "phase fix":
-                out["phaseFix"] = p
             elif pn == "switch delay":
                 out["switchDelay"] = p
             elif pn == "held ahead":
@@ -111,17 +109,13 @@ def _listener_version(dev):
 
 def _needs_upgrade(dev):
     """True for a listener Live restored with an older parameter list although this build is running: before v0.3.2
-    without 'Listener Version', before v0.4.2 without 'Phase Fix', before v0.4.3 without 'Held Ahead',
-    before v0.4.4 without 'Long Latency'. Replacing it is the only way to get them."""
+    without 'Listener Version', before v0.4.3 without 'Held Ahead', before v0.4.4 without 'Long Latency'.
+    Replacing it is the only way to get them."""
     code = _listener_version(dev)
     if code == 0:
         return True
     pm = _param_map(dev)
-    return code == VERSION_CODE and ("phaseFix" not in pm or "heldAhead" not in pm or "longLat" not in pm)
-
-
-def _phase_fix_on(dev):
-    return _get_param_norm(_param_map(dev).get("phaseFix")) >= 0.5
+    return code == VERSION_CODE and ("heldAhead" not in pm or "longLat" not in pm)
 
 
 def _long_allowed(end):
@@ -137,7 +131,7 @@ def _most_hidden(end):
 
 # Listener state no scan can rebuild: an upgraded listener takes it over from the one it replaces
 # (everything else is rewritten by the next scan).
-_CARRIED_PARAMS = ("listenerId", "probeKey", "phaseFix", "longLat")
+_CARRIED_PARAMS = ("listenerId", "probeKey", "longLat")
 
 
 def _listener_position(dev):

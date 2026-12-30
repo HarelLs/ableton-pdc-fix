@@ -8,7 +8,7 @@ from .layout import _chain_muted, _chain_path, _ping_eligible, _plan_track
 from .lom import (
     _is_pdc_listener, _listeners_inside, _live_latency, _obj_key, _safe_str, _same, _sum_devices_latency,
 )
-from .params import _get_param_norm, _match_count, _param_map, _phase_fix_on, _set_param_norm
+from .params import _get_param_norm, _match_count, _param_map, _set_param_norm
 from .spots import SPOT_SETTLE_TICKS
 from .switches import _forget_long, _hidden
 
@@ -128,14 +128,11 @@ class Pinging(object):
                 # Only a ping that finds nothing takes this long. Incl. the 50 ms wake-up before it
                 ping_sec = float(seg_lom + MAX_LONG_UNREPORTED + 4 * 4096) / sr + 0.5
                 wait_ticks = max(6, min(45, int(math.ceil(ping_sec / TICK_S))))
-                # Phase Fix needs two pings that agree (a phaser or chorus never gives the same phase twice)
-                fix = _phase_fix_on(seg_cls["end"])
-                ping_steps += [(seg_cls["end"], wait_ticks, None, None)] * (2 if fix else 1)
-                if not fix:  # Phase Fix fits one setting: the one at the playhead, which the user chose
-                    first, last = [next(i for i, d in enumerate(seg_devs) if _same(d, x))
-                                   for x in (seg_cls["start"], seg_cls["end"])]
-                    spot_targets.append((label, seg_cls["end"], self._spot_where(entry), seg_devs, first + 1, last,
-                                         path, racks))
+                ping_steps.append((seg_cls["end"], wait_ticks, None, None))
+                first, last = [next(i for i, d in enumerate(seg_devs) if _same(d, x))
+                               for x in (seg_cls["start"], seg_cls["end"])]
+                spot_targets.append((label, seg_cls["end"], self._spot_where(entry), seg_devs, first + 1, last,
+                                     path, racks))
 
         if not ping_steps and only_track is not None:
             res = self._cmd_scan(mode=mode, bypass=bypass)

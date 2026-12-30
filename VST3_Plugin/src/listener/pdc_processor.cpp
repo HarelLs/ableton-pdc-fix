@@ -97,9 +97,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setupProcessing(Steinberg::Vst:
     longPing_.reset();
     longDone_ = false;
     if (pingCorr_) pingCorr_->reset(0);
-    phaseConv_.allocate(std::max<int>(newSetup.maxSamplesPerBlock, 1024));
     switchLine_.prepare(std::max<int>(newSetup.maxSamplesPerBlock, 1024));
-    phaseWasOn_ = false;
     // Non-RT context: eagerly allocate when the restored state already needs a delay.
     const bool mayDelay = role_.load(std::memory_order_relaxed) != static_cast<int>(Role::Start) &&
                           (directDelay_.load(std::memory_order_relaxed) > 0 ||
@@ -123,7 +121,6 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setProcessing(Steinberg::TBool 
     expectedNextContTime_ = 0;
     delayLine_.reset();
     lastDelayApplied_ = -1;
-    phaseWasOn_ = false;
     return Steinberg::kResultOk;
 }
 
@@ -163,8 +160,6 @@ void PdcFixerProcessor::unregisterRoleLocked() {
             sl.pingInFlight.store(false, std::memory_order_relaxed);
             sl.activeLatency.store(0, std::memory_order_relaxed);
             sl.unreportedLat.store(0, std::memory_order_relaxed);
-            sl.phaseState.store(0, std::memory_order_relaxed);
-            sl.phaseDelay.store(0, std::memory_order_relaxed);
             sl.inRack.store(false, std::memory_order_relaxed);
         }
     } else if (registeredRole_ == static_cast<int>(Role::Start) && registeredChannel_ >= 1) {
@@ -300,43 +295,6 @@ void PdcFixerProcessor::holdBack(const float* inL, const float* inR, int n, int 
     srcR = switchLine_.outR();
 }
 
-// Audio thread, right after a ping: turn the measured phase into the correction filter.
-void PdcFixerProcessor::updatePhaseFir(const PingCorrelator::Result& corr, double sr) {
-    if (corr.dispersion < 3) {  // the same latency at every frequency: nothing to correct
-        clearPhaseFir();
-        lastDesign_.taps = 1;  // = "no correction", for the next ping to compare with
-        lastDesign_.pre = 0;
-        lastDesign_.h[0] = 1.0f;
-        lastDesign_.sampleRate = sr;
-        return;
-    }
-    if (!pingCorr_->designPhaseFir(corr, sr, newDesign_)) {
-        clearPhaseFir();
-        phaseFail_ = PhaseState::Unusable;
-        return;
-    }
-    // A filter measured once can't show whether the chain holds still. The Remote Script pings a track with Phase
-    // Fix on twice in a row, so a changed setting settles while a phaser or chorus keeps disagreeing with itself.
-    constexpr float kSameFilter = 0.98f;
-    const bool moving = phaseFix_.load(std::memory_order_relaxed) != 0 && lastDesign_.valid() && std::fabs(lastDesign_.sampleRate - newDesign_.sampleRate) < 1.0 &&
-                        pingCorr_->phaseAgreement(lastDesign_, newDesign_) < kSameFilter;
-    lastDesign_ = newDesign_;
-    phaseFir_ = newDesign_;
-    phaseFail_ = PhaseState::None;
-    if (moving) {
-        phaseFir_.taps = 0;
-        phaseFail_ = PhaseState::Moving;
-    }
-    phasePublishPending_ = true;
-}
-
-void PdcFixerProcessor::clearPhaseFir() {
-    phaseFir_.taps = 0;
-    lastDesign_.taps = 0;
-    phaseFail_ = PhaseState::None;
-    phasePublishPending_ = true;
-}
-
 void PdcFixerProcessor::processDelayed(const float* inL, const float* inR, float* outL, float* outR,
                                        int n, int delay) {
     if (delay != lastDelayApplied_) {
@@ -440,9 +398,6 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                 case kParamProbeKey:
                     probeKey_.store(std::clamp(static_cast<int>(std::llround(val * kMaxListenerId)), 0, kMaxListenerId),
                                     std::memory_order_relaxed);
-                    break;
-                case kParamPhaseFix:
-                    phaseFix_.store((val >= 0.5) ? 1 : 0, std::memory_order_relaxed);
                     break;
                 case kParamSwitchDelay:
                     switchDelay_.store(std::clamp(static_cast<int>(std::llround(val * kMaxLongUnreported)), 0,
@@ -717,33 +672,17 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
                 if (corr.matchedProbe) {
                     matchCount_ = matchCount_ >= kMaxMatchCount ? 1 : matchCount_ + 1;
                     slot.pingConfidence.store(corr.confidence, std::memory_order_relaxed);
-                    slot.pingDispersion.store(corr.dispersion, std::memory_order_relaxed);
-                    slot.pingVarBands.store(corr.varBandMask, std::memory_order_relaxed);
-                    slot.pingVarLoHz.store(corr.varLoHz, std::memory_order_relaxed);
-                    slot.pingVarHiHz.store(corr.varHiHz, std::memory_order_relaxed);
-                    // Always compensate the measured bulk lag even when frequency-dependent dispersion is
-                    // present (VAR): the UI flags the lagging frequency range without leaving bulk PDC unfixed.
                     slot.measuredLatency.store(corr.lagSamples, std::memory_order_relaxed);
-                    updatePhaseFir(corr, sr);
                     slot.manualAtPing.store(manualLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
                     slot.preAtPing.store(preLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
                 } else if (pingArmAt_ >= 0 && !longDone_) {
                     // Fallback to impulse arrival picker (e.g. synthetic 1-sample spike)
                     slot.measuredLatency.store(pingPick_.pick(), std::memory_order_relaxed);
-                    clearPhaseFir();
                     slot.manualAtPing.store(manualLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
                     slot.preAtPing.store(preLatency_.load(std::memory_order_relaxed), std::memory_order_relaxed);
                     slot.pingConfidence.store(80, std::memory_order_relaxed);
-                    slot.pingDispersion.store(0, std::memory_order_relaxed);
-                    slot.pingVarBands.store(0, std::memory_order_relaxed);
-                    slot.pingVarLoHz.store(0, std::memory_order_relaxed);
-                    slot.pingVarHiHz.store(0, std::memory_order_relaxed);
                 } else {
                     slot.pingConfidence.store(0, std::memory_order_relaxed);
-                    slot.pingDispersion.store(0, std::memory_order_relaxed);
-                    slot.pingVarBands.store(0, std::memory_order_relaxed);
-                    slot.pingVarLoHz.store(0, std::memory_order_relaxed);
-                    slot.pingVarHiHz.store(0, std::memory_order_relaxed);
                 }
                 ownMeasured_.store(slot.measuredLatency.load(std::memory_order_relaxed), std::memory_order_relaxed);
                 ownManualAtPing_.store(slot.manualAtPing.load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -826,24 +765,9 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         const int activeLat = (pingTotal > 0 || (pingTotal == 0 && manualLat == 0)) ? pingTotal : manualLat;
         slot.activeLatency.store(activeLat, std::memory_order_relaxed);
 
-        // Phase alignment: a filter only fits the chain and sample rate it was measured on. Its delay counts as
-        // chain latency everywhere: reported to Live, published to the Remote Script, used by the null residual.
-        if (phasePublishPending_) {
-            phasePublishPending_ = !phaseStore_.tryPublish(phaseFir_);
-        } else if (phaseStore_.generation() != phaseGen_) {
-            phaseStore_.tryRead(phaseFir_, phaseGen_);  // our own ping's, or one restored with the set
-        }
-        const bool phaseUsable = pingTotal >= 0 && phaseFir_.valid() && std::fabs(phaseFir_.sampleRate - sr) < 1.0 &&
-                                 n <= phaseConv_.maxBlock();
-        const bool phaseOn = phaseUsable && phaseFix_.load(std::memory_order_relaxed) != 0;
-        const int phaseDelay = phaseOn ? phaseFir_.pre : 0;
-        slot.phaseState.store(static_cast<int>(phaseOn ? PhaseState::Active
-                                                       : (phaseUsable ? PhaseState::Available : phaseFail_)),
-                              std::memory_order_relaxed);
-        slot.phaseDelay.store(phaseUsable ? phaseFir_.pre : 0, std::memory_order_relaxed);
         // One that isn't used is published all the same: the Remote Script asks the user what it is (LONG).
         const bool unconfirmed = slot.hasStart() && measured >= 0 && pingFresh && !pingPlausible;
-        const int publishedLat = std::min(kMaxManualLatency, unconfirmed ? measured + preLat : activeLat + phaseDelay);
+        const int publishedLat = std::min(kMaxManualLatency, unconfirmed ? measured + preLat : activeLat);
 
         publishResult(data, publishedLat);
 
@@ -854,34 +778,16 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
 
         const bool pinging = inFlight || hub.isAnyPingInFlight();
         const bool ringing = tailGate_.process(inL, inR, n, sr, pinging || probeRoundsSeen_ > 0, isPlaying);
-        if (phaseOn != phaseWasOn_) {
-            // The audio jumps in time: restart the pad too, or the step would come out of it (its delay) later
-            delayLine_.reset();
-            fadeGain_ = 0.0f;
-        }
-        if (phaseOn && !pinging && probeRoundsSeen_ == 0) {
-            const bool gap = !phaseWasOn_ || lastPhaseBlock_ + 1 != procBlock_ || contGap;
-            const bool started = isPlaying && !wasPlaying_;
-            if (gap || started) {
-                phaseConv_.reset(!started);
-                unrepFilled_ = 0;
-            }
-            lastPhaseBlock_ = procBlock_;
-            phaseConv_.process(phaseFir_, inL, inR, n);
-            srcL = phaseConv_.outL();
-            srcR = phaseConv_.outR();
-        }
-        phaseWasOn_ = phaseOn;
-        const int heldAhead = phaseOn ? 0 : std::min(heldAhead_.load(std::memory_order_relaxed), unreportedLat);
+        const int heldAhead = std::min(heldAhead_.load(std::memory_order_relaxed), unreportedLat);
         // An effect whose hidden latency was measured is switched off: hold the track back by what is missing, so
-        // it stays where the reported (longest) latency puts it. Never more than that; Phase Fix fits one state only.
-        if (unreportedLat > 0 && !phaseOn && !pinging && probeRoundsSeen_ == 0 && n <= switchLine_.maxBlock()) {
+        // it stays where the reported (longest) latency puts it.
+        if (unreportedLat > 0 && !pinging && probeRoundsSeen_ == 0 && n <= switchLine_.maxBlock()) {
             holdBack(inL, inR, n, unreportedLat - heldAhead, contGap || (isPlaying && !wasPlaying_), srcL, srcR);
         }
-        // Without the fix this track would arrive unreportedLat late, plus the time the correction takes
+        // Without the fix this track would arrive unreportedLat late
         // (what a Sync Point holds back would have come early instead, so that much is no lag)
-        const int nullLag = unreportedLat + phaseDelay - heldAhead;
-        const int nullWarmup = phaseOn ? std::max({nullLag, phaseFir_.taps, phaseFir_.pre + PhaseConvolver::kFadeLen}) : nullLag;
+        const int nullLag = unreportedLat - heldAhead;
+        const int nullWarmup = nullLag;
 
         // Same-pass live Null bus: keep the small input history warm whenever unreportedLat > 0, and
         // while Master's NULL button or its DIFF panel is engaged emit (out(t) - in(t - nullLag)) * mixGain into the
@@ -893,7 +799,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         const bool longHist = nullWarmup >= static_cast<int>(kUnrepHistSize);
         float* hist = longHist ? longHist_.data() : (unrepHist_.empty() ? nullptr : unrepHist_.data());
         const uint32_t histSize = longHist ? static_cast<uint32_t>(StereoDelayLine::kCapacity) : kUnrepHistSize;
-        if (!insideRack && (unreportedLat > 0 || phaseOn) && hist != nullptr && probeRoundsSeen_ == 0 && !ringing) {
+        if (!insideRack && unreportedLat > 0 && hist != nullptr && probeRoundsSeen_ == 0 && !ringing) {
             if (lastHistBlock_ + 1 != procBlock_ || hist != histInUse_) unrepFilled_ = 0;  // a block skipped the history
             histInUse_ = hist;
             lastHistBlock_ = procBlock_;
@@ -987,7 +893,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
 
         delayToApply = align;
         if (barWrap) {
-            delayToApply += computeClosestBarDelay(activeLat + phaseDelay + align, bpm, sr, timeSigNum, timeSigDen,
+            delayToApply += computeClosestBarDelay(activeLat + align, bpm, sr, timeSigNum, timeSigDen,
                                                    kMaxDelaySamples - align);
         }
         delayToApply = std::clamp(delayToApply, 0, kMaxDelaySamples);
@@ -996,7 +902,7 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
             delayToApply = 0;
         }
         // The unreported part isn't buffered here, so the delay line's capacity doesn't limit it
-        pdcToReport = std::max(0, delayToApply + unreportedLat + phaseDelay);
+        pdcToReport = std::max(0, delayToApply + unreportedLat);
         // Do not output audio while ANY channel is pinging/calibrating, nor what that leaves ringing in the chain
         muteOutput = pinging || ringing;
     }
@@ -1080,19 +986,11 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::getState(Steinberg::IBStream* s
     s.writeInt32(listenerId_.load(std::memory_order_relaxed));
     s.writeInt32(probeKey_.load(std::memory_order_relaxed));
     s.writeInt32(longLatency_.load(std::memory_order_relaxed));
-    // The correction filter goes with the ping it came from, so a reopened set plays aligned without a new ping
-    const bool phaseFix = phaseFix_.load(std::memory_order_relaxed) != 0;
-    s.writeInt32(phaseFix ? 1 : 0);
-    auto fir = std::make_unique<PhaseFir>();
-    uint32_t gen = 0;
-    if (phaseFix && measured >= 0) {
-        while (!phaseStore_.tryRead(*fir, gen)) std::this_thread::yield();
-    }
-    const int taps = fir->valid() ? fir->taps : 0;
-    s.writeInt32(taps);
-    s.writeInt32(fir->pre);
-    s.writeDouble(fir->sampleRate);
-    for (int i = 0; i < taps; ++i) s.writeFloat(fir->h[static_cast<size_t>(i)]);
+    // Legacy v6 Phase Fix fields kept as zeros for stream compatibility with sets saved by v0.4.2-v0.4.4.
+    s.writeInt32(0);
+    s.writeInt32(0);
+    s.writeInt32(0);
+    s.writeDouble(0.0);
     return Steinberg::kResultOk;
 }
 
@@ -1146,27 +1044,20 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::setState(Steinberg::IBStream* s
 
     Steinberg::int32 longLat = 0;
     if (ver >= 7 && !s.readInt32(longLat)) longLat = 0;
-    auto fir = std::make_unique<PhaseFir>();
-    Steinberg::int32 phaseFix = 0;
-    if (ver >= 6 && s.readInt32(phaseFix)) {
-        Steinberg::int32 taps = 0, pre = 0;
+    if (ver >= 6) {
+        // Skip legacy v6 Phase Fix fields from sets saved by v0.4.2-v0.4.4.
+        Steinberg::int32 legacyPhaseFix = 0, taps = 0, pre = 0;
         double rate = 0.0;
-        bool ok = s.readInt32(taps) && s.readInt32(pre) && s.readDouble(rate) && std::isfinite(rate) && taps > 0 &&
-                  taps <= PhaseFir::kMaxTaps;
-        for (int i = 0; ok && i < taps; ++i) {
-            float v = 0.0f;
-            ok = s.readFloat(v) && std::isfinite(v) && std::fabs(v) <= 4.0f;
-            fir->h[static_cast<size_t>(i)] = v;
+        if (s.readInt32(legacyPhaseFix) && s.readInt32(taps) && s.readInt32(pre) && s.readDouble(rate) && taps > 0 &&
+            taps <= 4096) {
+            for (int i = 0; i < taps; ++i) {
+                float v = 0.0f;
+                if (!s.readFloat(v)) break;
+            }
         }
-        fir->taps = ok ? taps : 0;
-        fir->pre = pre;
-        fir->sampleRate = rate;
-        if (!fir->valid()) fir->taps = 0;
     }
     longLatency_.store(std::clamp<int>(longLat, 0, kMaxLongUnreported), std::memory_order_relaxed);
     if (longLat > 0) longHist_.requestAllocation();
-    phaseFix_.store(phaseFix ? 1 : 0, std::memory_order_relaxed);
-    while (!phaseStore_.tryPublish(*fir)) std::this_thread::yield();
 
     // A restored ping is only valid for the latency it was measured against
     const bool keep = meas >= 0 && position_.load(std::memory_order_relaxed) == static_cast<int>(Position::ChainEnd);

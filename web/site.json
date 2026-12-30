@@ -70,7 +70,7 @@
     ],
     [
       "Track list",
-      "Click a track to jump to it in Live. Click Latency to switch between samples and ms. PING: measured. LOM: reported by Live. VAR: some frequencies are later than others; click it to align them all (Phase Fix). FIX: all frequencies aligned, click to undo. LONG: more than 2048 samples late; click if it is real latency. ~: partial approximation (hidden latency in a rack, group FX or non-linear send). OLD: run Auto Add to update."
+      "Click a track to jump to it in Live. Click Latency to switch between samples and ms. PING: measured. LOM: reported by Live. LONG: more than 2048 samples late; click if it is real latency. ~: partial approximation (hidden latency in a rack, group FX or non-linear send). OLD: run Auto Add to update."
     ],
     [
       "ORIG / FIXED / DIFF & METERING MODE",
@@ -148,5 +148,5 @@
     ]
   },
   "note": "You need two plug-ins, and one file gives you both: PDCFixer.vst3 (or the Audio Unit, PDCFixer.component) holds PDCFixer Control, which goes on the Master track, and PDCFixer Listener, which Auto Add puts on your other tracks. You also need the PDCFixer Remote Script folder, or the buttons do nothing.",
-  "privacy": "Runs only on your computer. No internet needed to run, and nothing is collected or sent to anyone. It reads your saved set (never changes it) for some of the fixes; untick READ .ALS to switch that off. It only writes small working files on your computer."
+  "privacy": "Runs only on your computer. No internet needed to run, and nothing is collected or sent to anyone. It never opens your saved set unless you tick READ .ALS (read-only, never changes it). It only writes small working files on your computer."
 }

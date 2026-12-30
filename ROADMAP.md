@@ -14,7 +14,7 @@ In the order they should be done. Details are under the same name below.
 | **R-2** | Try the Windows build and the Audio Unit inside Live | Live on Windows; Live with the Audio Unit |
 | **R-4** | Check the disk image on a second Mac | Another Mac |
 | **R-1**, **R-5** | Publish the first release; create the plugins page repository and its key | The owner |
-| **V-4** | Listen to the correction for switched effects inside Live once more; `Phase Fix` on automated filters | Live, then code |
+| **V-4** | Listen to the correction for switched effects inside Live once more | Live |
 | **P2-1** | Try `LONG` (hidden latency above 2048 samples) with a real slow plug-in | Live |
 | **P1-1** | Do freeze, flatten and export use the same timing as playback? | Live, then maybe code |
 | **P1-3** | Track Delay is read from the saved set for `NULL`: does it also move what a sidechain hears? Do groups wait only for their own tracks? | Live |
@@ -34,7 +34,7 @@ In the order they should be done. Details are under the same name below.
 | Pan, split-stereo pan, crossfader A/B, group fader and pan in NULL | Fixed | |
 | Fader / mute / pan moves while running | Fixed | Live listeners, about 35 ms |
 | Latency churn (host restarts plug-in on each change) | Fixed | Settle time, playback cooldown, 1-smp jitter guard |
-| Frequency-dependent latency (minimum-phase, oversampling) | Fixed (opt-in per track: `Phase Fix`) | `VAR` until clicked, then `FIX`; moving or heavily distorted chains keep the bulk fix (P1-4) |
+| Frequency-dependent latency (minimum-phase, oversampling) | Out of scope (pure bulk integer PDC only) | `PDCFixer` stays 100% bit-exact transparent; phase/dispersion alignment moved to a separate standalone project |
 | Send / return contribution in NULL | Linear sends fixed; non-linear flagged | P0-2 (wet-path tap open) |
 | Devices on a group bus in NULL | Approximate marker (`~`) + warning | P0-3 (group output null open) |
 | Host skips `process()` calls (suspended plug-ins) | Fixed (oracle test) | P0-5 |
@@ -63,8 +63,8 @@ another track where it was off. `PING ALL` therefore measures each on/off combin
 first Sync Point behind the effect, or of the Chain End,
 makes up the difference (`switches.py`). It measures filters and levels where automation leaves them most open
 (`spots.py`, looked up in the saved `.als` by `setfile.py`). Still open: third-party filters whose type can't be read and
-automation in Session clips are not searched, the correction follows a switch by up to 0.1 s, effects switched by hand
-need a new `PING ALL`, and `Phase Fix` on automated filters is only warned about.
+automation in Session clips are not searched, the correction follows a switch by up to 0.1 s, and effects switched by hand
+need a new `PING ALL`.
 
 **V-3 Analyzer edge cases — Fixed.** Frames copied across a sample-rate reset are dropped; only one
 `PDCFixer Control` owns the null timeline and the analyzer (`PdcHub::ownsMaster`). Sync switches are matched by parameter
@@ -106,16 +106,11 @@ export.
 **P1-3 Track Delay, negative delay, External devices, Delay Compensation off (partial).** Live's `delay_compensation = False` and 0-latency `External Instrument` / `External Audio Effect` devices are now detected and warned about. Track Delay is not in the documented Live Object Model (Track and MixerDevice pages, checked 2026-12-29), and `PING ALL` measures inside a track, before the mixer's delay. It is now read from the saved set
 (`routes.py`) and counted in the `NULL` timeline. Still open: whether Live's sidechains hear a track before or after its Track Delay.
 
-**P1-4 Frequency-dependent latency — Fixed (try it inside Live).** Minimum-phase filters and IIR oversamplers delay
-different frequencies by different amounts, so one integer cannot align every band
-([Pulp latency proof guide](https://www.generouscorp.com/pulp/guides/latency-proof.html)). Per-band delays were
-dropped: they notch the signal at every crossover. `Phase Fix` (click `VAR`) turns the phase the ping measured into one
-all-pass FIR instead (`PingCorrelator::designPhaseFir`, `phase_align.h`), verified in `test_core.cpp` and
-`test_ping_probe.cpp`. Limits: one filter for both channels (measured on L+R); steep phase below about 90 Hz is only
-followed as far as 1024 samples allow; chains whose two pings disagree are refused; a filter that is automated later is only warned about. Tried in Live 12.4.17
-(Rain Or Shine demo set) on 2026-12-29. A nearly closed filter (below about 60 Hz), or a closed one into a hard-working
-compressor, still falls back to the peak picker and can read its phase shift as latency; for filters that automation
-opens, `PING ALL` now finds the open spot by itself (V-4).
+**P1-4 Frequency-dependent phase — Moved out of scope (standalone project).** Minimum-phase filters, crossovers,
+and IIR oversamplers shift phase by frequency — a DSP filter property rather than an Ableton PDC bug. Linearizing
+a minimum-phase filter's phase necessarily adds time-domain pre-ringing, so `Phase Fix` was moved out of `PDCFixer`
+into its own local project to keep `PDCFixer` 100% bit-exact transparent (pure integer PDC only). `PingCorrelator`
+still strips minimum-phase filter phase when measuring so complex IIRs and FIRs report their exact integer latency.
 
 ## P2: limits and structure
 

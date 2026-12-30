@@ -49,23 +49,6 @@ def _device_class(dev):
     return _safe_str(getattr(dev, "class_name", "")).lower()
 
 
-def _automated_device(devs):
-    """Name of the first device (racks included) with a parameter that Live is automating, or None."""
-    for d in devs:
-        if _is_pdc_listener(d) or _is_pdc_master(d):
-            continue
-        try:
-            if any(int(getattr(p, "automation_state", 0) or 0) == 1 for p in list(getattr(d, "parameters", []) or [])):
-                return _dev_name(d)
-        except Exception:
-            pass
-        for ch in _rack_chains(d):
-            name = _automated_device(list(getattr(ch, "devices", []) or []))
-            if name:
-                return name
-    return None
-
-
 def _find_param(dev, *needles):
     try:
         for p in list(getattr(dev, "parameters", []) or []):

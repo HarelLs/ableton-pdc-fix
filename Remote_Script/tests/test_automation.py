@@ -403,11 +403,6 @@ class BestSpotTests(SurfaceCase):
         self.assertEqual((self.song.current_song_time, len(self.song.moves)), (here, n))
         self.assertFalse(surf._is_pinging)
 
-    def test_phase_fix_is_measured_at_the_playhead(self):
-        surf = self._setup(("Keys", self._filter(lambda t: 0.9 if t > 100 else 0.05)))
-        param(listeners(self.song.tracks[0])[-1], "Phase Fix").value = 1.0
-        self.assertEqual(self._run(surf), {"Keys": 10.0})
-
     # ---- spots looked up in the saved set ----
     def _saved(self, *chains, **kw):
         """Writes a set with these (devices xml, envelopes xml) tracks and points the song at it."""
@@ -427,6 +422,8 @@ class BestSpotTests(SurfaceCase):
             f.write(xml.encode("utf-8"))
         self.song.file_path = path
         self.song.return_tracks = []
+        if self._surf is not None and kw.get("enable_read", True):
+            self._surf._settings.set_read_set(True)
 
     @staticmethod
     def _env(target, *points, **kw):
@@ -491,8 +488,8 @@ class BestSpotTests(SurfaceCase):
 
     def test_read_als_off_steps_through_the_song_instead(self):
         surf = self._setup(("Keys", self._live_filter(self._line)))
-        self._saved((self.FILTER % "", self._env(11, *self.LINE)))
-        surf._settings.set_read_set(False)
+        self._saved((self.FILTER % "", self._env(11, *self.LINE)), enable_read=False)
+        self.assertFalse(surf._settings.read_set)
         with mock.patch.object(setfile.gzip, "open", side_effect=AssertionError("the set was opened")):
             at = self._run(surf)
         self.assertGreater(at["Keys"], 80)  # found all the same, by moving the playhead

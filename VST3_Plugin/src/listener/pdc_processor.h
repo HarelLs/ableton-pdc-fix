@@ -3,7 +3,6 @@
 #include "core/delay_line.h"
 #include "core/pdc_hub.h"
 #include "core/pdc_ids.h"
-#include "core/phase_align.h"
 #include "core/switch_delay.h"
 #include "core/ping_correlator.h"
 #include "core/sidechain_probe.h"
@@ -63,7 +62,6 @@ private:
     std::atomic<int> probeCode_{0};     // Chain End: bit r = send a burst in round r
     std::atomic<int> listenerId_{0};    // stable ID assigned by the Remote Script (persisted)
     std::atomic<int> probeKey_{0};      // Sync Point: Listener ID of its key track's Chain End (persisted)
-    std::atomic<int> phaseFix_{0};      // Chain End: align every frequency of a VAR track (persisted)
     std::atomic<int> switchDelay_{0};   // hidden latency missing while an effect is off (samples)
     std::atomic<int> longLatency_{0};   // Chain End: hidden latency above the normal limit the user allowed (persisted)
     std::atomic<int> heldAhead_{0};     // Chain End: what the Sync Points in front already make up for
@@ -126,25 +124,12 @@ private:
     int longDoneAt_ = 0;
     PingCorrelator::Result longResult_{};
     std::unique_ptr<PingCorrelator> pingCorr_;  // preallocated in initialize() (non-RT): zero-alloc GCC-PHAT
-    // Phase alignment (phase_align.h). phaseFir_ is the audio thread's copy of what phaseStore_ holds.
-    void updatePhaseFir(const PingCorrelator::Result& corr, double sr);
-    void clearPhaseFir();
-    PhaseFirStore phaseStore_;
-    uint32_t phaseGen_ = 0;
-    PhaseFir phaseFir_;
-    PhaseFir lastDesign_;               // the previous ping's filter: two pings must agree (see PhaseState::Moving)
-    PhaseFir newDesign_;
-    bool phasePublishPending_ = false;
-    PhaseState phaseFail_ = PhaseState::None;
-    PhaseConvolver phaseConv_;
     static_assert(SwitchDelay::kSize > kMaxPingUnreported);
-    static_assert(StereoDelayLine::kCapacity > static_cast<size_t>(kMaxLongUnreported) + PhaseFir::kMaxTaps);
+    static_assert(StereoDelayLine::kCapacity > static_cast<size_t>(kMaxLongUnreported));
     SwitchDelay switchLine_;
     uint64_t lastSwitchBlock_ = 0;
     int matchCount_ = 0;
     int lastPublishedMatch_ = -1;
-    bool phaseWasOn_ = false;
-    uint64_t lastPhaseBlock_ = 0;       // procBlock_ of the last block the convolver ran in
     int pingArmAt_ = -1;                // elapsed sample the current ping armed at, -1 = not armed
     SidechainProbe probe_;              // audio thread only
     TailGate tailGate_;                 // audio thread only: silent until what a measurement left behind has rung out

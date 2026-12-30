@@ -34,7 +34,7 @@ enum ParamIds : Steinberg::Vst::ParamID {
     kParamListenerId = 113,       // stable ID assigned by the Remote Script (persisted)
     kParamProbeKey = 114,         // Sync Point: Listener ID of the key track's Chain End (persisted)
     kParamListenerVersion = 115,  // running build's version code (pdc_version.h); Master Control compares it
-    kParamPhaseFix = 116,         // Chain End: 1 = align every frequency of a VAR track (phase_align.h; persisted)
+    // 116 was legacy kParamPhaseFix (removed; moved to standalone repo — keep ID reserved)
     kParamSwitchDelay = 117,      // samples of the hidden latency in front that are missing now (effect switched off)
     kParamMatchCount = 118,       // Chain End / Sync Point output: goes up with every ping that found a match (wraps)
     kParamHeldAhead = 119,        // Chain End: samples its track's Sync Points make up for now (their Switch Delays)
@@ -68,7 +68,7 @@ constexpr int kMaxProbeMask = 65535;    // one bit per round
 constexpr int kMaxListenerId = 65535;
 constexpr uint32_t kStateMagic = 0x50444346;       // 'PDCF'
 constexpr uint32_t kStateVersion = 7;              // v4: Position + Align Delay is an applied delay; v5: Listener ID + Probe Key;
-                                                   // v6: Phase Fix + its filter; v7: Long Latency
+                                                   // v6: legacy Phase Fix fields (ignored on load); v7: Long Latency
 constexpr uint32_t kMasterStateMagic = 0x50444D53; // 'PDMS'
 constexpr uint32_t kMasterStateVersion = 2;              // v2: Meter Mode (RMS / True Peak / LUFS)
 
