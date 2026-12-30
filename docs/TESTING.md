@@ -52,7 +52,6 @@ A fix comes with a test that fails without it. A test is only changed when the b
 | Bar wrap | Compares the wait for the next bar with values worked out by hand, in 4/4 and 3/4, for 1, 2 and 4 bars. A wait that doesn't fit the buffer has to be 0, never part of a bar |
 | Hub | Start and End on one channel find each other; copying or moving a track never erases another one's result; BYPASS keeps results |
 | Ping measurement | Runs the test signal through known chains: a plain delay, a linear-phase filter, heavy distortion with inverted polarity, all-pass and minimum-phase filters. The measured delay has to match the known one |
-| Phase Fix | Builds the filter for a chain with frequency-dependent delay. What is left against the dry signal has to be below -30 dB. Noise and moving chains have to be refused |
 | Sidechain probe | Two keys burst in coded rounds, and a simulated compressor listens to one of them. The answer has to spell the right key |
 | Switch Delay | A change of delay has to be a crossfade without a gap or click |
 

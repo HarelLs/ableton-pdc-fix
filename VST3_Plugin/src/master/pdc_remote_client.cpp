@@ -399,9 +399,6 @@ bool parseRowObject(const std::string& s, size_t& i, TrackLatencyRow& row) {
         } else if (key == "longOn") {
             bool b = false;
             if (parseBoolOrSkip(s, i, b)) row.longOn = b;
-        } else if (key == "phaseFix") {
-            bool b = false;
-            if (parseBoolOrSkip(s, i, b)) row.phaseFix = b;
         } else if (key == "sends") {
             skipWs(s, i);
             if (i < s.size() && s[i] == '[') {
@@ -586,14 +583,6 @@ void RemoteBridgeClient::requestSetBypass(int bypass, int mode) {
 void RemoteBridgeClient::requestSelectTrack(int64_t trackId) {
     std::ostringstream os;
     os << "{\"cmd\":\"select_track\",\"track_id\":" << trackId << "}";
-    enqueueCommand(os.str(), true);
-}
-
-void RemoteBridgeClient::requestPhaseFix(int64_t trackId, bool on, int mode, int bypass) {
-    setDesiredState(mode, bypass);
-    std::ostringstream os;
-    os << "{\"cmd\":\"set_phase_fix\",\"track_id\":" << trackId << ",\"on\":" << (on ? "true" : "false")
-       << ",\"mode\":" << mode << ",\"bypass\":" << bypass << "}";
     enqueueCommand(os.str(), true);
 }
 

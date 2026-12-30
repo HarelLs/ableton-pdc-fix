@@ -352,7 +352,7 @@ class RemoteScriptTests(SurfaceCase):
         self.assertIn("keep Live's timing", ping["status"])
         surf.pump()
 
-    def phase_song(self):
+    def long_song(self):
         song, kick, bass = kick_bass_song(lambda k: [
             MockDevice("Serum", dev_type=1),
             MockDevice("Compressor", class_name="CompressorDevice", sc_source=k),
@@ -361,66 +361,8 @@ class RemoteScriptTests(SurfaceCase):
         self.insert(with_start=True)
         return surf, song, kick, bass
 
-    def test_phase_fix_measures_its_track_twice_and_nothing_else(self):
-        surf, song, kick, _bass = self.phase_song()
-        end = listeners(kick)[-1]
-        pinged = []
-        orig = surf._run_next_ping_step
-
-        def step():
-            if surf._ping_devices and surf._ping_stage == 0:
-                pinged.append(surf._ping_devices[0][0])
-            orig()
-
-        surf._run_next_ping_step = step
-        surf._probe_begin = lambda: self.fail("measuring one track must not start the sidechain probe")
-        tid = layout._obj_key(kick)
-        res = self.rpc({"cmd": "set_phase_fix", "track_id": tid, "on": True, "mode": 0, "bypass": 0})
-        self.assertTrue(res["busy"])
-        self.assertEqual(pval(end, "Phase Fix"), 1.0)
-        self.assertFalse(self.rpc({"cmd": "set_phase_fix", "track_id": tid, "on": False})["ok"])  # still measuring
-        surf.pump()
-        self.assertEqual(pinged, [end, end])
-        rows = dict((r["name"].split("  ")[0], r) for r in self.scan()["rows"])
-        self.assertTrue(rows["Kick"]["phaseFix"])
-        self.assertNotIn("phaseFix", rows["Bass"])
-        # Off again: no new ping needed
-        self.assertTrue(self.rpc({"cmd": "set_phase_fix", "track_id": tid, "on": False})["ok"])
-        self.assertEqual(pval(end, "Phase Fix"), 0.0)
-        self.assertFalse(surf._is_pinging)
-
-    def test_phase_fix_is_not_for_the_main_and_warns_about_automation(self):
-        surf, song, kick, _bass = self.phase_song()
-        main_end = listeners(song.master_track)[-1]
-        res = self.rpc({"cmd": "set_phase_fix", "track_id": layout._obj_key(song.master_track), "on": True})
-        self.assertIn("Main", res["status"])
-        self.assertEqual(pval(main_end, "Phase Fix"), 0.0)
-        self.assertFalse(surf._is_pinging)
-        # one that is already on (older set) can be switched off
-        param(main_end, "Phase Fix").value = 1.0
-        self.assertTrue(self.rpc({"cmd": "set_phase_fix", "track_id": layout._obj_key(song.master_track), "on": False})["ok"])
-        self.assertEqual(pval(main_end, "Phase Fix"), 0.0)
-
-        cutoff = MockParam("Frequency", 0.0, 1.0, 0.5)
-        cutoff.automation_state = 1
-        tape = [d for d in kick.devices if d.name == "Tape"][0]
-        tape.parameters = list(tape.parameters) + [cutoff]
-        self.assertFalse(any("automated" in w for w in self.scan()["warnings"]))
-        param(listeners(kick)[-1], "Phase Fix").value = 1.0
-        self.assertTrue(any("'Tape' is automated" in w for w in self.scan()["warnings"]))
-
-    def test_phase_fix_delay_counts_as_track_latency(self):
-        _surf, _song, kick, bass = self.phase_song()
-        end = listeners(kick)[-1]
-        # hidden 2000 smp + 900 smp the phase filter adds: over the ping limit alone, fine with Phase Fix on
-        param(end, "Measured Latency").value = (100.0 + 2900.0) / constants.MAX_MANUAL_LAT
-        self.assertTrue(any("not used" in w for w in self.scan()["warnings"]))
-        param(end, "Phase Fix").value = 1.0
-        self.assertFalse(any("not used" in w for w in self.scan()["warnings"]))
-        self.assertEqual(psamples(by_pos(bass, 1.0)[0], "Align Delay"), 3000)
-
     def test_long_hidden_latency_counts_once_confirmed(self):
-        surf, _song, kick, bass = self.phase_song()
+        surf, _song, kick, bass = self.long_song()
         tid, end, sync = layout._obj_key(kick), listeners(kick)[-1], by_pos(bass, 1.0)[0]
         measured = param(end, "Measured Latency")
         measured.value = 6100.0 / constants.MAX_MANUAL_LAT  # 100 reported, 6000 hidden
@@ -449,7 +391,7 @@ class RemoteScriptTests(SurfaceCase):
 
     def test_confirmed_long_latency_is_forgotten_when_it_is_gone(self):
         for arrives, left in ((True, 0), (False, 6000)):  # a ping that finds nothing says nothing about it
-            surf, _song, kick, _bass = self.phase_song()
+            surf, _song, kick, _bass = self.long_song()
             end = listeners(kick)[-1]
             allowed = param(end, "Long Latency")
             allowed.value = 6000.0 / constants.MAX_LONG_UNREPORTED
@@ -467,27 +409,13 @@ class RemoteScriptTests(SurfaceCase):
             surf.disconnect()
 
     def test_long_latency_needs_a_listener_that_has_it(self):
-        _surf, _song, kick, _bass = self.phase_song()
+        _surf, _song, kick, _bass = self.long_song()
         end = listeners(kick)[-1]
-        param(end, "Phase Fix").value = 1.0
         end.parameters = [p for p in end.parameters if p.name != "Long Latency"]  # set saved before v0.4.4
-        param(end, "Measured Latency").value = 2900.0 / constants.MAX_MANUAL_LAT
-        # (over 2048 only because of what Phase Fix adds: that is no LONG)
-        self.assertNotIn("long", next(r for r in self.scan()["rows"] if r["trackId"] == layout._obj_key(kick)))
         res = self.rpc({"cmd": "set_long_latency", "track_id": layout._obj_key(kick), "samples": 6000})
         self.assertIn("AUTO ADD LISTENERS", res["status"])
         self.insert()
         self.assertNotIn(end, kick.devices)
-
-    def test_phase_fix_needs_a_listener_that_has_it(self):
-        _surf, _song, kick, _bass = self.phase_song()
-        end = listeners(kick)[-1]
-        end.parameters = [p for p in end.parameters if p.name != "Phase Fix"]  # set saved before v0.4.2
-        res = self.rpc({"cmd": "set_phase_fix", "track_id": layout._obj_key(kick), "on": True})
-        self.assertIn("AUTO ADD LISTENERS", res["status"])
-        self.insert()
-        self.assertNotIn(end, kick.devices)
-        self.assertEqual(pval(by_pos(kick, 0.0)[0], "Phase Fix"), 0.0)
 
     def test_instrument_rack_with_reverb_before_start_is_still_pinged(self):
         rack = MockDevice("Drum Rack", dev_type=1, class_name="DrumGroupDevice", latency=131, chains=[

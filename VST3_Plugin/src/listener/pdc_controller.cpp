@@ -88,11 +88,6 @@ Steinberg::tresult PLUGIN_API PdcFixerController::initialize(Steinberg::FUnknown
     parameters.addParameter(new Steinberg::Vst::RangeParameter(
         STR16("Listener Version"), kParamListenerVersion, STR16(""), 0.0, static_cast<double>(kMaxVersionCode),
         static_cast<double>(kVersionCode), kMaxVersionCode));
-    // Not "Phase Align": Remote Scripts up to v0.4.1 take any name containing "align" for Align Delay.
-    auto* phaseParam = new Steinberg::Vst::StringListParameter(STR16("Phase Fix"), kParamPhaseFix);
-    phaseParam->appendString(STR16("Off"));
-    phaseParam->appendString(STR16("On"));
-    parameters.addParameter(phaseParam);
     // Neither is saved with the set: the Remote Script sets the first again, the second is an output.
     // (Names without "ping", "align", "manual" or "measured": the script matches those by substring.)
     parameters.addParameter(new Steinberg::Vst::RangeParameter(
@@ -246,9 +241,10 @@ Steinberg::tresult PLUGIN_API PdcFixerController::setComponentState(Steinberg::I
     Steinberg::int32 longLat = 0;
     if (ver >= 7) (void)s.readInt32(longLat);
     setParamNormalized(kParamLongLatency, static_cast<double>(std::clamp<int>(longLat, 0, kMaxLongUnreported)) / kMaxLongUnreported);
-    Steinberg::int32 phaseFix = 0;
-    if (ver >= 6) (void)s.readInt32(phaseFix);
-    setParamNormalized(kParamPhaseFix, phaseFix ? 1.0 : 0.0);
+    if (ver >= 6) {
+        Steinberg::int32 legacyPhaseFix = 0;
+        (void)s.readInt32(legacyPhaseFix);
+    }
     // never the version a set was saved with: always this build
     setParamNormalized(kParamListenerVersion, static_cast<double>(kVersionCode) / kMaxVersionCode);
     return Steinberg::kResultOk;

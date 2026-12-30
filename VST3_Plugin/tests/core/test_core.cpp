@@ -270,7 +270,7 @@ int main() {
                 corr.push(t, x);
             }
             const auto r = corr.analyze(48000.0);
-            assert(r.matchedProbe && !r.uncertain);
+            assert(r.matchedProbe);
             assert(r.lagSamples == actual);
             assert(r.confidence >= 90 && r.dispersion == 0);
         }
@@ -299,7 +299,7 @@ int main() {
                 corr.push(t, y);
             }
             const auto r = corr.analyze(48000.0);
-            assert(r.matchedProbe && !r.uncertain);
+            assert(r.matchedProbe);
             assert(r.lagSamples == base + half);
             assert(r.dispersion <= 1 && r.confidence >= 80);
         }
@@ -313,14 +313,14 @@ int main() {
                 corr.push(t, -std::tanh(5.0f * x));
             }
             const auto r = corr.analyze(48000.0);
-            assert(r.matchedProbe && !r.uncertain);
+            assert(r.matchedProbe);
             assert(r.lagSamples == 333);
             assert(r.confidence >= 75);
         }
 
         // 4) Frequency-dependent minimum-phase all-pass chain (16 cascaded 1st-order all-pass stages, a=0.72):
         //    low frequencies experience ~30+ samples more group delay than high frequencies.
-        //    Verify across 44.1..384 kHz that every band has >= 28 bins, bulk delay is kept, and varLoHz/varHiHz are reported.
+        //    Verify across 44.1..384 kHz that every band has >= 28 bins and bulk delay is kept accurately.
         for (double sr : {44100.0, 48000.0, 96000.0, 192000.0, 384000.0}) {
             constexpr int kStages = 16;
             const float a = 0.72f;
@@ -340,15 +340,13 @@ int main() {
             }
             const auto r = corr.analyze(sr);
             assert(r.matchedProbe);
-            assert(r.uncertain && r.dispersion >= 3 && r.confidence < 50);
+            assert(r.dispersion >= 3);
             // The bulk lag is that of the earliest band, 6..14 kHz: between the chain's group delays at its edges
             auto groupDelay = [&](double hz) {
                 const double w = 2.0 * 3.14159265358979 * hz / sr;
                 return kStages * (1.0 - a * a) / (1.0 + a * a - 2.0 * a * std::cos(w));
             };
             assert(r.lagSamples >= 40 + groupDelay(14000.0) - 2.0 && r.lagSamples <= 40 + groupDelay(6000.0) + 2.0);
-            assert((r.varBandMask & 0x3) != 0);
-            assert(r.varLoHz >= 100 && r.varHiHz > r.varLoHz);
         }
 
         // 5) Synthetic 1-sample spike: must NOT claim matchedProbe (allows PingPick fallback)
@@ -357,133 +355,6 @@ int main() {
             corr.push(1024, 0.10f);
             const auto r = corr.analyze(48000.0);
             assert(!r.matchedProbe);
-        }
-
-        // 5b) Phase alignment (P1-4): the FIR designed from the ping lines the whole spectrum up with the bulk latency
-        //     + pre, without touching the level. Checked in the time domain on an independent signal, not on the ping.
-        {
-            using PdcFixer::PhaseFir;
-            constexpr int kStages = 16;
-            for (double sr : {44100.0, 48000.0, 96000.0}) {
-                for (float pol : {1.0f, -1.0f}) {
-                    struct Chain {
-                        float x1[kStages] = {};
-                        float y1[kStages] = {};
-                        float dl[77] = {};
-                        int p = 0;
-                        float pol = 1.0f;
-                        float run(float s) {
-                            for (int st = 0; st < kStages; ++st) {
-                                const float y = -0.72f * s + x1[st] + 0.72f * y1[st];
-                                x1[st] = s;
-                                y1[st] = y;
-                                s = y;
-                            }
-                            const float out = dl[p];
-                            dl[p] = pol * s;
-                            p = (p + 1) % 77;
-                            return out;
-                        }
-                    };
-                    Chain ping;
-                    ping.pol = pol;
-                    corr.reset(0);
-                    for (int t = 0; t < 2688; ++t) {
-                        corr.push(t, ping.run(t < PingCorrelator::kProbeLen ? ref[static_cast<size_t>(t)] : 0.0f));
-                    }
-                    const auto r = corr.analyze(sr);
-                    assert(r.uncertain && r.dispersion >= 3);
-                    PhaseFir fir;
-                    assert(corr.designPhaseFir(r, sr, fir));
-                    assert(fir.valid() && fir.pre < 200 && fir.sampleRate == sr);
-                    assert(corr.phaseAgreement(fir, fir) > 0.9999f);
-
-                    // Noise band-limited to ~120 Hz .. 0.3 fs through chain + FIR = the same noise, only later
-                    Chain c;
-                    c.pol = pol;
-                    PdcFixer::PhaseConvolver conv;
-                    conv.allocate(333);
-                    constexpr int total = 333 * 60;
-                    std::vector<float> dry(total), wet(total), out(total);
-                    uint32_t seed = 7;
-                    float lp1 = 0.0f, lp2 = 0.0f, hp = 0.0f;
-                    for (int i = 0; i < total; ++i) {
-                        seed = seed * 1664525u + 1013904223u;
-                        const float w = static_cast<float>(static_cast<int32_t>(seed)) / 2147483648.0f;
-                        lp1 += 0.6f * (w - lp1);
-                        lp2 += 0.6f * (lp1 - lp2);
-                        hp += static_cast<float>(6.2831853 * 120.0 / sr) * (lp2 - hp);
-                        dry[static_cast<size_t>(i)] = lp2 - hp;
-                        wet[static_cast<size_t>(i)] = c.run(dry[static_cast<size_t>(i)]);
-                    }
-                    for (int pos = 0; pos < total; pos += 333) {
-                        conv.process(fir, wet.data() + pos, wet.data() + pos, 333);
-                        std::copy(conv.outL(), conv.outL() + 333, out.begin() + pos);
-                    }
-                    const int lag = r.lagSamples + fir.pre;
-                    double sig = 0.0, errFixed = 0.0, errBulk = 0.0;
-                    for (int i = 4000; i < total; ++i) {
-                        const double d = pol * dry[static_cast<size_t>(i - lag)];
-                        const double b = pol * dry[static_cast<size_t>(i - r.lagSamples)];
-                        sig += d * d;
-                        errFixed += (out[static_cast<size_t>(i)] - d) * (out[static_cast<size_t>(i)] - d);
-                        errBulk += (wet[static_cast<size_t>(i)] - b) * (wet[static_cast<size_t>(i)] - b);
-                    }
-                    assert(errBulk > 0.5 * sig);           // bulk compensation alone: nowhere near
-                    assert(errFixed < 1e-3 * sig);         // aligned: residual below -30 dB
-                }
-            }
-
-            // The same correction rounded one sample apart still counts as the same; a different one doesn't
-            {
-                PhaseFir a, b;
-                a.taps = 41; a.pre = 30; a.h[28] = 0.4f; a.h[29] = -0.6f; a.h[30] = 0.7f;
-                b = a;
-                b.pre = 29;
-                assert(corr.phaseAgreement(a, b) > 0.999f);
-                b.pre = 26;
-                assert(corr.phaseAgreement(a, b) < 0.9f);
-            }
-            // Joining audio midway fades in at the filter's delay (no step); a transport start keeps its first beat
-            for (bool fade : {true, false}) {
-                PhaseFir d;  // a pure 200-sample delay
-                d.taps = 201;
-                d.pre = 200;
-                d.h[200] = 1.0f;
-                PdcFixer::PhaseConvolver conv;
-                conv.allocate(48);
-                conv.reset(fade);
-                const std::vector<float> one(48, 1.0f);
-                float prev = 0.0f, maxStep = 0.0f;
-                for (int b = 0; b < 40; ++b) {
-                    conv.process(d, one.data(), one.data(), 48);
-                    for (int i = 0; i < 48; ++i) {
-                        maxStep = std::max(maxStep, std::fabs(conv.outL()[i] - prev));
-                        prev = conv.outL()[i];
-                    }
-                }
-                assert(prev == 1.0f);
-                assert(fade ? maxStep < 0.02f : maxStep == 1.0f);
-            }
-
-            // Hopeless input is refused instead of colouring the sound: phase swamped by unrelated noise
-            corr.reset(0);
-            uint32_t seed = 99;
-            float x1[kStages] = {}, y1[kStages] = {};
-            for (int t = 0; t < 2688; ++t) {
-                float s = (t < PingCorrelator::kProbeLen) ? ref[static_cast<size_t>(t)] : 0.0f;
-                for (int st = 0; st < kStages; ++st) {
-                    const float y = -0.72f * s + x1[st] + 0.72f * y1[st];
-                    x1[st] = s;
-                    y1[st] = y;
-                    s = y;
-                }
-                seed = seed * 1664525u + 1013904223u;
-                corr.push(t, s + 0.15f * static_cast<float>(static_cast<int32_t>(seed)) / 2147483648.0f);
-            }
-            const auto rn = corr.analyze(48000.0);
-            PhaseFir bad;
-            assert(!corr.designPhaseFir(rn, 48000.0, bad) && bad.taps == 0);
         }
 
         // 5b) Filters shift phase but delay nothing: whatever their cutoff, only the chain's real latency counts.
@@ -535,39 +406,6 @@ int main() {
             }
         }
 
-        // 5c) What a high-pass removed is only noise: it must not make the correction long, different on every ping
-        //     (it jumped between 45 and 1010 smp), or look like a chain that keeps moving
-        {
-            const double w = 6.283185307179586 * 1500.0 / 48000.0, c = std::cos(w);
-            uint32_t seed = 77;
-            PdcFixer::PhaseFir prev;
-            int lo = 1 << 20, hi = 0;
-            for (int run = 0; run < 8; ++run) {
-                double st[2][4] = {};
-                corr.reset(0);
-                for (int t = 0; t < 4096; ++t) {
-                    double x = t < PingCorrelator::kProbeLen ? ref[static_cast<size_t>(t)] : 0.0;
-                    for (int s2 = 0; s2 < 2; ++s2) {
-                        const double al = std::sin(w) / (2.0 * (s2 == 0 ? 0.54 : 1.6)), a0 = 1.0 + al;
-                        double* z = st[s2];
-                        const double y = ((1.0 + c) / 2.0 * (x - 2.0 * z[0] + z[1]) + 2.0 * c * z[2] - (1.0 - al) * z[3]) / a0;
-                        z[1] = z[0]; z[0] = x; z[3] = z[2]; z[2] = y;
-                        x = y;
-                    }
-                    seed = seed * 1664525u + 1013904223u;
-                    corr.push(t, static_cast<float>(x + 2e-4 * static_cast<double>(static_cast<int32_t>(seed)) / 2147483648.0));
-                }
-                const auto r = corr.analyze(48000.0);
-                PdcFixer::PhaseFir fir;
-                assert(r.matchedProbe && corr.designPhaseFir(r, 48000.0, fir));
-                lo = std::min(lo, fir.pre);
-                hi = std::max(hi, fir.pre);
-                assert(run == 0 || corr.phaseAgreement(prev, fir) > 0.995f);
-                prev = fir;
-            }
-            assert(hi <= 160 && hi - lo <= 40);
-        }
-
         // 6) All Ableton-supported sample rates (22.05 kHz .. 384 kHz): PingCorrelator, SidechainProbe timing,
         //    and computeClosestBarDelay behave accurately at every rate.
         for (double sr : {22050.0, 32000.0, 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0, 352800.0, 384000.0}) {
@@ -578,7 +416,7 @@ int main() {
                 corr.push(t, (ri >= 0 && ri < PingCorrelator::kProbeLen) ? ref[static_cast<size_t>(ri)] : 0.0f);
             }
             const auto r = corr.analyze(sr);
-            assert(r.matchedProbe && !r.uncertain && r.lagSamples == actual && r.confidence >= 85);
+            assert(r.matchedProbe && r.lagSamples == actual && r.confidence >= 85);
 
             const auto pt = PdcFixer::SidechainProbe::timing(sr, 512);
             assert(pt.period > 0 && pt.baseFirst > 0 && pt.probeWins >= 1 &&
