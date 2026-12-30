@@ -756,5 +756,17 @@ class ReviewFixTests(SurfaceCase):
         self.assertEqual(pval(listeners(bounce)[0], "Position"), 0.0)
 
 
+class RoutingTests(SurfaceCase):
+    def test_grouped_track_that_never_reaches_its_group_is_not_in_it(self):
+        group = MockTrack(30, "Group", is_foldable=True)
+        kick = MockTrack(31, "Kick")
+        ghost = MockTrack(32, "Ghost")
+        kick.group_track = ghost.group_track = group
+        ghost.output_routing_type = MockRoutingType("Sends Only")
+        surf = self.surface(MockSong([group, kick, ghost]))
+        nodes = {n.track.name: n for n in surf._build_model(0, relayout=False).nodes}
+        self.assertEqual(nodes["Group"].children, [nodes["Kick"].key])
+
+
 if __name__ == "__main__":
     unittest.main()

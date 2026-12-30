@@ -35,7 +35,7 @@ class SidechainProbe(object):
                 continue
             tname = _safe_str(getattr(node.track, "name", ""))
             if cls["end"] is not None:
-                if not _reaches_ext_out(node.track, returns, off=self._sends_off()):  # anything heading to Ext. Out never bursts
+                if not _reaches_ext_out(node.track, returns, getattr(self.song(), "master_track", None), self._sends_off()):  # anything heading to Ext. Out never bursts
                     keys.append((node, cls["end"],
                                  _param_samples(_param_map(cls["end"]).get("listenerId"), MAX_LISTENER_ID)))
                 if cls["start"] is not None:
@@ -79,7 +79,7 @@ class SidechainProbe(object):
                        "phase": 1, "found": {}, "pending": {}, "unclear": set(), "warn": []}
         wait = self._unwrap_sync_points()
         if wait:
-            self.schedule_message(wait, lambda: self._probe_run(list(range(len(keys))), rounds, weight, codes))
+            self._later(wait, lambda: self._probe_run(list(range(len(keys))), rounds, weight, codes))
         else:
             self._probe_run(list(range(len(keys))), rounds, weight, codes)
         return True
@@ -116,7 +116,7 @@ class SidechainProbe(object):
         pr["ready_at"] = self._probe_clock() + secs + 0.4  # Live's ticks aren't exactly TICK_S
         self._status = "Probing sidechains: %d track(s) at once in %d round(s) (~%.0f s)..." % (
             len(key_idx), rounds + 2, secs)
-        self.schedule_message(int(math.ceil(secs / TICK_S)) + 4, self._probe_collect)
+        self._later(int(math.ceil(secs / TICK_S)) + 4, self._probe_collect)
 
     def _probe_clock(self):
         return time.time()
@@ -124,7 +124,10 @@ class SidechainProbe(object):
     def _probe_stop_params(self):
         if self._probe is not None:
             for d in self._probe_listeners():
-                _set_samples(_param_map(d).get("probeRounds"), 0, MAX_PROBE_ROUNDS)
+                try:
+                    _set_samples(_param_map(d).get("probeRounds"), 0, MAX_PROBE_ROUNDS)
+                except Exception:
+                    pass  # deleted meanwhile: the others still have to be stopped
 
     def _probe_collect(self):
         pr = self._probe
@@ -135,7 +138,7 @@ class SidechainProbe(object):
             self._probe = None
             return
         if self._probe_clock() < pr.get("ready_at", 0):
-            self.schedule_message(2, self._probe_collect)
+            self._later(2, self._probe_collect)
             return
         results = dict((tk, _param_samples(_param_map(end_dev).get("probeResult"), MAX_PROBE_MASK))
                        for tk, _n, end_dev, _sd, _lbl, _h in pr["ducked"])
@@ -175,7 +178,7 @@ class SidechainProbe(object):
             idx = sorted(retest)
             pr["phase"] = 2
             pr["ducked"] = [item for item in pr["ducked"] if item[0] in pr["pending"]]
-            self.schedule_message(3, lambda: self._probe_run(idx, len(idx), 1, [1 << j for j in range(len(idx))]))
+            self._later(3, lambda: self._probe_run(idx, len(idx), 1, [1 << j for j in range(len(idx))]))
             return
         self._probe_finish()
 

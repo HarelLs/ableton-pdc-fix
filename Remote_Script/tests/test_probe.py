@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 from live_mock import (  # noqa: E402
@@ -282,6 +283,78 @@ class SidechainProbeTests(SurfaceCase):
         sim = ProbeSim(surf, {})
         self.ping_all()
         self.assertEqual(sim.rounds, [])
+
+
+class RackProbeTests(SurfaceCase):
+    def test_probe_finds_a_plugin_inside_an_effect_rack_and_survives_reload(self):
+        song, drums, lead = panel_song()
+        rack = MockDevice("Audio Effect Rack", class_name="AudioEffectGroupDevice")
+        rack.can_have_chains = True
+        rack.chains = [MockChain("Chain", [lead.devices[0]])]
+        lead.devices = [rack]
+        surf = self.surface(song)
+        self.insert(with_start=True)
+        ProbeSim(surf, {lead: drums})
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        surf.pump()
+        self.assertEqual([d.name for d in lead.devices], [LISTENER, LISTENER, "Audio Effect Rack", LISTENER])
+        sync = lead.devices[1]
+        self.assertEqual(psamples(sync, "Align Delay"), 131)
+        self.assertGreater(pint(sync, "Probe Key", constants.MAX_LISTENER_ID), 0)
+        self._surf.disconnect()
+        self.surface(song)
+        self.scan()
+        self.assertEqual(psamples(lead.devices[1], "Align Delay"), 131)
+
+
+class ManyTracksTests(SurfaceCase):
+    def test_tracks_past_the_last_channel_are_not_measured(self):
+        tracks = [MockTrack(100 + i, "T%d" % i) for i in range(130)]
+        surf = self.surface(MockSong(tracks))
+        own = [n.channel for n in surf._build_model(0, relayout=False).nodes]
+        self.assertEqual(len(own), len(set(own)))  # far more than the old 127 channels
+        with mock.patch("PDCFixer.surface.MAX_CHANNELS", 128):
+            self._check_overflow(surf)
+
+    def _check_overflow(self, surf):
+        nodes = [n for n in surf._build_model(0, relayout=False).nodes if not n.entry["isMaster"]]
+        own = [n.channel for n in nodes if not n.overflow]
+        self.assertEqual(len(own), len(set(own)))
+        self.assertNotIn(127, own)
+        self.assertTrue(all(not n.pingable for n in nodes if n.overflow))
+        self.assertEqual(sum(n.overflow for n in nodes), 130 - 126)  # with a table of 128
+
+
+class StuckPingTests(SurfaceCase):
+    def start_probe(self):
+        song, _drums, _lead = panel_song()
+        surf = self.surface(song)
+        self.insert(with_start=True)
+        return song, surf
+
+    def test_a_probe_step_that_fails_ends_the_ping(self):
+        _song, surf = self.start_probe()
+
+        def deleted_meanwhile():
+            raise RuntimeError("the track was deleted")
+
+        surf._probe_collect = deleted_meanwhile
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        surf.pump()
+        self.assertFalse(surf._is_pinging)
+        self.assertIsNone(surf._probe)
+
+    def test_steps_scheduled_before_stop_are_dropped(self):
+        _song, surf = self.start_probe()
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        old, surf._scheduled = surf._scheduled, []
+        self.assertTrue(old)
+        self.rpc({"cmd": "stop"})
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        waiting = len(surf._scheduled)
+        for step in old:
+            step()
+        self.assertEqual(len(surf._scheduled), waiting)  # no second measuring loop
 
 
 if __name__ == "__main__":

@@ -31,6 +31,7 @@ class _Node(object):
         self.track = entry["track"]
         self.key = _obj_key(self.track)
         self.channel = channel
+        self.overflow = False  # no channel of its own left: it shares the last one and is not measured
         self.devs = list(getattr(self.track, "devices", []) or [])
         self.plan = {}  # _plan_track() result, set right after construction in _build_model
         self.children = []
@@ -579,6 +580,9 @@ class LatencyModel(object):
                 self.listener_params[_obj_key(c_end)] = {
                     "pos": POS_END, "ch": c["channel"], "pingable": can_ping, "manual": c_last, "pre": c_first,
                     "align": self.q.get(_obj_key(c_end), 0), "mode": 0, "grid": _GRID_RACK_END, "inside": True}
+        if node.overflow:
+            self.warnings.append("'%s': more than %d tracks, so it is not measured and not part of NULL." % (
+                self._name(node.track), MAX_CHANNELS - 1))
         for pt in node.points:
             lp = {"pos": POS_SYNC, "ch": pt.ping_ch or node.channel, "manual": pt.manual, "pre": 0,
                   "align": self.q.get(pt.key, 0), "mode": 0, "probeKey": 0, "inside": bool(pt.steps)}
@@ -617,7 +621,9 @@ class LatencyModel(object):
         what = "'%s' on '%s'" % (_dev_name(dev), self._name(pt.node.track))
         front = self._front(pt)
         lp["align"] = pt.align
-        lp["probeKey"] = self.probe_ids.get(_obj_key(dev), 0)
+        # (in front of a rack: the key belongs to a plug-in inside it)
+        lp["probeKey"] = self.probe_ids.get(_obj_key(dev), 0) or next(
+            (self.probe_ids[_obj_key(by)] for _s, _t, _p, by in info["sc"] if _obj_key(by) in self.probe_ids), 0)
         if pt.bars:
             lp.update(mode=1, grid=_GRID_FOR_BARS[pt.bars], pre=max(0, front - pt.manual) + info["synced"])
             cycle = info.get("bars", 1)

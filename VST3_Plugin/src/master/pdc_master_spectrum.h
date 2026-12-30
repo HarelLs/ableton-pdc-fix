@@ -100,7 +100,7 @@ public:
             fixedOut[i] = m;
             origOut[i] = m - n;
         }
-        if (!sameEpoch(epoch)) return false;
+        if (!sameEpoch(epoch) || overtaken(start)) return false;
         inOutLastWp = wp;
         return true;
     }
@@ -137,7 +137,7 @@ public:
                 outR[i] = mixR_[idx];
             }
         }
-        if (!sameEpoch(epoch)) return false;
+        if (!sameEpoch(epoch) || overtaken(start)) return false;
         inOutLastWp = wp;
         outFixedEqualsOrig = eq;
         return true;
@@ -160,6 +160,12 @@ public:
     int bufferSize() const { return bufferSize_.load(std::memory_order_relaxed); }
 
 private:
+    // True when the audio thread came round the ring to `start` while it was being copied (the margin is the
+    // block it may be writing right now).
+    bool overtaken(uint64_t start) const {
+        return writePos_.load(std::memory_order_acquire) - start > kRingSize - 8192;
+    }
+
     bool sameEpoch(uint32_t epoch) const {
         std::atomic_thread_fence(std::memory_order_acquire);
         return epoch_.load(std::memory_order_relaxed) == epoch;

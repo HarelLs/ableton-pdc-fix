@@ -2,6 +2,24 @@
 
 ## v0.4.4 (2026-12-29)
 
+### Fixes from a last bug check
+- The web preview of the window centres again after `CHANNELS` or `DIFF` closes or opens it, and on a phone it starts with both closed so it can be read.
+- `STOP` followed by a new `PING ALL` no longer lets steps of the stopped run carry on beside the new one, and a ping trigger is not left switched on.
+- Deleting a track or device while `PING ALL` or the sidechain probe runs ends it with a message instead of leaving the script busy.
+- A second `PING ALL` stops following automated effect switches first, so it measures the chain as it is. Falling back to stepping through the song keeps what was already measured.
+- A grouped track set to `Sends Only`, `Ext. Out` or a sidechain input is no longer counted as part of its group.
+- A renamed Main track no longer disables the sidechain probe or marks `NULL` approximate.
+- A sidechain read from the saved set whose key track was deleted since no longer breaks every scan.
+- A listener that can't be moved into its rack chain during an upgrade no longer takes the old listener with it.
+- A request sent while the script reads the previous one is no longer lost.
+- Confirming `LONG` on one track unwraps every bar-long Sync Point first, like a full `PING ALL`.
+- Listener: the declared latency is fixed for the length of a ping, so a change during it can't stall it.
+- Control: a mono output keeps the left channel.
+- The sidechain probe looks inside Audio Effect Racks and finds the plug-in that is keyed there.
+- The 127-track limit is gone: up to 4095 tracks and rack chains have their own channel. Should a set ever have more, the rest are not measured, are left out of `NULL`, and `LOG` says so.
+- A second `PING ALL` leaves the latency reported to Live as it was until the new result is there.
+- Control: the spectrum and meters drop a frame the audio thread overtook instead of showing torn data.
+
 ### README picture
 - `docs/plugin_ui.png` shows the current Control window (no `VAR` row any more).
 

@@ -120,7 +120,7 @@ struct ChannelSlot {
 
 class PdcHub {
 public:
-    static constexpr int kNumChannels = 128;
+    static constexpr int kNumChannels = 4096;  // = kMaxChannels (pdc_ids.h)
     // Lock-free same-pass live null timeline (131072 stereo frames, 2 MB), addressed by Master Control's own
     // free-running sample counter (masterFreePos), not by projectTimeSamples (frozen while stopped).
     // On each DAW audio callback, all tracks run before Master: a Chain End with unreportedLat > 0 adds
@@ -219,6 +219,9 @@ public:
 private:
     PdcHub();
     std::array<ChannelSlot, kNumChannels> channels_{};
+    // Highest channel anyone has asked for: the scans below (some run on the audio thread) stop there
+    std::atomic<int> highest_{0};
+    int used() const { return highest_.load(std::memory_order_relaxed); }
     static_assert(std::atomic<int64_t>::is_always_lock_free, "the null bus must stay lock-free");
     std::array<std::atomic<int64_t>, kNullBusFrames> nullAccL_{};
     std::array<std::atomic<int64_t>, kNullBusFrames> nullAccR_{};

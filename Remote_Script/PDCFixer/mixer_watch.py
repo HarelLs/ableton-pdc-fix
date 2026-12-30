@@ -93,6 +93,8 @@ class MixerWatch(object):
             g_ll, g_lr, g_rl, g_rr = _effective_mix_matrix(node, master)  # zeros for a deleted track
             q = (int(round(g_ll * 10000.0)), int(round(g_rr * 10000.0)),
                  int(round(g_lr * 10000.0)), int(round(g_rl * 10000.0)))
+            if node.overflow:  # a shared channel has no gain of its own
+                q = (0, 0, 0, 0)
             entries.append([int(node.channel), q[0], q[1], q[2], q[3]])
             by_ch[int(node.channel)] = q
         # Keep _last_resp rows up to date too

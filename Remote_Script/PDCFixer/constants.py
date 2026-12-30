@@ -1,6 +1,6 @@
 from __future__ import absolute_import, division, unicode_literals
 
-MAX_CHANNELS = 128
+MAX_CHANNELS = 4096
 MAX_MANUAL_LAT = 240000
 MAX_DELAY_SAMPLES = 262143
 MAX_PING_UNREPORTED = 2048  # mirrors kMaxPingUnreported in pdc_ids.h

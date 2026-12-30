@@ -23,6 +23,8 @@ from .params import (
     _set_param_norm, _set_samples,
 )
 from .sidechain import (
+    _probe_pick_device,
+    _hidden_in,
     _collect_ext_keys, _hears_its_input, _output_bus, _routing_source, _tap_place, _tc_info,
 )
 from .switches import SwitchTable
@@ -96,6 +98,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         self._probe_done = set()
         self._probe_warnings = []
         self._probe = None
+        self._ping_run = 0  # counted up by STOP, see Pinging._later
         # (track_key) -> (manual_lat, settled_unreported): suppresses +/-1 smp parameter-readout jitter between solves
         self._settled_unrep = {}
 
@@ -139,6 +142,9 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             pass
 
     def disconnect(self):
+        self._ping_run += 1
+        self._probe_stop_params()
+        self._reset_ping_trigger()
         self._is_inserting = False
         self._is_pinging = False
         self._spot_restore()
@@ -187,8 +193,10 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         return None
 
     def _cmd_stop(self):
+        self._ping_run += 1  # measuring steps still scheduled are dropped
         self._probe_stop_params()
         self._probe = None
+        self._reset_ping_trigger()
         self._is_inserting = False
         self._is_pinging = False
         self._spot_end()
@@ -402,6 +410,10 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                     nxt = next((x for x in devs[i + 1:] if not _is_pdc_listener(x)), None)
                     if nxt is None:
                         continue
+                    if getattr(nxt, "can_have_chains", False):  # in front of a rack: the key is a plug-in's in it
+                        inside = _hidden_in(nxt, ext)
+                        if inside:
+                            nxt = _probe_pick_device(inside)[0]
                     dk = _obj_key(nxt)
                     if dk in self._probe_done or dk in ext:
                         continue
@@ -442,7 +454,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             try:
                 grp = getattr(tr, "group_track", None)
                 kind, bus = _output_bus(tr, master_track)
-                if kind == "master":
+                if kind in ("master", "none"):
                     grp = None
                 elif kind == "track":
                     grp = bus
@@ -527,7 +539,8 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                 _layout_track(song, entry["track"], ext_keys, self._intended, known, tapped.get(_obj_key(entry["track"]), ()))
             node = _Node(entry, ch)
             node.plan = _plan_track(node.devs, ext_keys, self._intended, known, tapped.get(node.key, ()))
-            node.pingable = _ping_eligible(entry, node.devs, node.plan["cls"])
+            node.overflow = not entry["isMaster"] and non_master >= MAX_CHANNELS and track_idx >= MAX_CHANNELS - 1
+            node.pingable = not node.overflow and _ping_eligible(entry, node.devs, node.plan["cls"])
             end = node.plan["cls"]["end"]
             if end is not None and node.plan["cls"]["start"] is not None and node.pingable:
                 node.unreported, node.ping_rejected = self._read_unreported(end, node.key)
@@ -568,8 +581,8 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             try:
                 grp = getattr(n.track, "group_track", None)
                 kind, bus = _output_bus(n.track, master_track)
-                if kind == "master":
-                    grp = None  # a grouped track routed straight to the Master skips its group
+                if kind in ("master", "none"):
+                    grp = None  # straight to the Master, Sends Only, Ext. Out: it skips its group
                 elif kind == "track":
                     grp = bus
                 if grp is not None and _obj_key(grp) in by_key:
@@ -621,9 +634,9 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                 if lp is None:
                     continue
                 pm = _param_map(d)
-                ch = lp.get("ch") or node.channel
+                ch = lp.get("ch", node.channel)
                 ch_norm = float(max(1, ch) - 1) / float(MAX_CHANNELS - 1)
-                if bypass:
+                if bypass or ch <= 0:  # (a rack chain that got no channel must not join the track's)
                     role = ROLE_BYPASS
                 elif lp["pos"] == POS_START:
                     # A passthrough Start is not registered on the channel, so the End ignores any stale
@@ -706,7 +719,8 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             gain_q = int(round(0.5 * (gain_lq + gain_rq)))
             send_routes, nonlinear_send = _send_null_routes(node, returns, null_delays, master_track, self._saved_pre,
                                                             self._sends_off())
-            group_nontransparent = _group_has_nontransparent_devices(node)
+            group_nontransparent = _group_has_nontransparent_devices(
+                node, getattr(self.song(), "master_track", None))
             rack_unrep = max(list(node.chain_unrep.values()) or [0])
             has_unrep = node.unreported > 0 or rack_unrep > 0
             child_unrep = any(

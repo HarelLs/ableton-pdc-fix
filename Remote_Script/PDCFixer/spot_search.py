@@ -127,7 +127,7 @@ class SpotSearch(object):
             if s["ticks"] > FILE_MAX_TICKS:
                 raise RuntimeError("the set is too big")
             if not s["reader"].step(FILE_READ_S):
-                self.schedule_message(1, lambda: self._spot_read(s))
+                self._later(1, lambda: self._spot_read(s))
                 return
             home = float(song.current_song_time)
             beats = [home] + positions(s["last"], FILE_SPOT_COUNT)
@@ -137,7 +137,7 @@ class SpotSearch(object):
                 if not f.agrees(home):
                     raise RuntimeError("'%s' has changed since the last save" % name)
                 s["files"].append((f, f.rows(beats)))
-                self.schedule_message(1, lambda: self._spot_read(s))
+                self._later(1, lambda: self._spot_read(s))
                 return
             usable = [True] * len(beats)
             if s["bypass"] is not None:
@@ -156,7 +156,7 @@ class SpotSearch(object):
             self._spot_share(s, jobs, beats, "from the saved set")
             self._spot_search = None
             self._status = "Pinging %d channel(s)..." % len(self._ping_devices)
-            self.schedule_message(1, self._run_next_ping_step)
+            self._later(1, self._run_next_ping_step)
         except Exception as exc:
             self._log("ping: automation not read from the saved set (%s), stepping through the song" % _safe_str(exc))
             if s["reader"] is not None:
@@ -203,11 +203,14 @@ class SpotSearch(object):
             if combo is None or not any(_same(d, x[0]) for x in left):
                 left.append((d, w, None, None))
         self._ping_devices = left
+        # tracks already measured keep their result: only the others are looked for again
+        s["tracks"] = [t for t in s["tracks"] if any(_same(t[1], x[0]) for x in left)]
+        self._switches.restart([t[1] for t in s["tracks"]])
         for _n, _e, ts, _where in s["tracks"]:
             ts.reset()
         s["at"], s["usable"] = 0, []
         self._spot_search = s
-        self.schedule_message(SPOT_SETTLE_TICKS, lambda: self._spot_look(s))
+        self._later(SPOT_SETTLE_TICKS, lambda: self._spot_look(s))
         return True
 
     def _spot_look(self, s):
@@ -225,7 +228,7 @@ class SpotSearch(object):
             s["at"] += 1
             if s["at"] < len(s["beats"]):
                 self._spot_move(s["beats"][s["at"]])
-                self.schedule_message(SPOT_LOOK_TICKS, lambda: self._spot_look(s))
+                self._later(SPOT_LOOK_TICKS, lambda: self._spot_look(s))
                 return
             jobs = self._spot_jobs(s, [ts.rows() for _n, _e, ts, _where in s["tracks"]], s["usable"])
             self._spot_share(s, jobs, s["beats"], "found by stepping through the song")
@@ -235,4 +238,4 @@ class SpotSearch(object):
         self._status = "Pinging %d channel(s)..." % len(self._ping_devices)
         # Back to where the playhead was: the tracks that need no other spot come first
         moved = self._spot_restore()
-        self.schedule_message(self._settle_ticks() if moved else 1, self._run_next_ping_step)
+        self._later(self._settle_ticks() if moved else 1, self._run_next_ping_step)

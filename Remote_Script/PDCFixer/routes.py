@@ -202,7 +202,9 @@ class SavedRoutes(object):
     def _routes_apply(self, ext, ids):
         """Adds the saved sidechains to the keys the script knows (see _sidechain_keys)."""
         ends = {}
+        live = set()
         for e in self._all_entries() if self._saved_keys else ():
+            live.add(_obj_key(e["track"]))
             for d in list(getattr(e["track"], "devices", []) or []):
                 lid = _param_samples(_param_map(d).get("listenerId"), MAX_LISTENER_ID) if _is_pdc_listener(d) else 0
                 if lid > 0:
@@ -210,6 +212,7 @@ class SavedRoutes(object):
         for dk, keys in self._saved_keys.items():
             if dk in self._probed or dk in self._probe_done or (dk in ext and dk not in ids):
                 continue  # a probe since the save, or a track's Audio To, says more
+            keys = [(src, tap) for src, tap in keys if _obj_key(src) in live]  # deleted since the save
             ext.pop(dk, None)
             ids.pop(dk, None)
             if keys:
