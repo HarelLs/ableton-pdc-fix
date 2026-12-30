@@ -20,6 +20,9 @@
 - The new checkbox `READ .ALS` at the right end of the `LOG` bar is **off (unticked) by default**. While off, the `.als` is never opened, nor its date looked at, in any set and after a restart. The fixes still work without it: `PING ALL` finds hidden sidechains with its silent test and looks for the open place of a filter by moving the playhead. Tick `READ .ALS` to opt in; untick it at any time to forget what was read.
 - As before, the file is never changed and nothing leaves the computer.
 
+### Pure transparent PDC (`Phase Fix` / `VAR` moved out)
+- Removed `Phase Fix` (`phase_align.h` FIR phase linearizer) and the `VAR` / `FIX` badges so `PDCFixer` stays 100% bit-exact transparent (pure integer PDC only — never altering filter phase or adding pre-ringing to user EQs/filters). Cepstral filter-phase removal stays in `PingCorrelator` so complex IIR/FIR filters still measure their exact integer latency. Legacy v6 sets saved with `Phase Fix` load cleanly without errors.
+
 ### Engineering (P2-3)
 - The Remote Script tests are one file per topic (`Remote_Script/tests/test_*.py`) on a shared stand-in for Live (`live_mock.py`). `ctest` runs every file as its own test, so `ctest -j4` runs them side by side.
 - The Audio Unit also builds with the Xcode generator (it looked for the VST3 under the wrong name). CI builds it that way and checks the finished component.

@@ -75,7 +75,6 @@ class MockDevice:
                 MockParam("Probe Result", 0.0, 1.0, 0.0),
                 MockParam("Listener ID", 0.0, 1.0, 0.0),
                 MockParam("Probe Key", 0.0, 1.0, 0.0),
-                MockParam("Phase Fix", 0.0, 1.0, 0.0),
                 MockParam("Switch Delay", 0.0, 1.0, 0.0),
                 MockParam("Match Count", 0.0, 1.0, 0.0),
                 MockParam("Held Ahead", 0.0, 1.0, 0.0),

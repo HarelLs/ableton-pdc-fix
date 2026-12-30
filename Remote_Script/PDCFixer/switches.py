@@ -16,7 +16,7 @@ from .constants import MAX_LISTENER_ID, MAX_LONG_UNREPORTED, MAX_MANUAL_LAT, MAX
 from .layout import _chain_path
 from .lom import _obj_key, _same
 from .params import (
-    _get_param_norm, _match_count, _most_hidden, _param_map, _param_samples, _phase_fix_on, _set_samples,
+    _get_param_norm, _match_count, _most_hidden, _param_map, _param_samples, _set_samples,
 )
 from .spots import TrackSpots
 
@@ -260,7 +260,7 @@ class SwitchTable(object):
         most = max((h for _s, h in entry["table"]), key=lambda h: h[-1])
         nothing = [0] * len(most)
         # The chain's latency or its ping result has changed since: the table no longer belongs to it
-        if now is None or now[1] != entry["manual"] or abs(now[0] - most[-1]) > _JITTER or _phase_fix_on(end) or (
+        if now is None or now[1] != entry["manual"] or abs(now[0] - most[-1]) > _JITTER or (
                 now[0] > _most_hidden(end)):
             return nothing
         states = [_get_param_norm(p) >= 0.5 for p in params]

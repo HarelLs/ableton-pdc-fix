@@ -30,15 +30,6 @@ enum class CompMode : int {
     AlignTracks = 1
 };
 
-// What a Chain End can do about frequency-dependent latency (VAR tracks)
-enum class PhaseState : int {
-    None = 0,      // constant latency, or not pinged
-    Available = 1, // a correction is ready, Phase Fix is off
-    Active = 2,    // every frequency aligned
-    Unusable = 3,  // too long or too distorted for a clean correction
-    Moving = 4     // two pings disagree (modulation): nothing fixed can align it
-};
-
 struct ChannelSlot {
     // Reference-counted so cloning a plugin on Ch1 and reassigning it to Ch2 never wipes out Ch1!
     std::atomic<int> endCount{0};
@@ -54,13 +45,7 @@ struct ChannelSlot {
                                            // when tracks are added or deleted, so each End keeps its own)
     std::atomic<int> activeLatency{0};     // current effective latency (samples)
     std::atomic<int> unreportedLat{0};     // live unreported latency reported to host (samples)
-    std::atomic<int> pingConfidence{-1};   // -1 = not pinged, 0..100 = GCC-PHAT confidence (<50 = VAR dispersion)
-    std::atomic<int> pingDispersion{0};    // max - min lag across frequency bands (0 = constant)
-    std::atomic<int> pingVarBands{0};      // bitmask of bands lagging >= 3 smp
-    std::atomic<int> pingVarLoHz{0};       // lowest Hz of dispersed band(s)
-    std::atomic<int> pingVarHiHz{0};       // highest Hz of dispersed band(s)
-    std::atomic<int> phaseState{0};        // PhaseState
-    std::atomic<int> phaseDelay{0};        // samples the phase correction adds (or would add) to this track
+    std::atomic<int> pingConfidence{-1};   // -1 = not pinged, 0..100 = GCC-PHAT confidence
     // Effective 2x2 stereo mixer matrix (outL = gLL*inL + gLR*inR, outR = gRL*inL + gRR*inR), updated by Remote Script
     std::atomic<float> mixGainL{1.0f};     // L->L linear gain (0 if muted/Master/hard-right)
     std::atomic<float> mixGainR{1.0f};     // R->R linear gain (0 if muted/Master/hard-left)

@@ -403,11 +403,6 @@ class BestSpotTests(SurfaceCase):
         self.assertEqual((self.song.current_song_time, len(self.song.moves)), (here, n))
         self.assertFalse(surf._is_pinging)
 
-    def test_phase_fix_is_measured_at_the_playhead(self):
-        surf = self._setup(("Keys", self._filter(lambda t: 0.9 if t > 100 else 0.05)))
-        param(listeners(self.song.tracks[0])[-1], "Phase Fix").value = 1.0
-        self.assertEqual(self._run(surf), {"Keys": 10.0})
-
     # ---- spots looked up in the saved set ----
     def _saved(self, *chains, **kw):
         """Writes a set with these (devices xml, envelopes xml) tracks and points the song at it."""

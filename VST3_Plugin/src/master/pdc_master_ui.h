@@ -259,10 +259,8 @@ private:
     float scrollDragGrabY_ = 0.0f;
     WidgetId hoveredWidget_ = kNone;
     int hoveredRow_ = -1;
-    uint64_t lastPhaseSig_ = 0;
-    int64_t pendingFixTrack_ = 0;  // clicked VAR / FIX, waiting for the script to measure
+    int64_t pendingFixTrack_ = 0;  // clicked LONG, waiting for the script to measure
     bool pendingFixOn_ = false;
-    bool pendingIsLong_ = false;   // the click was on LONG, not on VAR / FIX
     std::chrono::steady_clock::time_point pendingFixUntil_{};
     WidgetId flashWidget_ = kNone;
     std::chrono::steady_clock::time_point flashUntil_{};

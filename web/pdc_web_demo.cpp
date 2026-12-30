@@ -21,18 +21,17 @@ namespace {
 struct DemoTrack {
     const char* name;
     int samples;
-    char kind;  // 'P' pingable, 'V' pingable but varies with frequency, 'L' Live's own figure
+    char kind;  // 'P' pingable, 'L' Live's own figure
     int align;  // sidechain pad shown after the name, 0 = none
 };
 constexpr DemoTrack kTracks[] = {
     {"Kick", 131, 'P', 0},          {"Perc Bus", 9555, 'P', 78},    {"Bass", 1280, 'P', 131},
-    {"Lead Synth", 512, 'P', 0},    {"Guitars", 2140, 'P', 0},      {"Analog EQ Bus", 256, 'V', 0},
+    {"Lead Synth", 512, 'P', 0},    {"Guitars", 2140, 'P', 0},      {"Analog EQ Bus", 256, 'P', 0},
     {"[GRP] Drums", 78, 'P', 0},    {"[RET] Reverb", 1024, 'L', 0}, {"[RET] Delay", 0, 'L', 0},
     {"Master", 64, 'L', 0},
 };
 constexpr int kTrackCount = static_cast<int>(sizeof(kTracks) / sizeof(kTracks[0]));
 constexpr int kPingable = 7;
-constexpr int kPhaseFixDelay = 212;  // samples Phase Fix adds on the 'V' track
 
 struct Demo {
     enum Job { kIdle, kInserting, kPinging };
@@ -41,7 +40,6 @@ struct Demo {
     int measured = kPingable;
     int mode = 1;
     int bypass = 0;
-    bool phaseFix = false;  // on the 'V' track
     bool readSet = false;   // READ .ALS (off by default; the preview has no set to read)
     Job job = kIdle;
     double since = 0.0;
@@ -100,18 +98,10 @@ std::vector<TrackLatencyRow> rows() {
             row.type = "PING";
             row.samples = done ? t.samples : 0;
             if (done && t.align && !demo.bypass) row.name += "  [ALIGN +" + std::to_string(t.align) + "]";
-            confidence = done ? (t.kind == 'V' ? 30 : 100) : -1;
+            confidence = done ? 100 : -1;
         }
-        const bool varies = confidence >= 0 && t.kind == 'V';
-        const bool aligned = varies && demo.phaseFix && !demo.bypass;
-        row.phaseFix = t.kind == 'V' && demo.phaseFix;
-        if (aligned) row.samples += kPhaseFixDelay;
         auto& slot = PdcHub::instance().channel(row.channel);
         slot.pingConfidence.store(confidence);
-        slot.phaseDelay.store(varies ? kPhaseFixDelay : 0);
-        slot.phaseState.store(static_cast<int>(aligned  ? PhaseState::Active
-                                               : varies ? PhaseState::Available
-                                                        : PhaseState::None));
         out.push_back(row);
     }
     return out;
@@ -275,13 +265,6 @@ void RemoteBridgeClient::requestStop() {
 void RemoteBridgeClient::requestSetBypass(int bypass, int mode) {
     setDesiredState(mode, bypass);
     demo.message = bypass ? "BYPASS ON (0-latency passthrough)" : "BYPASS OFF (PDCFIX active)";
-}
-
-void RemoteBridgeClient::requestPhaseFix(int64_t trackId, bool on, int mode, int bypass) {
-    setDesiredState(mode, bypass);
-    if (demo.job != Demo::kIdle || trackId < 1 || trackId > kTrackCount || kTracks[trackId - 1].kind != 'V') return;
-    demo.phaseFix = on;
-    demo.message = std::string("Phase Fix ") + (on ? "on" : "off") + " on '" + kTracks[trackId - 1].name + "'.";
 }
 
 void RemoteBridgeClient::requestSelectTrack(int64_t trackId) {

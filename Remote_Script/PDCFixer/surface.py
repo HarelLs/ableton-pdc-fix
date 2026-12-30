@@ -8,22 +8,22 @@ import time
 
 from .constants import (
     LISTENER_NAME, MAX_CHANNELS, MAX_DELAY_SAMPLES, MAX_LISTENER_ID, MAX_LONG_UNREPORTED, MAX_MANUAL_LAT,
-    MAX_PHASE_DELAY, MAX_PING_UNREPORTED, POS_START, ROLE_BYPASS, ROLE_END, ROLE_START, VERSION, VERSION_CODE, _POS_NORM,
+    MAX_PING_UNREPORTED, POS_START, ROLE_BYPASS, ROLE_END, ROLE_START, VERSION, VERSION_CODE, _POS_NORM,
     _STANDARD_RATES, _version_str,
 )
 from .ipc import get_ipc_dir
-from .layout import _classify_listeners, _layout_track, _ping_eligible, _plan_track, _track_needs_end
+from .layout import _layout_track, _ping_eligible, _plan_track, _track_needs_end
 from .lom import (
     _device_lists, _is_pdc_listener, _is_pdc_master, _obj_key, _rack_chains, _safe_str, _sum_devices_latency,
 )
 from .model import LatencyModel, _Node
 from .null_monitor import _effective_mix_matrix, _group_has_nontransparent_devices, _null_delays, _send_null_routes
 from .params import (
-    _get_param_norm, _listener_version, _long_allowed, _most_hidden, _param_map, _param_samples, _phase_fix_on,
+    _get_param_norm, _listener_version, _long_allowed, _most_hidden, _param_map, _param_samples,
     _set_param_norm, _set_samples,
 )
 from .sidechain import (
-    _automated_device, _collect_ext_keys, _hears_its_input, _output_bus, _routing_source, _tap_place, _tc_info,
+    _collect_ext_keys, _hears_its_input, _output_bus, _routing_source, _tap_place, _tc_info,
 )
 from .switches import SwitchTable
 from .auto_insert import AutoInsert
@@ -208,33 +208,6 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             except Exception as exc:
                 return {"ok": False, "error": _safe_str(exc)}
         return {"ok": False, "error": "track_not_found"}
-
-    def _cmd_set_phase_fix(self, tid, on, mode=0, bypass=0):
-        """P1-4: align every frequency of one VAR track (switching it on measures the track again, twice)."""
-        if self._is_inserting or self._is_pinging:
-            return {"ok": False, "busy": True, "status": "Still busy: wait for it or press STOP."}
-        tr = self._find_track_by_id(tid)
-        if tr is None:
-            return {"ok": False, "error": "track_not_found"}
-        end = _classify_listeners(list(getattr(tr, "devices", []) or []), self._intended)["end"]
-        p = _param_map(end).get("phaseFix") if end is not None else None
-        name = _safe_str(getattr(tr, "name", "Track"))
-        if p is None:
-            status = "Click AUTO ADD LISTENERS first: the listener on '%s' is from before Phase Fix." % name
-            res = self._cmd_scan(mode=mode, bypass=bypass)
-            res["status"] = self._status = status
-            return res
-        if on and any(e["isMaster"] and _obj_key(e["track"]) == _obj_key(tr) for e in self._all_entries()):
-            res = self._cmd_scan(mode=mode, bypass=bypass)
-            res["status"] = self._status = "Phase Fix lines tracks up with each other: the Main doesn't need it."
-            return res
-        _set_param_norm(p, 1.0 if on else 0.0)
-        if on and not bypass:
-            return self._cmd_ping_all(mode=mode, bypass=bypass, only_track=tr,
-                                      prefix_status="Phase Fix on '%s'." % name)
-        res = self._cmd_scan(mode=mode, bypass=bypass)
-        res["status"] = self._status = "Phase Fix %s on '%s'." % ("on" if on else "off", name)
-        return res
 
     def _cmd_set_long_latency(self, tid, samples, mode=0, bypass=0):
         """P2-1: the user says that this much hidden latency on a track is real (0: take that back)."""
@@ -521,8 +494,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         meas = _param_samples(ep.get("measuredLat"), MAX_MANUAL_LAT)
         manual = _param_samples(ep.get("manualLat"), MAX_MANUAL_LAT)
         if meas > 0 and manual >= 0 and meas > manual:
-            # Phase Fix reports the delay it adds as part of the measured latency
-            if meas - manual <= _most_hidden(end) + (MAX_PHASE_DELAY if _phase_fix_on(end) else 0):
+            if meas - manual <= _most_hidden(end):
                 raw_unrep = meas - manual
                 prev = self._settled_unrep.get(settle_key)
                 if prev is not None and prev[0] == manual and abs(raw_unrep - prev[1]) <= 1:
@@ -760,12 +732,6 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                    "lv": min(codes) if codes else -1}
             if approx_null:
                 row["approx"] = True
-            if cls["end"] is not None and _phase_fix_on(cls["end"]):
-                row["phaseFix"] = True
-                auto = _automated_device(node.devs)
-                if auto:
-                    extra_warnings.append("'%s': '%s' is automated. Phase Fix only fits the setting it was measured at." % (
-                        raw_name, auto))
             best_unrep = max(node.unreported, rack_unrep)
             all_ends = [d for d in [cls["end"]] + [c["cls"]["end"] for c in node.plan["chains"]] if d is not None]
             if node.ping_rejected:
