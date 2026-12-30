@@ -126,10 +126,11 @@ The solver follows Live's rules as measured in 12.4 (top of `model.py`), and `te
 What no delay can fix is warned about with the number of samples: `Pre FX` of a track that nothing plays into, a ducker
 behind latency on a return or the Main, a key from a return with latency behind the ducker. A way out of those would be
 a silent extra chain at the end of the key's track whose listener delays without telling Live, with the sidechain
-switched to that chain; it changes the user's routing, so only on request. With `ADD PRE-FX LISTENERS` on, chains inside
-instrument and drum racks that hold effects after their instrument now get their own `Chain Start` + `Chain End` pair
-and `PdcHub` channel (`NULL` suppressed on rack-chain Ends, track marked `~`), so Live aligns the chains with each
-other and with every sidechain; left to try inside Live.
+switched to that chain; it changes the user's routing, so only on request. With `ADD PRE-FX LISTENERS` on, populated
+chains inside instrument and drum racks that hold post-instrument devices that can hide latency (plug-ins, Max for Live,
+External Audio Effect, or `Shifter`) now get their own `Chain Start` + `Chain End` pair and `PdcHub` channel (`NULL`
+suppressed on rack-chain Ends, track marked `~`), so Live aligns the chains with each other and with every sidechain;
+empty pads and stock-only drum kits are left alone; left to try inside Live.
 
 **P2-3 Engineering — Done.**
 - `surface.py` is split by topic (server, mixer_watch, auto_insert, pinging, spot_search, probe), and so are its tests.
