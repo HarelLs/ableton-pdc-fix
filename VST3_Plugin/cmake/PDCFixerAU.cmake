@@ -67,9 +67,10 @@ target_link_libraries(PDCFixerAUWrapper PRIVATE
     "-framework CoreFoundation" "-framework Carbon" "-framework Cocoa"
 )
 
-# Xcode names the bundles by its own WRAPPER_EXTENSION, which $<TARGET_BUNDLE_DIR> doesn't know: it says
-# PDCFixer.bundle there. The folder is right with every generator, so the names are spelled out.
-set(PDCFIXER_VST3_BUNDLE "$<TARGET_BUNDLE_DIR:PDCFixer>/../PDCFixer.vst3")
+# Xcode names the VST3 bundle via XCODE_ATTRIBUTE_WRAPPER_EXTENSION, which $<TARGET_BUNDLE_DIR> doesn't see
+# (it expands to PDCFixer.bundle, and ".../PDCFixer.bundle/../PDCFixer.vst3" fails on POSIX when PDCFixer.bundle
+# doesn't exist). Both Xcode and Makefile/Ninja place PDCFixer.vst3 under ${CMAKE_BINARY_DIR}/VST3/$<CONFIG>/.
+set(PDCFIXER_VST3_BUNDLE "${CMAKE_BINARY_DIR}/VST3/$<CONFIG>/PDCFixer.vst3")
 
 # The finished component carries its own copy of the VST3 + bundle icon and is signed (ad hoc) as one bundle.
 add_custom_target(PDCFixerAU
