@@ -491,8 +491,9 @@ class RemoteScriptTests(SurfaceCase):
 
     def test_instrument_rack_with_reverb_before_start_is_still_pinged(self):
         rack = MockDevice("Drum Rack", dev_type=1, class_name="DrumGroupDevice", latency=131, chains=[
-            MockChain("Clap", [MockDevice("Reverb", class_name="Reverb")])])
-        drums = MockTrack(4, "Drums", has_midi=True, has_audio=False, devices=[rack])
+            MockChain("Clap", [MockDevice("Simpler", dev_type=1), MockDevice("Reverb", class_name="Reverb")])])
+        drums = MockTrack(4, "Drums", has_midi=True, has_audio=False,
+                          devices=[rack, MockDevice("EQ Eight", class_name="Eq8")])
         song = MockSong([drums])
         self.surface(song)
         self.insert(with_start=True)
@@ -563,7 +564,8 @@ class LiveQuirkTests(SurfaceCase):
         self.assertEqual([pval(d, "Role") for d in listeners(amb)], [0.5, 0.0, 0.0])
         self.assertEqual(psamples(listeners(amb)[1], "Align Delay"), 131)
         res = self.scan()
-        self.assertEqual(res["pingCount"], 3)  # Ambience, Drums, Master
+        self.assertEqual(res["pingCount"], 2)  # Ambience, Master (Drums has 0 post-instrument FX: End only)
+        self.assertEqual(len(listeners(drums)), 1)
         # Live resets the freshest listener again on a later edit: the background re-solve repairs it.
         for prm in listeners(amb)[-1].parameters:
             prm.value = 0.0
@@ -786,6 +788,44 @@ class ReviewFixTests(SurfaceCase):
         sender.mixer_device.sends = [MockParam("Send A", 0.0, 1.0, 1.0)]
         self.assertTrue(sidechain._reaches_ext_out(sender, [ret]))
         self.assertFalse(sidechain._reaches_ext_out(MockTrack(8, "Plain"), [ret]))
+
+    def test_bare_audio_tracks_and_zero_post_fx_tracks_skip_unneeded_listeners(self):
+        bounce = MockTrack(1, "Bounce")
+        riser = MockTrack(2, "RISER")
+        kickduck = MockTrack(3, "kickduck")
+        feeder = MockTrack(4, "Feeder")
+        bus = MockTrack(5, "Bus", is_foldable=True)
+        feeder.group_track = bus
+        midi_dry = MockTrack(6, "Piano", has_midi=True, has_audio=False,
+                             devices=[MockDevice("Simpler", dev_type=1)])
+        bass = MockTrack(7, "Bass", devices=[
+            MockDevice("Pro-Q 4", latency=500),
+            MockDevice("Comp1", class_name="CompressorDevice", sc_source=kickduck),
+            MockDevice("Comp2", class_name="CompressorDevice", sc_source=bus, sc_tap="Pre FX"),
+        ])
+        song = MockSong([bounce, riser, kickduck, feeder, bus, midi_dry, bass])
+        surf = self.surface(song)
+        # Saved set resolved Pro-Q 4 as having no sidechain key -> Bounce & RISER need 0 listeners
+        surf._saved_keys[layout._obj_key(bass.devices[0])] = []
+        self.insert(with_start=True)
+        res = self.scan()
+        self.assertEqual(res["missCount"], 0)
+        self.assertEqual(len(listeners(bounce)), 0)
+        self.assertEqual(len(listeners(riser)), 0)
+        # kickduck (direct key), Feeder (feeds Pre FX-tapped Bus), Bus (0-FX group), Piano (0-post-FX MIDI): End only
+        for tr in (kickduck, feeder, bus, midi_dry):
+            self.assertEqual(len(listeners(tr)), 1, tr.name)
+            self.assertEqual(pval(listeners(tr)[0], "Position"), 0.0, tr.name)
+        self.assertEqual(psamples(listeners(kickduck)[0], "Align Delay"), 500)
+        self.assertEqual(psamples(listeners(feeder)[0], "Align Delay"), 500)
+
+        # With READ .ALS off / unresolved hidden sidechain (e.g. unsaved Compactor), bare tracks get End to probe
+        compactor = MockDevice("kHs Compactor", latency=100)
+        bass.devices.append(compactor)
+        self.assertGreater(self.scan()["missCount"], 0)
+        self.insert(with_start=True)
+        self.assertEqual(len(listeners(bounce)), 1)
+        self.assertEqual(pval(listeners(bounce)[0], "Position"), 0.0)
 
 
 if __name__ == "__main__":

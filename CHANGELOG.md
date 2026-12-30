@@ -3,7 +3,8 @@
 ## v0.4.4 (2026-12-29)
 
 ### Hidden latency inside instrument and drum racks (P2-2)
-- Chains inside an Instrument Rack or Drum Rack that have effects after their instrument could hide latency that no track-level ping reaches. With `ADD PRE-FX LISTENERS` on, `AUTO ADD LISTENERS` now puts a `Chain Start` right after the chain's instrument and a `Chain End` at the end of the chain, on its own channel. Bare pads, reverb / delay chains and rack return chains are left alone.
+- Chains inside an Instrument Rack or Drum Rack that have a sound loaded and post-instrument devices that can hide latency (VST/AU plug-ins, Max for Live devices, External Audio Effect, or `Shifter`) could hide latency that no track-level ping reaches. With `ADD PRE-FX LISTENERS` on, `AUTO ADD LISTENERS` now puts a `Chain Start` right after the chain's instrument and a `Chain End` at the end of the chain, on its own channel. Empty pads / racks, stock-only pads, reverb / delay chains and rack return chains are left alone.
+- Bare 0-effect audio tracks need no listeners (unless they key a sidechain, feed a `Pre FX`-tapped bus, or an unresolved hidden sidechain still needs probing when `READ .ALS` is off or the set isn't saved yet), and tracks with 0 post-instrument / track effects skip `Chain Start`.
 - The chain's `Chain End` reports what it measured to Live, so Live lines the chains of the rack up with each other as well as with the rest of the set. Tapped-chain sidechains, `Sync Points`, automated filters, effects switched by automation, `LONG` and the hidden-sidechain probe all work inside those chains too.
 - Rack-chain `Chain Ends` never write to the `NULL` / `DIFF` timeline; tracks with hidden latency inside a rack are marked approximate (`~`).
 

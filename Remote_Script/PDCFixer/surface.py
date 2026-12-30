@@ -12,7 +12,7 @@ from .constants import (
     _STANDARD_RATES, _version_str,
 )
 from .ipc import get_ipc_dir
-from .layout import _classify_listeners, _layout_track, _ping_eligible, _plan_track
+from .layout import _classify_listeners, _layout_track, _ping_eligible, _plan_track, _track_needs_end
 from .lom import (
     _device_lists, _is_pdc_listener, _is_pdc_master, _obj_key, _rack_chains, _safe_str, _sum_devices_latency,
 )
@@ -456,6 +456,60 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                 tapped.setdefault(_obj_key(src), set()).add(steps)
         return known, tapped
 
+    def _sidechain_key_tracks(self, entries, known):
+        """Track keys that key a sidechain (directly, or by playing into a group / bus tapped Pre FX)."""
+        song = self.song()
+        master_track = getattr(song, "master_track", None) if song is not None else None
+        by_key = dict((_obj_key(e["track"]), e) for e in entries)
+        children = {}
+        for e in entries:
+            if e["isMaster"] or e["isReturn"]:
+                continue
+            tr = e["track"]
+            try:
+                grp = getattr(tr, "group_track", None)
+                kind, bus = _output_bus(tr, master_track)
+                if kind == "master":
+                    grp = None
+                elif kind == "track":
+                    grp = bus
+                if grp is not None and _obj_key(grp) in by_key:
+                    children.setdefault(_obj_key(grp), []).append(_obj_key(tr))
+                if _hears_its_input(tr):
+                    src = _routing_source(getattr(tr, "input_routing_type", None),
+                                          getattr(tr, "input_routing_channel", None))
+                    if src is not None and _obj_key(src[0]) in by_key and _obj_key(src[0]) != _obj_key(tr):
+                        children.setdefault(_obj_key(tr), []).append(_obj_key(src[0]))
+            except Exception:
+                pass
+        need = set()
+        todo = []
+        for info in known.values():
+            for src, tap, _p, _by in info["sc"]:
+                sk = _obj_key(src)
+                if "pre" in _safe_str(tap).split("|")[-1].lower():
+                    todo.extend(children.get(sk, ()))
+                else:
+                    need.add(sk)
+        while todo:
+            k = todo.pop()
+            if k not in need:
+                need.add(k)
+                todo.extend(children.get(k, ()))
+        return need
+
+    def _has_unresolved_hidden(self, entries, known):
+        """True when any device has a hidden sidechain key not yet resolved by the saved set or a probe."""
+        for e in entries:
+            for devs in _device_lists(list(getattr(e["track"], "devices", []) or [])):
+                for d in devs:
+                    if getattr(d, "can_have_chains", False) or _is_pdc_listener(d) or _is_pdc_master(d):
+                        continue
+                    dk = _obj_key(d)
+                    if known.get(dk, {}).get("hidden") and dk not in self._saved_keys and dk not in self._probe_done:
+                        return True
+        return False
+
     def _track_delays(self):
         """Track key -> Track Delay in samples, as last saved."""
         sr = self._sample_rate if self._sample_rate > 8000.0 else 48000.0
@@ -635,6 +689,10 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         scan_max_lat = 0
         null_delays = _null_delays(model)
         returns = [n for n in model.nodes if n.entry["isReturn"]]
+        all_entries = [n.entry for n in model.nodes]
+        known = self._tapped_chains(all_entries, self._sidechain_keys(all_entries)[0])[0]
+        key_tracks = self._sidechain_key_tracks(all_entries, known)
+        probe_keys = self._has_unresolved_hidden(all_entries, known)
         extra_warnings = []
         song = self.song()
         master_track = getattr(song, "master_track", None) if song is not None else None
@@ -665,7 +723,8 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
                     ping_count += 1
             else:
                 status = "NONE"
-                miss_count += 1
+                if _track_needs_end(e, node.plan["non"], key_tracks, probe_keys):
+                    miss_count += 1
             own = model.own_by_track.get(node.key, _sum_devices_latency(node.devs) + node.unreported)
             g_ll, g_lr, g_rl, g_rr = _effective_mix_matrix(node, master_track)
             gain_lq = int(round(g_ll * 10000.0))
