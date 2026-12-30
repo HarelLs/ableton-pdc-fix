@@ -171,7 +171,7 @@ Steinberg::tresult PLUGIN_API PdcMasterProcessor::process(Steinberg::Vst::Proces
         return Steinberg::kResultOk;
     }
     if (outL != inL) std::memcpy(outL, inL, static_cast<size_t>(n) * sizeof(float));
-    if (outR != inR) std::memcpy(outR, inR, static_cast<size_t>(n) * sizeof(float));
+    if (outR != inR && outR != outL) std::memcpy(outR, inR, static_cast<size_t>(n) * sizeof(float));
     return Steinberg::kResultOk;
 }
 

@@ -21,6 +21,42 @@ RESUME_TICKS = 20      # the listeners stay silent until the effects have rung o
 class Pinging(object):
     """Part of PDCFixerControlSurface (surface.py), which holds the state."""
 
+    def _later(self, ticks, step):
+        """A measuring step for later. It is dropped when STOP came in between, and one that fails (a track or
+        device was deleted meanwhile) ends the ping instead of leaving the script busy for good."""
+        run = self._ping_run
+
+        def call():
+            if run != self._ping_run:
+                return
+            try:
+                step()
+            except Exception as exc:
+                self._log("measuring failed: %s" % _safe_str(exc))
+                self._abort_ping()
+
+        self.schedule_message(ticks, call)
+
+    def _reset_ping_trigger(self):
+        """A ping parameter left at 1 wouldn't start the next ping."""
+        if self._ping_devices:
+            try:
+                _set_param_norm(_param_map(self._ping_devices[0][0]).get("ping"), 0.0, force=True)
+            except Exception:
+                pass
+
+    def _abort_ping(self):
+        self._ping_run += 1
+        self._probe_stop_params()
+        self._probe = None
+        self._reset_ping_trigger()
+        self._ping_devices = []
+        try:
+            self._finish_ping()
+        except Exception as exc:
+            self._log("couldn't finish the ping: %s" % _safe_str(exc))
+        self._status = "Measuring stopped: the set changed. Run PING ALL again."
+
     def _hold_playback(self):
         song = self.song()
         try:
@@ -170,13 +206,13 @@ class Pinging(object):
         # Wait ~1.2s when playback was just stopped so latent plug-ins (linear-phase EQ, limiters)
         # completely drain their internal buffers before the first ping impulse fires.
         drain_ticks = max(int(drain_min_ticks), 12 if self._resume_playback else 3,
-                          self._unwrap_sync_points(None if only_track is None else entries))
+                          self._unwrap_sync_points())
         if self._spot_begin(spot_targets):
             self._status += " Finding where automation leaves the effects open first."
             search = self._spot_search
-            self.schedule_message(drain_ticks, lambda: self._spot_read(search))
+            self._later(drain_ticks, lambda: self._spot_read(search))
         else:
-            self.schedule_message(drain_ticks, self._run_next_ping_step)
+            self._later(drain_ticks, self._run_next_ping_step)
         return {"ok": True, "busy": True, "status": self._status}
 
     def _run_next_ping_step(self):
@@ -186,10 +222,10 @@ class Pinging(object):
             again = self._switches.finish()
             if again:
                 self._ping_devices = again
-                self.schedule_message(1, self._run_next_ping_step)
+                self._later(1, self._run_next_ping_step)
                 return
             if self._spot_restore():
-                self.schedule_message(SPOT_SETTLE_TICKS, self._run_next_ping_step)
+                self._later(SPOT_SETTLE_TICKS, self._run_next_ping_step)
                 return
             if self._ping_probe_after and self._probe is None and self._probe_begin():
                 return  # the sidechain probe runs next and finishes the ping
@@ -200,7 +236,7 @@ class Pinging(object):
         dev, wait_ticks, beat, combo = self._ping_devices[0]
         p_ping = _param_map(dev).get("ping")
         if self._ping_stage == 0 and beat is None and self._spot_restore():  # a repeat, where the playhead was
-            self.schedule_message(settle, self._run_next_ping_step)
+            self._later(settle, self._run_next_ping_step)
             return
         if self._ping_stage == 0 and beat is not None and beat != self._spot_beat:
             if not bool(getattr(self.song(), "is_playing", False)):
@@ -209,7 +245,7 @@ class Pinging(object):
                 except Exception as exc:
                     self._log("couldn't move the playhead: %s" % _safe_str(exc))
             self._spot_beat = beat
-            self.schedule_message(settle, self._run_next_ping_step)
+            self._later(settle, self._run_next_ping_step)
             return
         if self._ping_stage == 0 and beat is not None and self._spot_differs(beat):
             return
@@ -217,14 +253,14 @@ class Pinging(object):
             self._ping_count = _match_count(dev)
             _set_param_norm(p_ping, 1.0, force=True)
             self._ping_stage = 2
-            self.schedule_message(2, self._run_next_ping_step)
+            self._later(2, self._run_next_ping_step)
             return
         # The result is there as soon as the End has counted it; one that found nothing never is
         arrived = _match_count(dev) != self._ping_count
         limit = wait_ticks + (RESULT_TICKS + self._ping_ahead if self._ping_count >= 0 else 0)
         if not arrived and self._ping_stage < limit:
             self._ping_stage += 1
-            self.schedule_message(1, self._run_next_ping_step)
+            self._later(1, self._run_next_ping_step)
             return
         _set_param_norm(p_ping, 0.0, force=True)
         if combo is None and arrived and _hidden(dev) is not None:
@@ -232,7 +268,7 @@ class Pinging(object):
         if combo is None or self._switches.record(self._ping_devices[0], arrived):  # else it is pinged once more
             self._ping_devices.pop(0)
         self._ping_stage = 0
-        self.schedule_message(2, self._run_next_ping_step)
+        self._later(2, self._run_next_ping_step)
 
     def _finish_ping(self, notes=None):
         self._is_pinging = False

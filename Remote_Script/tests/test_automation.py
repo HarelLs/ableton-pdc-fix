@@ -574,5 +574,24 @@ class BestSpotTests(SurfaceCase):
         self.assertEqual(int(round(pval(c_end, "Switch Delay") * constants.MAX_LONG_UNREPORTED)), 0)
 
 
+class SwitchReleaseTests(SurfaceCase):
+    def test_a_new_ping_stops_following_the_switches(self):
+        surf = self.surface()
+        removed, held = [], []
+
+        class Switch:
+            def remove_value_listener(self, callback):
+                removed.append(callback)
+
+        table = surf._switches
+        table._listening = [(Switch(), table._on_switch)]
+        table._watched = [("end", {}, [], ["sync"])]
+        table._hold = lambda listener, samples, ahead=0: held.append((listener, samples))
+        table.forget([])
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(held, [("sync", 0), ("end", 0)])
+        self.assertEqual(table._watched, [])
+
+
 if __name__ == "__main__":
     unittest.main()

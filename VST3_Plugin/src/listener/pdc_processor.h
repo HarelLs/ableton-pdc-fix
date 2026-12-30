@@ -131,6 +131,8 @@ private:
     int matchCount_ = 0;
     int lastPublishedMatch_ = -1;
     int pingArmAt_ = -1;                // elapsed sample the current ping armed at, -1 = not armed
+    int pingDeclared_ = 0;              // latched when the ping starts: its windows are placed by it
+    int syncDeclared_ = 0;
     SidechainProbe probe_;              // audio thread only
     TailGate tailGate_;                 // audio thread only: silent until what a measurement left behind has rung out
     int probeRoundsSeen_ = 0;

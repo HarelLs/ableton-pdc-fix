@@ -96,6 +96,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         self._probe_done = set()
         self._probe_warnings = []
         self._probe = None
+        self._ping_run = 0  # counted up by STOP, see Pinging._later
         # (track_key) -> (manual_lat, settled_unreported): suppresses +/-1 smp parameter-readout jitter between solves
         self._settled_unrep = {}
 
@@ -139,6 +140,9 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             pass
 
     def disconnect(self):
+        self._ping_run += 1
+        self._probe_stop_params()
+        self._reset_ping_trigger()
         self._is_inserting = False
         self._is_pinging = False
         self._spot_restore()
@@ -187,8 +191,10 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
         return None
 
     def _cmd_stop(self):
+        self._ping_run += 1  # measuring steps still scheduled are dropped
         self._probe_stop_params()
         self._probe = None
+        self._reset_ping_trigger()
         self._is_inserting = False
         self._is_pinging = False
         self._spot_end()
@@ -442,7 +448,7 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             try:
                 grp = getattr(tr, "group_track", None)
                 kind, bus = _output_bus(tr, master_track)
-                if kind == "master":
+                if kind in ("master", "none"):
                     grp = None
                 elif kind == "track":
                     grp = bus
@@ -568,8 +574,8 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             try:
                 grp = getattr(n.track, "group_track", None)
                 kind, bus = _output_bus(n.track, master_track)
-                if kind == "master":
-                    grp = None  # a grouped track routed straight to the Master skips its group
+                if kind in ("master", "none"):
+                    grp = None  # straight to the Master, Sends Only, Ext. Out: it skips its group
                 elif kind == "track":
                     grp = bus
                 if grp is not None and _obj_key(grp) in by_key:
@@ -706,7 +712,8 @@ class PDCFixerControlSurface(MixerWatch, RequestServer, SpotSearch, AutoInsert, 
             gain_q = int(round(0.5 * (gain_lq + gain_rq)))
             send_routes, nonlinear_send = _send_null_routes(node, returns, null_delays, master_track, self._saved_pre,
                                                             self._sends_off())
-            group_nontransparent = _group_has_nontransparent_devices(node)
+            group_nontransparent = _group_has_nontransparent_devices(
+                node, getattr(self.song(), "master_track", None))
             rack_unrep = max(list(node.chain_unrep.values()) or [0])
             has_unrep = node.unreported > 0 or rack_unrep > 0
             child_unrep = any(

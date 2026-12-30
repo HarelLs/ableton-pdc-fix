@@ -216,10 +216,11 @@ class AutoInsert(object):
                 _set_param_norm(pm.get("position"), _POS_NORM[pos], force=True)
                 _set_param_norm(pm.get("role"), ROLE_START if pos == POS_START else ROLE_END)
                 home = tr
+                moved = True
                 if step.get("chain") is not None:
                     home = step["chain"]
-                    self._move_into_chain(song, tr, added[-1], home, step["before"])
-                old = step.get("replace")
+                    moved = self._move_into_chain(song, tr, added[-1], home, step["before"])
+                old = step.get("replace") if moved else None
                 if old is not None:
                     self._carry_listener_state(old, added[-1])
                     for i, x in enumerate(list(getattr(home, "devices", []))):
@@ -247,12 +248,13 @@ class AutoInsert(object):
             self._log("no listener in chain '%s' of '%s': %s" % (
                 _safe_str(getattr(chain, "name", "")), _safe_str(getattr(track, "name", "")), _safe_str(exc)))
         if any(_same(d, listener) for d in list(chain.devices)):
-            return
+            return True
         for i, d in enumerate(list(track.devices)):  # it couldn't go there: don't leave it lying around
             if _same(d, listener):
                 self._intended.pop(_obj_key(listener), None)
                 track.delete_device(i)
                 break
+        return False
 
     def _finish_auto_insert(self):
         self._is_inserting = False

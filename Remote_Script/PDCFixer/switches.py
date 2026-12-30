@@ -102,11 +102,27 @@ class SwitchTable(object):
     def forget(self, ends):
         """These are about to be measured again."""
         self._running = {}
+        self._release()
         saved = self._load()
         gone = [k for k in (str(_listener_id(e)) for e in ends) if saved.pop(k, None) is not None]
         if gone:
             self._store()
             self._sig = None
+
+    def _release(self):
+        """Stops following the switches and holds nothing back: a ping has to measure the chain as it is."""
+        for end, _entry, _params, syncs in self._watched:
+            for d in list(syncs) + [end]:
+                try:
+                    self._hold(d, 0)
+                except Exception:
+                    pass  # deleted meanwhile
+        self.detach()
+
+    def restart(self, ends):
+        """What was recorded for these so far doesn't count."""
+        for end in ends:
+            self._running.pop(_obj_key(end), None)
 
     def expect(self, end, name, ts, moving):
         self._running[_obj_key(end)] = {"end": end, "name": name, "start": ts.start,

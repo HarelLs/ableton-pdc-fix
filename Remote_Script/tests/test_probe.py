@@ -284,5 +284,37 @@ class SidechainProbeTests(SurfaceCase):
         self.assertEqual(sim.rounds, [])
 
 
+class StuckPingTests(SurfaceCase):
+    def start_probe(self):
+        song, _drums, _lead = panel_song()
+        surf = self.surface(song)
+        self.insert(with_start=True)
+        return song, surf
+
+    def test_a_probe_step_that_fails_ends_the_ping(self):
+        _song, surf = self.start_probe()
+
+        def deleted_meanwhile():
+            raise RuntimeError("the track was deleted")
+
+        surf._probe_collect = deleted_meanwhile
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        surf.pump()
+        self.assertFalse(surf._is_pinging)
+        self.assertIsNone(surf._probe)
+
+    def test_steps_scheduled_before_stop_are_dropped(self):
+        _song, surf = self.start_probe()
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        old, surf._scheduled = surf._scheduled, []
+        self.assertTrue(old)
+        self.rpc({"cmd": "stop"})
+        self.rpc({"cmd": "ping_all", "mode": 0, "bypass": 0})
+        waiting = len(surf._scheduled)
+        for step in old:
+            step()
+        self.assertEqual(len(surf._scheduled), waiting)  # no second measuring loop
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -31,13 +31,15 @@ class RequestServer(object):
     def _poll_ipc(self):
         if os.path.exists(self._req_path):
             req = None
+            claimed = self._req_path + ".reading"
             try:
-                with open(self._req_path, "r", encoding="utf-8") as f:
+                os.replace(self._req_path, claimed)  # a request written from now on is a new file
+                with open(claimed, "r", encoding="utf-8") as f:
                     req = json.load(f)
             except Exception:
                 req = None
             try:
-                os.remove(self._req_path)  # also drops malformed requests instead of re-reading them forever
+                os.remove(claimed)  # also drops malformed requests instead of re-reading them forever
             except Exception:
                 pass
             if isinstance(req, dict):

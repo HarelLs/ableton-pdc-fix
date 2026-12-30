@@ -236,10 +236,10 @@ def _is_linear_return(track):
         return False
 
 
-def _group_has_nontransparent_devices(node):
+def _group_has_nontransparent_devices(node, master_track=None):
     """True if a group or bus track after this one holds enabled non-transparent audio FX (P0-3)."""
     try:
-        cur = node.track if node.entry.get("isGroup") else _output_bus(node.track)[1]
+        cur = node.track if node.entry.get("isGroup") else _output_bus(node.track, master_track)[1]
         seen = set()
         while cur is not None:
             k = _obj_key(cur)
@@ -249,7 +249,7 @@ def _group_has_nontransparent_devices(node):
             for d in list(getattr(cur, "devices", []) or []):
                 if not _is_transparent_gain_device(d):
                     return True
-            cur = _output_bus(cur)[1]
+            cur = _output_bus(cur, master_track)[1]
     except Exception:
         pass
     return False

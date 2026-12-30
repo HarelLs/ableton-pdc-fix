@@ -233,8 +233,9 @@ void PdcFixerProcessor::measureAtSync(const ChannelSlot& slot, const float* inL,
         return;
     }
     const int manual = manualLatency_.load(std::memory_order_relaxed);
-    const int declared = std::max(0, manual - slot.startLatency.load(std::memory_order_relaxed));
     const int elapsed = slot.pingElapsed.load(std::memory_order_relaxed);
+    if (elapsed == 0) syncDeclared_ = std::max(0, manual - slot.startLatency.load(std::memory_order_relaxed));
+    const int declared = syncDeclared_;
     if (elapsed == 0) {
         pingCorr_->reset(declared);
         longPing_.reset();
@@ -639,8 +640,11 @@ Steinberg::tresult PLUGIN_API PdcFixerProcessor::process(Steinberg::Vst::Process
         // ---------------------------------------------------------------------
         const bool inFlight = slot.pingInFlight.load(std::memory_order_acquire);
         int elapsed = inFlight ? slot.pingElapsed.load(std::memory_order_relaxed) : 0;
-        const int declared = std::max(0, manualLatency_.load(std::memory_order_relaxed) -
+        if (!inFlight || elapsed == 0) {
+            pingDeclared_ = std::max(0, manualLatency_.load(std::memory_order_relaxed) -
                                              preLatency_.load(std::memory_order_relaxed));
+        }
+        const int declared = pingDeclared_;
         if (inFlight && elapsed == 0) ownMeasured_.store(-1, std::memory_order_relaxed);
         if (!inFlight || elapsed == 0) {
             pingArmAt_ = -1;  // a new ping (the Start rewinds pingElapsed)
